@@ -119,7 +119,8 @@
     - [x] generic operator functions: `func +<T>(a: Box<T>, b: Box<T>)`, `func <+><T: P>(...)`, prefix and compound assignment forms (see the generic operator decision)
     - [x] `postfix` operators and `precedencegroup`: `postfix func ++(x: inout T)`, groups with associativity and `higherThan`/`lowerThan` that may sit between the standard groups, and `infix operator <+>: Group` (see the precedence decision)
     - [x] nested types, also in an extension, and types declared in a function (see the nested type decision)
-    - [ ] the next round, from the survey of the first errors after M12c: `()` as a type and a value, top-level `typealias`, `assert`, `case is T` and `var` patterns, the nil default of an optional member, bitwise operators, `override init` / `init()` in a protocol / `override var`, accessor forms, then overloading and subscripts
+    - [x] `()` as the Void type and the unit value, in every position (see the empty tuple decision)
+    - [ ] the next round, from the survey of the first errors after M12c: top-level `typealias`, `assert`, `case is T` and `var` patterns, the nil default of an optional member, bitwise operators, `override init` / `init()` in a protocol / `override var`, accessor forms, then overloading and subscripts
   - [ ] M12d: diagnostics tests (`-verify`, `expected-error`), after a `check` command exists
 
 ### Plan for M12
@@ -1098,3 +1099,13 @@ After M12b, 57 of the 62 applicable tests fail to build. The line of the first e
 **Order for the next round of M12c**, cheapest and widest first, re-running the harness after each item and writing the baseline on macOS arm64: (1) `()` as a type and a value, with `Void` equal to it; (2) `typealias` at the top level and in a function; (3) `assert`; (4) `case is T` and `var` in patterns; (5) `nil` for an optional `var` member and the types of members taken from a call; (6) bitwise operators and shifts in the precedence model of the last round (the `BitwiseShiftPrecedence` rank already exists); (7) `override init`, `init()` in a protocol and `override var`; (8) the accessor forms; then overloading, subscripts and the rest by what the next run shows.
 
 **Not in scope, with the reason.** Metatypes, key paths and the standard library rows depend on runtime type information or on library code that apus does not have; they move to the list of unsupported features of the harness instead of being fixed one by one.
+
+### The empty tuple is the Void type, a value in every position (2026-12-02)
+
+**Problem.** `Void` existed only as the result of a function, and `()` was not an expression, so `(T) -> ()`, `HeapBuf<()>`, `init(dummy: ())` and `var x = ()` were errors.
+
+**Options.** Resolve a value-position `()` to a builtin empty struct (no backend change, but a call that returns `Void` could not be bound to a value, and `Void` would be two types); make `Void` a type that has a value everywhere.
+
+**Decision.** The second. The parser reads `()` as the type `Void` (also as a type argument and as a result) and as the expression `Tuple([], [])`. `resolve_type` resolves `Void` anywhere, so a parameter, a member, a local, a generic argument and an optional payload may be `Void`; `()` checks to `TExpr::Zero(Ty::Void)`. `value()` no longer rejects a `Void` expression: `let r = f()` binds a `Void` value (the call still runs), `return f()` and `return ()` are valid in a function that returns `Void`, `print(())` and `"\(())"` give `()`, and every other use is a type mismatch (`expected Int, but found Void`). The typed IR keeps `Void` as it was. In the backend a `Void` **result** is still no return value, and a `Void` **value** is one zero word: `slot_type` maps `Void` to `i64` for parameters, locals, fields, payloads and array elements, `value()` yields a zero for an expression that has no value but has the type `Void`, and `return` of a `Void` expression in a `Void` function evaluates it and returns nothing. Generic code needs nothing more: `T := Void` makes a result with no value, a parameter or a field with one word.
+
+**Consequences.** A struct that holds a `Void` member is one word larger (as a `Void`-argument class instance is, which only matters for layout). `$Result` still keeps `Void` as `Bool` internally, which can now be simplified. The first errors of `generic_tuple` (now passes), `closures`, `optional`, `super_constructor` and `rdar15674812` moved on to `init()` in a protocol, `as? B?`, `override init` and `AnyObject`. Overloading a function by `(T) -> ()` against `(T) -> U`, which `closures` also needs, is not decided here.
