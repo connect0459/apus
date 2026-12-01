@@ -377,6 +377,7 @@ impl ParamSig {
 pub struct FuncSig {
     generics: Vec<String>,
     bounds: Vec<Vec<String>>,
+    fixed: Vec<(usize, Ty)>,
     params: Vec<ParamSig>,
     ret: Ty,
     receiver: bool,
@@ -393,11 +394,24 @@ impl FuncSig {
         Self {
             generics,
             bounds,
+            fixed: Vec::new(),
             params,
             ret,
             receiver: false,
             mutating: false,
         }
+    }
+
+    pub fn fixed(&self) -> &[(usize, Ty)] {
+        &self.fixed
+    }
+
+    pub fn preset(&self) -> Vec<Option<Ty>> {
+        let mut preset = vec![None; self.generics.len()];
+        for (index, ty) in &self.fixed {
+            preset[*index] = Some(*ty);
+        }
+        preset
     }
 
     pub fn has_receiver(&self) -> bool {
@@ -1079,9 +1093,15 @@ impl Signatures {
         owner: Option<&str>,
         generics: &[String],
         bounds: &[Vec<String>],
+        fixed: &[(usize, Ty)],
         line: u32,
     ) -> CResult<Vec<(String, Ty)>> {
         let mut scope = self.scope_for(generics, bounds);
+        for (index, ty) in fixed {
+            if let Some(entry) = scope.iter_mut().find(|(name, _)| *name == generics[*index]) {
+                entry.1 = *ty;
+            }
+        }
         let aliases = owner.map_or(&[][..], |owner| self.owner_aliases(owner));
         for (name, alias) in aliases {
             let ty = self.resolve_type(alias, &scope, line)?;
@@ -1631,7 +1651,7 @@ impl Signatures {
             }
             None => None,
         };
-        let owner_ty = owner.as_ref().map(|(ty, _)| *ty);
+        let mut owner_ty = owner.as_ref().map(|(ty, _)| *ty);
         let generics = match &owner {
             Some((_, generics)) => {
                 if func.is_init() && !func.generics().is_empty() {
@@ -1663,6 +1683,7 @@ impl Signatures {
         let owner_count = owner
             .as_ref()
             .map_or(0, |(_, owner_generics)| owner_generics.len());
+        let mut fixed: Vec<(usize, Ty)> = Vec::new();
         for requirement in func.context() {
             let Some(index) = generics[..owner_count]
                 .iter()
@@ -1688,15 +1709,31 @@ impl Signatures {
                         }
                     }
                 }
-                Constraint::SameType(_) => {
-                    return Err(CheckError::at(
-                        func.line(),
-                        "a same-type requirement is not supported yet",
-                    ));
+                Constraint::SameType(target) => {
+                    let ty = self.resolve_type(target, &scope_of(&generics), func.line())?;
+                    if self.has_param(ty) || fixed.iter().any(|(i, _)| *i == index) {
+                        return Err(CheckError::at(
+                            func.line(),
+                            "a same-type requirement must name one concrete type",
+                        ));
+                    }
+                    fixed.push((index, ty));
                 }
             }
         }
-        let scope = self.member_scope(func.owner(), &generics, &bounds, func.line())?;
+        if let (Some(name), false) = (func.owner(), fixed.is_empty()) {
+            let args: Vec<Ty> = (0..owner_count)
+                .map(|i| {
+                    fixed
+                        .iter()
+                        .find(|(index, _)| *index == i)
+                        .map_or(Ty::Param(i), |(_, ty)| *ty)
+                })
+                .collect();
+            owner_ty =
+                Some(self.owner_instance(name, args, &generics[..owner_count], func.line())?);
+        }
+        let scope = self.member_scope(func.owner(), &generics, &bounds, &fixed, func.line())?;
         let receiver = owner_ty.filter(|_| !func.is_init());
         let receiver_param = receiver.map(|ty| match ty {
             Ty::Enum(id) if func.is_mutating() => self.enum_cell(id),
@@ -1734,6 +1771,7 @@ impl Signatures {
         let sig = FuncSig {
             generics,
             bounds,
+            fixed,
             params,
             ret,
             receiver: receiver.is_some(),
@@ -1971,6 +2009,25 @@ impl Signatures {
             }
             false
         })
+    }
+
+    fn owner_instance(
+        &self,
+        owner: &str,
+        args: Vec<Ty>,
+        generics: &[String],
+        line: u32,
+    ) -> CResult<Ty> {
+        let scope = scope_of(generics);
+        if let Some(def) = self.struct_def_ids.get(owner).copied() {
+            let id = self.instantiate_struct(def, args, &scope, line)?;
+            Ok(self.struct_ty(def, id))
+        } else if let Some(def) = self.enum_def_ids.get(owner).copied() {
+            let id = self.instantiate_enum(def, args, &scope, line)?;
+            Ok(self.enum_ty(id))
+        } else {
+            Err(CheckError::at(line, format!("unknown type '{owner}'")))
+        }
     }
 
     fn member_owner(&self, func: &FuncDecl, owner: &str) -> CResult<(Ty, Vec<String>)> {

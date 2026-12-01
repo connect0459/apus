@@ -7919,6 +7919,26 @@ fn a_method_of_a_constrained_extension_is_rejected_where_the_requirement_fails()
 }
 
 #[test]
+fn a_same_type_requirement_lets_a_method_use_the_type_argument_as_that_type() {
+    assert_eq!(
+        run(
+            "struct Box<T> {\n  var value: T\n}\nextension Box where T == Int {\n  func doubled() -> Int {\n    return value * 2\n  }\n}\nextension Box where T == String {\n  func shout() -> String {\n    return value + \"!\"\n  }\n}\nprint(Box(value: 4).doubled())\nprint(Box(value: \"hi\").shout())"
+        ),
+        "8\nhi!\n"
+    );
+}
+
+#[test]
+fn a_method_with_a_same_type_requirement_is_rejected_for_another_type_argument() {
+    assert!(
+        !build_error(
+            "struct Box<T> {\n  var value: T\n}\nextension Box where T == Int {\n  func doubled() -> Int {\n    return value * 2\n  }\n}\nprint(Box(value: \"s\").doubled())"
+        )
+        .is_empty()
+    );
+}
+
+#[test]
 fn a_where_clause_may_follow_the_header_of_a_member() {
     assert_eq!(
         run(

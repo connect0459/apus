@@ -30,7 +30,13 @@ pub fn check_func(func: &FuncDecl, sigs: &Signatures) -> CResult<TFunc> {
     })?;
     let mut cx = FnCx {
         sigs,
-        scope: sigs.member_scope(func.owner(), sig.generics(), sig.bounds(), func.line())?,
+        scope: sigs.member_scope(
+            func.owner(),
+            sig.generics(),
+            sig.bounds(),
+            sig.fixed(),
+            func.line(),
+        )?,
         expected: None,
         ret: sig.ret(),
         locals: Vec::new(),
@@ -11176,7 +11182,15 @@ impl<'a> FnCx<'a> {
             } else {
                 &checked
             };
-            self.infer(line, callee, sig.generics(), &patterns, values, context)?
+            self.infer_from(
+                sig.preset(),
+                line,
+                callee,
+                sig.generics(),
+                &patterns,
+                values,
+                context,
+            )?
         };
         if let Some((ty, protocol)) = sigs.unsatisfied_bound(sig.bounds(), &type_args, &self.bounds)
         {
