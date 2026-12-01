@@ -9940,6 +9940,14 @@ impl<'a> FnCx<'a> {
                     }
                     (lhs, self.value(rhs)?)
                 };
+                if !matches!(op, BinOp::Is | BinOp::IsNot | BinOp::And | BinOp::Or)
+                    && let Some(function) = self
+                        .sigs
+                        .operator_function(op.symbol(), &[lhs.ty(), rhs.ty()])
+                {
+                    let function = function.to_string();
+                    return self.operator_call(line, &function, vec![lhs, rhs], expected);
+                }
                 if matches!(op, BinOp::Eq | BinOp::Ne)
                     && (self.sigs.unwrapped(lhs.ty()).is_some()
                         || self.sigs.unwrapped(rhs.ty()).is_some())
@@ -11278,6 +11286,22 @@ impl<'a> FnCx<'a> {
         self.finish_call(line, callee, sig, checked, expected, explicit)
     }
 
+    fn operator_call(
+        &self,
+        line: u32,
+        function: &str,
+        args: Vec<TExpr>,
+        expected: Option<Ty>,
+    ) -> CResult<TExpr> {
+        let sig = self.sigs.func(function).ok_or_else(|| {
+            CheckError::at(
+                line,
+                format!("internal error: no operator function '{function}'"),
+            )
+        })?;
+        self.finish_call(line, function, sig, args, expected, None)
+    }
+
     fn check_arguments(
         &mut self,
         line: u32,
@@ -11785,6 +11809,23 @@ mod tests {
 
     fn main_rejected_at(body: &str) -> (u32, String) {
         rejected_at(&format!("func main() {{\n{body}\n}}"))
+    }
+
+    #[test]
+    fn an_operator_function_defines_a_binary_operator_for_a_struct() {
+        let funcs = check_all(
+            "struct V { var a: Int }\nfunc +(l: V, r: V) -> V { return V(a: l.a + r.a) }\nfunc main() {\nlet v = V(a: 1) + V(a: 2)\nprint(v.a)\n}",
+        )
+        .unwrap();
+        assert!(funcs.iter().any(|f| f.name() == "main"));
+    }
+
+    #[test]
+    fn a_binary_operator_without_an_operator_function_for_the_operands_is_rejected() {
+        let (line, _) = rejected_at(
+            "struct V { var a: Int }\nstruct W { var a: Int }\nfunc +(l: V, r: V) -> V { return V(a: l.a + r.a) }\nfunc main() {\nlet v = V(a: 1) + W(a: 2)\nprint(v.a)\n}",
+        );
+        assert_eq!(line, 5);
     }
 
     #[test]

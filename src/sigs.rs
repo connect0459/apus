@@ -6,6 +6,7 @@ use crate::ast::{
     Constraint, Decl, EnumCaseDecl, EnumDecl, Expr, ExtensionDecl, Field, FuncDecl, MAX_TUPLE,
     ProtocolDecl, StructDecl, TypeRef, WhereRequirement,
 };
+use crate::items::operator_of_function;
 use crate::tir::{TExpr, TFunc, TStruct};
 use crate::types::{EnumId, StructId, Ty};
 
@@ -606,6 +607,7 @@ struct Conditional {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Signatures {
     funcs: HashMap<String, FuncSig>,
+    operators: Vec<(String, Vec<Ty>, String)>,
     struct_defs: Vec<StructDecl>,
     struct_def_ids: HashMap<String, usize>,
     enum_defs: Vec<EnumDecl>,
@@ -622,6 +624,7 @@ impl Signatures {
     pub fn collect(decls: &[Decl]) -> CResult<Self> {
         let mut sigs = Self {
             funcs: HashMap::new(),
+            operators: Vec::new(),
             struct_defs: Vec::new(),
             struct_def_ids: HashMap::new(),
             enum_defs: Vec::new(),
@@ -709,8 +712,30 @@ impl Signatures {
                 sigs.check_override(func)?;
             }
         }
+        sigs.collect_operators();
         sigs.check_conformances()?;
         Ok(sigs)
+    }
+
+    fn collect_operators(&mut self) {
+        let mut found: Vec<(String, Vec<Ty>, String)> = self
+            .funcs
+            .iter()
+            .filter_map(|(name, sig)| {
+                let op = operator_of_function(name)?;
+                let operands = sig.params().iter().map(ParamSig::ty).collect();
+                Some((op, operands, name.clone()))
+            })
+            .collect();
+        found.sort_by(|a, b| a.2.cmp(&b.2));
+        self.operators = found;
+    }
+
+    pub fn operator_function(&self, op: &str, operands: &[Ty]) -> Option<&str> {
+        self.operators
+            .iter()
+            .find(|(name, params, _)| name == op && params == operands)
+            .map(|(_, _, function)| function.as_str())
     }
 
     fn merge_extension(&mut self, decls: &mut [Decl], extension: &ExtensionDecl) -> CResult<()> {

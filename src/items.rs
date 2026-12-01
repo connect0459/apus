@@ -234,8 +234,128 @@ fn without_modifiers(tokens: &[Spanned]) -> Vec<Spanned> {
     kept
 }
 
+pub const OPERATOR_PREFIX: &str = "$op";
+
+pub fn operator_function_name(op: &str, types: &[String]) -> String {
+    let hex: String = op.bytes().map(|b| format!("{b:02x}")).collect();
+    let types: Vec<String> = types
+        .iter()
+        .map(|ty| {
+            ty.chars()
+                .map(|c| {
+                    if c.is_alphanumeric() || c == '_' {
+                        c.to_string()
+                    } else {
+                        format!("${:x}", c as u32)
+                    }
+                })
+                .collect()
+        })
+        .collect();
+    format!("{OPERATOR_PREFIX}{hex}${}", types.join("_"))
+}
+
+pub fn operator_of_function(name: &str) -> Option<String> {
+    let rest = name.strip_prefix(OPERATOR_PREFIX)?;
+    let hex = &rest[..rest.find('$')?];
+    let bytes: Option<Vec<u8>> = (0..hex.len())
+        .step_by(2)
+        .map(|at| u8::from_str_radix(hex.get(at..at + 2)?, 16).ok())
+        .collect();
+    String::from_utf8(bytes?).ok()
+}
+
+fn token_text(token: &Token) -> String {
+    match token {
+        Token::Ident(s) | Token::Punct(s) => s.clone(),
+        Token::Int(n) => n.to_string(),
+        Token::Str(s) => s.clone(),
+        Token::Interp(_) => String::new(),
+    }
+}
+
+fn parameter_types(tokens: &[Spanned], open: usize) -> Result<(Vec<String>, usize), SplitError> {
+    let mut depth = 0usize;
+    let mut types: Vec<String> = Vec::new();
+    let mut current: Option<String> = None;
+    for (j, t) in tokens.iter().enumerate().skip(open) {
+        match t.token() {
+            Token::Punct(p) if p == "(" || p == "[" || p == "<" => {
+                depth += 1;
+                if depth > 1
+                    && let Some(text) = current.as_mut()
+                {
+                    text.push_str(p);
+                }
+            }
+            Token::Punct(p) if p == ")" || p == "]" || p == ">" => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 && p == ")" {
+                    types.extend(current.take());
+                    return Ok((types, j));
+                }
+                if let Some(text) = current.as_mut() {
+                    text.push_str(p);
+                }
+            }
+            Token::Punct(p) if p == "," && depth == 1 => types.extend(current.take()),
+            Token::Punct(p) if p == ":" && depth == 1 && current.is_none() => {
+                current = Some(String::new());
+            }
+            other => {
+                if let Some(text) = current.as_mut() {
+                    text.push_str(&token_text(other));
+                }
+            }
+        }
+    }
+    Err(SplitError {
+        line: tokens[open].line(),
+        message: "unbalanced '('".to_string(),
+    })
+}
+
+fn rename_operator_functions(tokens: &[Spanned]) -> Result<Vec<Spanned>, SplitError> {
+    let mut out: Vec<Spanned> = Vec::with_capacity(tokens.len());
+    let mut i = 0;
+    while i < tokens.len() {
+        if is_word(tokens[i].token(), &["prefix", "infix"])
+            && tokens
+                .get(i + 1)
+                .is_some_and(|t| is_word(t.token(), &["func"]))
+        {
+            i += 1;
+            continue;
+        }
+        if is_word(tokens[i].token(), &["func"])
+            && let Some(Token::Punct(op)) = tokens.get(i + 1).map(Spanned::token)
+        {
+            let line = tokens[i + 1].line();
+            if !tokens.get(i + 2).is_some_and(|t| is_punct(t.token(), "(")) {
+                return Err(SplitError {
+                    line,
+                    message: "a generic operator function is not supported yet".to_string(),
+                });
+            }
+            let (types, close) = parameter_types(tokens, i + 2)?;
+            out.push(tokens[i].clone());
+            out.push(Spanned::new(
+                Token::Ident(operator_function_name(op, &types)),
+                line,
+            ));
+            out.extend(tokens[i + 2..=close].iter().cloned());
+            i = close + 1;
+            continue;
+        }
+        out.push(tokens[i].clone());
+        i += 1;
+    }
+    Ok(out)
+}
+
 pub fn split_items(tokens: &[Spanned]) -> Result<Vec<Item>, SplitError> {
-    let (tokens, hoisted) = hoist_static_properties(&without_modifiers(tokens))?;
+    let renamed = rename_operator_functions(&without_modifiers(tokens))?;
+    let (tokens, hoisted) = hoist_static_properties(&renamed)?;
     let tokens = &tokens[..];
     let mut items = Vec::new();
     let mut top_level: Vec<Spanned> = hoisted.clone();
@@ -1084,6 +1204,22 @@ mod tests {
             .find(|i| i.name() == name)
             .unwrap()
             .hash
+    }
+
+    #[test]
+    fn operator_functions_of_one_operator_with_different_operands_are_distinct_items() {
+        let found = items(
+            "func +(a: P, b: P) -> P { return a }\nfunc +(a: Q, b: Q) -> Q { return a }\nprefix func -(a: P) -> P { return a }",
+        );
+        let names: Vec<&str> = found.iter().map(Item::name).collect();
+        assert_eq!(names.len(), 3);
+        assert!(names.iter().all(|n| operator_of_function(n).is_some()));
+        assert_eq!(
+            names.iter().collect::<std::collections::HashSet<_>>().len(),
+            3
+        );
+        assert_eq!(operator_of_function(names[0]).as_deref(), Some("+"));
+        assert_eq!(operator_of_function(names[2]).as_deref(), Some("-"));
     }
 
     #[test]

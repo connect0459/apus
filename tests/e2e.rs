@@ -8383,3 +8383,13 @@ fn variadic_parameters_are_checked() {
         assert!(build_error(source).contains(message), "{source}");
     }
 }
+
+#[test]
+fn an_operator_function_adds_two_values_of_a_struct() {
+    assert_eq!(
+        run(
+            "struct V { var a: Int }\nfunc +(l: V, r: V) -> V { return V(a: l.a + r.a) }\nfunc main() {\nlet v = V(a: 1) + V(a: 2)\nprint(v.a)\n}"
+        ),
+        "3\n"
+    );
+}
