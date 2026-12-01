@@ -119,6 +119,7 @@
     - [x] generic operator functions: `func +<T>(a: Box<T>, b: Box<T>)`, `func <+><T: P>(...)`, prefix and compound assignment forms (see the generic operator decision)
     - [x] `postfix` operators and `precedencegroup`: `postfix func ++(x: inout T)`, groups with associativity and `higherThan`/`lowerThan` that may sit between the standard groups, and `infix operator <+>: Group` (see the precedence decision)
     - [x] nested types, also in an extension, and types declared in a function (see the nested type decision)
+    - [ ] the next round, from the survey of the first errors after M12c: `()` as a type and a value, top-level `typealias`, `assert`, `case is T` and `var` patterns, the nil default of an optional member, bitwise operators, `override init` / `init()` in a protocol / `override var`, accessor forms, then overloading and subscripts
   - [ ] M12d: diagnostics tests (`-verify`, `expected-error`), after a `check` command exists
 
 ### Plan for M12
@@ -1064,3 +1065,36 @@ After M12b, 57 of the 62 applicable tests fail to build. The line of the first e
 **Decision.** The second. The items stage (`hoist_nested_types`) moves a `struct`, `class` or `enum` that is declared directly in the body of a type or an extension, or anywhere in the body of a function, out to the top level as an item of its own named `Owner$Name`; a function counts as an owner under its name (`Outer$method`, `work`), so a local type is `work$Point`. The recursion gives `A$B$C`. Nothing that refers to the type is rewritten. The scope that a member, a method or a type's fields are checked in holds a context entry (`$owner:Outer$method`), and `Signatures::qualify` tries the name against the context and then against each prefix of it (`Outer$method$X`, `Outer$X`), then at the top level, so a nested type hides a top-level type of the same name inside its owner and a local type is visible only in its function. A dotted name (`Outer.Inner`) is the same lookup with the dots turned into `$`. In expressions, `qualified_type` does it for a call and for an enum, and `nested_type_of` for `Outer.Inner(...)` and for `Outer.Mode.case`. `display` shows `Outer.Inner` for `Outer$Inner`.
 
 **Consequences.** The checker, the cache keys and the backend see ordinary types with an odd name, and each nested type is cached by its own hash. A nested type cannot use the type parameters of its owner (they are not in its scope, and the error says so), and `Box<Int>.Tag` is not parsed as a path through a generic type: write `Box.Tag`. A nested protocol, a static member or a static property reached through a nested type's name, a nested type declared inside a computed property or an `init` default value, and a nested type in a closure are not supported. A bare name that matches no context falls back to the top level, so a nested type is not visible outside its owner by its short name. Names of functions with a `$` in them (accessors, operators) are contexts too, and the lookup stops before the empty prefix so that `Box` never matches the builtin `$Box`.
+
+### Survey of the first errors after the items of M12c (2026-12-01)
+
+**How it was measured.** `bench/swift_tests.py` at the pinned commit (a detached `git worktree` of the checkout in `.connect0459/refs/swift`, which stays at its own commit), with a release build, on the Linux x86_64 machine of this session. A program built there does not run correctly (every integer prints as 0), so the **build errors are reliable and the pass count is not**: 13 of the 62 applicable tests build (7 pass and 6 fail a CHECK line here only because of the platform), 49 do not. The baseline file lists 12 tests; `protocols.swift` builds and passes even here, so it is probably a new member, which `just swift-tests --write-baseline` on macOS arm64 must confirm. Compared with the survey of 2026-11-27 (5 of 57 failing tests built) the first errors moved from the shape of declarations (modifiers, extensions, computed properties, `where`, `inout`) to the shape of types and expressions.
+
+**First errors, grouped by what a test lacks** (the tests of one row are named in the second column; "also" counts the other failing files that use the feature anywhere, by a rough text search, so it shows how much the feature would unlock beyond the first error):
+
+| feature | first errors | tests | also |
+| --- | ---: | --- | ---: |
+| the empty tuple as a type and a value: `() -> ()`, `HeapBuf<()>`, `init(dummy: ())`, `var x = ()` | 4 | closures, optional, super_constructor, rdar15674812, generic_tuple | 17 |
+| `typealias` outside a type body (a tuple type, a generic instance, a function type) | 3 | tuples, constructor, function_metatypes | 6 |
+| `assert(cond)` and `assert(cond, "message")` | 2 | field_offset_generic, generic_implicit_closure | 3 |
+| `case is T:` and `var` in a pattern (`case .some(var v)`) | 2 | checked_cast_test, array_of_optional | 2 |
+| the default of a member declared `var x: T?` (`nil`) and the no-argument initializer that follows from it; an inferred member type from a call (`var foo = Foo()`) | 2 | deinit_recursive_no_overflow, class_in_constrained_extension | 2 |
+| `override init()`, a protocol requirement `init()`, `override var` of a computed property | 4 | issue-53000, opt_unowned, generic_class_empty_field, properties | 4 |
+| accessor forms: `_read`, `_modify`, `mutating set`, `nonmutating set` | 3 | generalized_accessors, writeback, lifetime_nonmutating_address_only | 8 |
+| bitwise operators `& \| ^ << >> ~` (first error: `where i & 1 == 0`) | 1 | statements | 9 |
+| a function overloaded by its labels or its parameter types (today a duplicate function) | 2 | functions, selector_arguments | 0 |
+| `subscript` declarations (also with variadic parameters and a static one) | 2 | multiple_varargs, subscripting | 2 |
+| metatypes and key paths: `Any.Type`, `X.Type`, `\.bitWidth` | 3 | issue-85020, dependent_reabstraction, external_key_path_ref | 9 |
+| `Int!` (an implicitly unwrapped optional) | 1 | optional_lvalues | 6 |
+| `associatedtype A = Type` (a default), a primary associated type `protocol P<T>`, a `where` on a protocol | 4 | generics, where_clause_contextually_generic_decl, extended_existential_copying, issue-53332 | 3 |
+| a class constraint on a generic parameter (`T: SomeClass`), `unowned(unsafe)` in a struct, `Error` as its own conformer | 3 | archetype_casts, rdar108705703, error_self_conformance | 12 |
+| an extension or a superclass named through a nested type: `extension Outer.Inner: P where U == String`, `OuterStruct<Y>.InnerClass<X>` | 2 | conditional_conformances_runtime, nested_generics | 2 |
+| `inout` and `@autoclosure` in a function type or a parameter type | 2 | nested_optional_multi_payload_enum_extra_inhabitant, bool_as_generic | 2 |
+| a trailing closure on `S.init() { ... }`; `catch .case(let a, _) as T where ...`; `lazy var` | 3 | callAsFunction_init_exec, wildcard_dispatch_on_catch, capture_unowned | 2 |
+| the standard library: `UnicodeScalar(65)`, `ManagedBufferPointer`, `Sequence` with `where V == T.Iterator.Element`, `#function`, `@_silgen_name` | 5 | simple, generic_ref_counts, algorithms, defer, rdar149782365 | 4 |
+
+**Reading.** The commonest cause is no longer a missing declaration form but small gaps in the type system and in expressions: the empty tuple (4 first errors, and the feature in a third of the failing files), a top-level `typealias`, `assert`, two patterns, the nil default of an optional member and bitwise operators together are 14 first errors with a local change each and no new runtime concept. The expensive rows are the ones that need a new part of the model: overloading (the signature table keys a function by its name), subscripts, metatypes and key paths, and anything that needs the standard library (`Sequence`, `ManagedBufferPointer`), which is out of scope until a prelude for it exists. The `also` column shows that bitwise operators (9 files), metatypes (9) and accessor forms (8) would unlock more than their first errors suggest.
+
+**Order for the next round of M12c**, cheapest and widest first, re-running the harness after each item and writing the baseline on macOS arm64: (1) `()` as a type and a value, with `Void` equal to it; (2) `typealias` at the top level and in a function; (3) `assert`; (4) `case is T` and `var` in patterns; (5) `nil` for an optional `var` member and the types of members taken from a call; (6) bitwise operators and shifts in the precedence model of the last round (the `BitwiseShiftPrecedence` rank already exists); (7) `override init`, `init()` in a protocol and `override var`; (8) the accessor forms; then overloading, subscripts and the rest by what the next run shows.
+
+**Not in scope, with the reason.** Metatypes, key paths and the standard library rows depend on runtime type information or on library code that apus does not have; they move to the list of unsupported features of the harness instead of being fixed one by one.
