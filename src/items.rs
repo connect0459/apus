@@ -1409,6 +1409,39 @@ mod tests {
     }
 
     #[test]
+    fn a_generic_operator_function_is_rejected_with_a_message() {
+        let err =
+            split_items(&lex("func +<T>(a: T, b: T) -> T { return a }").unwrap()).unwrap_err();
+        assert!(
+            err.message().contains("generic operator"),
+            "{}",
+            err.message()
+        );
+    }
+
+    #[test]
+    fn a_static_operator_function_of_a_generic_type_is_rejected_with_a_message() {
+        let err = split_items(
+            &lex("struct B<T> { var a: T\nstatic func ==(l: B<T>, r: B<T>) -> Bool { return true } }")
+                .unwrap(),
+        )
+        .unwrap_err();
+        assert!(err.message().contains("generic type"), "{}", err.message());
+    }
+
+    #[test]
+    fn a_static_prefix_operator_function_in_an_extension_becomes_a_top_level_function() {
+        let found = items(
+            "struct V { var a: Int }\nextension V {\nstatic prefix func -(v: V) -> V { return v }\n}",
+        );
+        assert!(
+            found
+                .iter()
+                .any(|i| operator_of_function(i.name()).as_deref() == Some("-"))
+        );
+    }
+
+    #[test]
     fn top_level_funcs_and_structs_become_items_in_source_order() {
         let found = items("struct P { var x: Int }\nfunc f() { }\nfunc g() -> Int { return 1 }");
         let summary: Vec<(ItemKind, &str)> = found.iter().map(|i| (i.kind(), i.name())).collect();
