@@ -8678,3 +8678,22 @@ fn a_same_type_requirement_fixes_an_associated_type_in_a_generic_function() {
     );
     assert_eq!(run(&source), "10\n");
 }
+
+#[test]
+fn a_generic_operator_function_is_instantiated_for_each_use() {
+    let source = "struct Pair<T> {\n  var a: T\n  var b: T\n}\nfunc +<T>(l: Pair<T>, r: Pair<T>) -> Pair<T> { return Pair(a: l.a, b: r.b) }\nprefix func -<T>(p: Pair<T>) -> Pair<T> { return Pair(a: p.b, b: p.a) }\nfunc main() {\n  let x = Pair(a: 1, b: 2) + Pair(a: 3, b: 4)\n  let y = Pair(a: true, b: false) + Pair(a: false, b: true)\n  let z = -x\n  print(x.a)\n  print(x.b)\n  print(y.b)\n  print(z.a)\n}";
+    assert_eq!(run(source), "1\n4\ntrue\n4\n");
+}
+
+#[test]
+fn a_custom_generic_operator_may_require_a_protocol() {
+    let source = "protocol Named {\n  func name() -> String\n}\nstruct Dog: Named {\n  func name() -> String { return \"dog\" }\n}\ninfix operator <+>\nfunc <+><T: Named, U: Named>(l: T, r: U) -> String { return l.name() + r.name() }\nfunc main() {\n  print(Dog() <+> Dog())\n}";
+    assert_eq!(run(source), "dogdog\n");
+}
+
+#[test]
+fn a_generic_operator_function_rejects_an_operand_that_does_not_conform() {
+    let source = "protocol Named {\n  func name() -> String\n}\nstruct Rock { }\ninfix operator <+>\nfunc <+><T: Named>(l: T, r: T) -> T { return l }\nfunc main() {\n  let r = Rock() <+> Rock()\n}";
+    let message = build_error(source);
+    assert!(message.contains("Named"), "{message}");
+}

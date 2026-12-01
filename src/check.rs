@@ -12918,6 +12918,78 @@ mod tests {
         assert!(funcs.iter().any(|f| f.name() == "f"));
     }
 
+    const BOXES: &str = "struct Box<T> { var v: T }\nprotocol Marker { }\nstruct M: Marker { var n: Int }\nstruct Plain { var n: Int }\n";
+
+    fn boxes(rest: &str) -> String {
+        format!("{BOXES}{rest}")
+    }
+
+    #[test]
+    fn a_generic_operator_function_applies_to_every_instance_it_matches() {
+        let funcs = check_all(&boxes(
+            "func +<T>(a: Box<T>, b: Box<T>) -> Box<T> { return a }\nfunc main() {\nlet x = Box(v: 1) + Box(v: 2)\nlet y = Box(v: true) + Box(v: false)\nprint(x.v)\nprint(y.v)\n}",
+        ))
+        .unwrap();
+        assert!(funcs.iter().any(|f| f.name() == "main"));
+    }
+
+    #[test]
+    fn a_generic_operator_function_infers_its_result_from_the_operands() {
+        let funcs = check_all(&boxes(
+            "func +<T>(a: T, b: Box<T>) -> T { return a }\nfunc main() {\nlet x: Int = 1 + Box(v: 2)\nprint(x)\n}",
+        ))
+        .unwrap();
+        assert!(funcs.iter().any(|f| f.name() == "main"));
+    }
+
+    #[test]
+    fn a_generic_operator_function_needs_operands_that_agree_on_its_type_parameter() {
+        let (line, _) = rejected_at(&boxes(
+            "func +<T>(a: Box<T>, b: Box<T>) -> Box<T> { return a }\nfunc main() {\nlet x = Box(v: 1) + Box(v: true)\nprint(x.v)\n}",
+        ));
+        assert_eq!(line, 7);
+    }
+
+    #[test]
+    fn a_generic_operator_function_may_constrain_its_type_parameter() {
+        let funcs = check_all(&boxes(
+            "infix operator &&&\nfunc &&&<T: Marker>(a: T, b: T) -> T { return a }\nfunc main() {\nlet m = M(n: 1) &&& M(n: 2)\nprint(m.n)\n}",
+        ))
+        .unwrap();
+        assert!(funcs.iter().any(|f| f.name() == "main"));
+        let (_, message) = rejected_at(&boxes(
+            "infix operator &&&\nfunc &&&<T: Marker>(a: T, b: T) -> T { return a }\nfunc main() {\nlet m = Plain(n: 1) &&& Plain(n: 2)\nprint(m.n)\n}",
+        ));
+        assert!(message.contains("Marker"), "{message}");
+    }
+
+    #[test]
+    fn an_exact_operator_function_is_preferred_to_a_generic_one() {
+        let funcs = check_all(&boxes(
+            "func +<T>(a: Box<T>, b: Box<T>) -> Box<T> { return a }\nfunc +(a: Box<Int>, b: Box<Int>) -> Int { return 7 }\nfunc main() {\nlet n: Int = Box(v: 1) + Box(v: 2)\nlet b = Box(v: true) + Box(v: false)\nprint(n)\nprint(b.v)\n}",
+        ))
+        .unwrap();
+        assert!(funcs.iter().any(|f| f.name() == "main"));
+    }
+
+    #[test]
+    fn a_generic_prefix_operator_function_and_a_generic_compound_assignment_work() {
+        let funcs = check_all(&boxes(
+            "prefix func -<T>(a: Box<T>) -> T { return a.v }\nfunc +=<T>(a: inout Box<T>, b: Box<T>) { a = b }\nfunc main() {\nlet x = Box(v: 4)\nprint(-x)\nvar y = Box(v: 1)\ny += Box(v: 2)\nprint(y.v)\n}",
+        ))
+        .unwrap();
+        assert!(funcs.iter().any(|f| f.name() == "main"));
+    }
+
+    #[test]
+    fn a_generic_operator_function_may_be_used_inside_a_generic_function() {
+        let funcs = check_all(&boxes(
+            "func +<T>(a: Box<T>, b: Box<T>) -> Box<T> { return a }\nfunc twice<U>(_ a: Box<U>) -> Box<U> {\nreturn a + a\n}\nfunc main() {\nprint(twice(Box(v: 3)).v)\n}",
+        ))
+        .unwrap();
+        assert!(funcs.iter().any(|f| f.name() == "twice"));
+    }
+
     #[test]
     fn a_binary_operator_without_an_operator_function_for_the_operands_is_rejected() {
         let (line, _) = rejected_at(

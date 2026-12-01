@@ -398,19 +398,44 @@ fn rename_operator_functions(tokens: &[Spanned]) -> Result<Vec<Spanned>, SplitEr
                 tokens.get(i + 1).map(Spanned::token)
         {
             let line = tokens[i + 1].line();
-            if !tokens.get(i + 2).is_some_and(|t| is_punct(t.token(), "(")) {
+            let mut open = i + 2;
+            if tokens.get(open).is_some_and(|t| is_punct(t.token(), "<")) {
+                let mut depth = 0usize;
+                let mut at = open;
+                while at < tokens.len() {
+                    if is_punct(tokens[at].token(), "<") {
+                        depth += 1;
+                    } else if is_punct(tokens[at].token(), ">") {
+                        depth -= 1;
+                        if depth == 0 {
+                            break;
+                        }
+                    }
+                    at += 1;
+                }
+                if at >= tokens.len() {
+                    return Err(SplitError {
+                        line,
+                        message: "unbalanced '<' in the type parameters of an operator function"
+                            .to_string(),
+                    });
+                }
+                open = at + 1;
+            }
+            if !tokens.get(open).is_some_and(|t| is_punct(t.token(), "(")) {
                 return Err(SplitError {
                     line,
-                    message: "a generic operator function is not supported yet".to_string(),
+                    message: "expected '(' after the name of an operator function".to_string(),
                 });
             }
-            let (types, close) = parameter_types(tokens, i + 2)?;
+            let (types, close) = parameter_types(tokens, open)?;
             out.push(tokens[i].clone());
             out.push(Spanned::new(
                 Token::Ident(operator_function_name(op, &types)),
                 line,
             ));
-            out.extend(unlabeled_parameters(&tokens[i + 2..=close]));
+            out.extend(tokens[i + 2..open].iter().cloned());
+            out.extend(unlabeled_parameters(&tokens[open..=close]));
             i = close + 1;
             continue;
         }
@@ -1409,14 +1434,29 @@ mod tests {
     }
 
     #[test]
-    fn a_generic_operator_function_is_rejected_with_a_message() {
-        let err =
-            split_items(&lex("func +<T>(a: T, b: T) -> T { return a }").unwrap()).unwrap_err();
-        assert!(
-            err.message().contains("generic operator"),
-            "{}",
-            err.message()
+    fn a_generic_operator_function_is_a_generic_item() {
+        let found = items("func +<T>(a: Box<T>, b: Box<T>) -> Box<T> { return a }");
+        assert_eq!(found.len(), 1);
+        assert!(found[0].is_generic());
+        assert_eq!(operator_of_function(found[0].name()).as_deref(), Some("+"));
+    }
+
+    #[test]
+    fn the_type_parameters_of_a_custom_operator_function_follow_its_name() {
+        let found =
+            items("infix operator <+>\nfunc <+><T, U: Shape>(a: T, b: U) -> T { return a }");
+        assert_eq!(found.len(), 1);
+        assert!(found[0].is_generic());
+        assert_eq!(
+            operator_of_function(found[0].name()).as_deref(),
+            Some("<+>")
         );
+    }
+
+    #[test]
+    fn unbalanced_type_parameters_of_an_operator_function_are_rejected() {
+        let err = split_items(&lex("func +<T(a: T, b: T) -> T { return a }").unwrap()).unwrap_err();
+        assert!(err.message().contains("unbalanced"), "{}", err.message());
     }
 
     #[test]

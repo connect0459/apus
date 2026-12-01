@@ -785,25 +785,61 @@ impl Signatures {
         !self.operators.is_empty()
     }
 
+    fn is_generic_function(&self, function: &str) -> bool {
+        self.funcs
+            .get(function)
+            .is_some_and(|sig| !sig.generics.is_empty())
+    }
+
+    fn unifies(&self, function: &str, patterns: &[Ty], actual: &[Ty]) -> bool {
+        let Some(sig) = self.funcs.get(function) else {
+            return false;
+        };
+        let mut bound: Vec<Option<Ty>> = vec![None; sig.generics.len()];
+        patterns.len() == actual.len()
+            && patterns
+                .iter()
+                .zip(actual)
+                .all(|(pattern, actual)| self.unify(*pattern, *actual, &mut bound))
+    }
+
     pub fn inout_operator_function(&self, op: &str, first: Ty, arity: usize) -> Option<&str> {
-        self.operators
-            .iter()
-            .find(|(name, params, function)| {
-                name == op
-                    && params.len() == arity
-                    && params[0] == first
-                    && self
-                        .funcs
-                        .get(function)
-                        .is_some_and(|sig| sig.params().first().is_some_and(ParamSig::is_inout))
+        let inout = |function: &str| {
+            self.funcs
+                .get(function)
+                .is_some_and(|sig| sig.params().first().is_some_and(ParamSig::is_inout))
+        };
+        let candidates = || {
+            self.operators
+                .iter()
+                .filter(move |(name, params, function)| {
+                    name == op && params.len() == arity && inout(function)
+                })
+        };
+        candidates()
+            .find(|(_, params, function)| params[0] == first && !self.is_generic_function(function))
+            .or_else(|| {
+                candidates().find(|(_, params, function)| {
+                    self.is_generic_function(function)
+                        && self.unifies(function, &params[..1], &[first])
+                })
             })
             .map(|(_, _, function)| function.as_str())
     }
 
     pub fn operator_function(&self, op: &str, operands: &[Ty]) -> Option<&str> {
-        self.operators
-            .iter()
-            .find(|(name, params, _)| name == op && params == operands)
+        let candidates = || {
+            self.operators
+                .iter()
+                .filter(move |(name, params, _)| name == op && params.len() == operands.len())
+        };
+        candidates()
+            .find(|(_, params, function)| params == operands && !self.is_generic_function(function))
+            .or_else(|| {
+                candidates().find(|(_, params, function)| {
+                    self.is_generic_function(function) && self.unifies(function, params, operands)
+                })
+            })
             .map(|(_, _, function)| function.as_str())
     }
 
