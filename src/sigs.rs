@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use crate::ast::{
     Constraint, Decl, EnumCaseDecl, EnumDecl, Expr, ExtensionDecl, Field, FuncDecl, MAX_TUPLE,
-    ProtocolDecl, StructDecl, TypeRef,
+    ProtocolDecl, StructDecl, TypeRef, WhereRequirement,
 };
 use crate::tir::{TExpr, TFunc, TStruct};
 use crate::types::{EnumId, StructId, Ty};
@@ -596,6 +596,14 @@ struct Instances {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+struct Conditional {
+    type_name: String,
+    conformances: Vec<String>,
+    requirements: Vec<WhereRequirement>,
+    line: u32,
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct Signatures {
     funcs: HashMap<String, FuncSig>,
     struct_defs: Vec<StructDecl>,
@@ -606,6 +614,7 @@ pub struct Signatures {
     assoc_types: Vec<(String, String)>,
     inits: HashMap<String, Vec<String>>,
     primitive_conformances: Vec<(Ty, Vec<String>, u32)>,
+    conditional: Vec<Conditional>,
     instances: RefCell<Instances>,
 }
 
@@ -621,6 +630,7 @@ impl Signatures {
             assoc_types: Vec::new(),
             inits: HashMap::new(),
             primitive_conformances: Vec::new(),
+            conditional: Vec::new(),
             instances: RefCell::new(Instances::default()),
         };
         let mut protocol_decls: Vec<&ProtocolDecl> = Vec::new();
@@ -719,6 +729,9 @@ impl Signatures {
             match decl {
                 Decl::Struct(target) if target.name() == name => {
                     validate_where(extension, target.generics())?;
+                    if self.conditional_conformance(extension)? {
+                        return Ok(());
+                    }
                     let conformances = merged(target.conformances(), extension.conformances());
                     let mut aliases = target.aliases().to_vec();
                     aliases.extend(extension.aliases().iter().cloned());
@@ -730,6 +743,9 @@ impl Signatures {
                 }
                 Decl::Enum(target) if target.name() == name => {
                     validate_where(extension, target.generics())?;
+                    if self.conditional_conformance(extension)? {
+                        return Ok(());
+                    }
                     let conformances = merged(target.conformances(), extension.conformances());
                     let mut aliases = target.aliases().to_vec();
                     aliases.extend(extension.aliases().iter().cloned());
@@ -774,6 +790,25 @@ impl Signatures {
             ));
         }
         Err(CheckError::at(line, format!("unknown type '{name}'")))
+    }
+
+    fn conditional_conformance(&mut self, extension: &ExtensionDecl) -> CResult<bool> {
+        if extension.requirements().is_empty() || extension.conformances().is_empty() {
+            return Ok(false);
+        }
+        if !extension.aliases().is_empty() {
+            return Err(CheckError::at(
+                extension.line(),
+                "a conditional conformance cannot declare a type alias yet",
+            ));
+        }
+        self.conditional.push(Conditional {
+            type_name: extension.type_name().to_string(),
+            conformances: extension.conformances().to_vec(),
+            requirements: extension.requirements().to_vec(),
+            line: extension.line(),
+        });
+        Ok(true)
     }
 
     fn declares_user_protocol(&self, conformances: &[String]) -> bool {
@@ -1124,16 +1159,29 @@ impl Signatures {
         self.protocols.get(name)
     }
 
-    fn declared_conformances(&self, ty: Ty) -> Vec<&str> {
+    fn declared_conformances(&self, ty: Ty, caller: &[Vec<String>]) -> Vec<&str> {
         let mut names: Vec<&str> = Vec::new();
         let mut current = Some(ty);
         while let Some(t) = current {
-            if let Some((kind, def, _)) = self.origin_of(t) {
-                let declared = match kind {
-                    Kind::Struct => self.struct_defs[def].conformances(),
-                    Kind::Enum => self.enum_defs[def].conformances(),
+            if let Some((kind, def, args)) = self.origin_of(t) {
+                let (declared, type_name, generics) = match kind {
+                    Kind::Struct => {
+                        let decl = &self.struct_defs[def];
+                        (decl.conformances(), decl.name(), decl.generics())
+                    }
+                    Kind::Enum => {
+                        let decl = &self.enum_defs[def];
+                        (decl.conformances(), decl.name(), decl.generics())
+                    }
                 };
                 names.extend(self.protocol_closure(declared));
+                for conditional in &self.conditional {
+                    if conditional.type_name == type_name
+                        && self.condition_holds(generics, &conditional.requirements, &args, caller)
+                    {
+                        names.extend(self.protocol_closure(&conditional.conformances));
+                    }
+                }
             }
             current = self.superclass(t);
         }
@@ -1252,26 +1300,61 @@ impl Signatures {
     }
 
     pub fn conforms(&self, ty: Ty, protocol: &str) -> bool {
+        self.conforms_in(ty, protocol, &[])
+    }
+
+    fn conforms_in(&self, ty: Ty, protocol: &str, caller: &[Vec<String>]) -> bool {
         match protocol {
             EQUATABLE => {
                 matches!(ty, Ty::Int | Ty::Bool | Ty::Str | Ty::Char | Ty::Enum(_))
-                    || self.declared_conformances(ty).contains(&protocol)
+                    || self.declared_conformances(ty, caller).contains(&protocol)
                     || self
                         .unwrapped(ty)
-                        .is_some_and(|inner| self.conforms(inner, EQUATABLE))
-                    || self
-                        .tuple_elements(ty)
-                        .is_some_and(|all| all.iter().all(|e| self.conforms(*e, EQUATABLE)))
+                        .is_some_and(|inner| self.conforms_in(inner, EQUATABLE, caller))
+                    || self.tuple_elements(ty).is_some_and(|all| {
+                        all.iter().all(|e| self.conforms_in(*e, EQUATABLE, caller))
+                    })
                     || self
                         .array_element(ty)
-                        .is_some_and(|inner| self.conforms(inner, EQUATABLE))
+                        .is_some_and(|inner| self.conforms_in(inner, EQUATABLE, caller))
                     || self.table_parts(ty).is_some_and(|(_, value)| {
-                        value == Ty::Void || self.conforms(value, EQUATABLE)
+                        value == Ty::Void || self.conforms_in(value, EQUATABLE, caller)
                     })
             }
             COMPARABLE => matches!(ty, Ty::Int | Ty::Str | Ty::Char),
-            _ => self.declared_conformances(ty).contains(&protocol),
+            _ => self.declared_conformances(ty, caller).contains(&protocol),
         }
+    }
+
+    fn condition_holds(
+        &self,
+        generics: &[String],
+        requirements: &[WhereRequirement],
+        args: &[Ty],
+        caller: &[Vec<String>],
+    ) -> bool {
+        requirements.iter().all(|requirement| {
+            let Some(arg) = generics
+                .iter()
+                .position(|g| g == requirement.name())
+                .and_then(|index| args.get(index))
+            else {
+                return false;
+            };
+            match requirement.constraint() {
+                Constraint::Conforms(names) => names.iter().all(|protocol| match arg {
+                    Ty::Param(index) => caller
+                        .get(*index)
+                        .is_some_and(|have| bound_includes(have, protocol)),
+                    other => self.conforms_in(*other, protocol, caller),
+                }),
+                Constraint::SameType(target) => {
+                    let scope: Vec<(String, Ty)> =
+                        generics.iter().cloned().zip(args.iter().copied()).collect();
+                    self.resolve_type(target, &scope, 0).ok() == Some(*arg)
+                }
+            }
+        })
     }
 
     pub fn find_requirement(
@@ -1297,7 +1380,7 @@ impl Signatures {
                     Ty::Param(index) => caller_bounds
                         .get(*index)
                         .is_some_and(|have| bound_includes(have, protocol)),
-                    other => self.conforms(*other, protocol),
+                    other => self.conforms_in(*other, protocol, caller_bounds),
                 };
                 if !holds {
                     return Some((*ty, protocol.clone()));
@@ -1434,6 +1517,29 @@ impl Signatures {
         for (ty, conformances, line) in &self.primitive_conformances {
             let name = self.owner_name(*ty).unwrap_or_default();
             self.check_type_conformances(*ty, &name, conformances, false, *line)?;
+        }
+        for conditional in &self.conditional {
+            let line = conditional.line;
+            for name in &conditional.conformances {
+                self.require_protocol(name, line)?;
+            }
+            for requirement in &conditional.requirements {
+                if let Constraint::Conforms(names) = requirement.constraint() {
+                    for name in names {
+                        self.require_protocol(name, line)?;
+                    }
+                }
+            }
+            let name = &conditional.type_name;
+            let generics = if let Some(def) = self.struct_def_ids.get(name) {
+                self.struct_defs[*def].generics().to_vec()
+            } else if let Some(def) = self.enum_def_ids.get(name) {
+                self.enum_defs[*def].generics().to_vec()
+            } else {
+                Vec::new()
+            };
+            let ty = self.owner_instance(name, identity(&generics), &generics, line)?;
+            self.check_type_conformances(ty, name, &conditional.conformances, true, line)?;
         }
         Ok(())
     }

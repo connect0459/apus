@@ -7939,6 +7939,62 @@ fn a_method_with_a_same_type_requirement_is_rejected_for_another_type_argument()
 }
 
 #[test]
+fn a_conditional_conformance_holds_for_the_type_arguments_that_satisfy_it() {
+    assert_eq!(
+        run(
+            "protocol P {\n  func foo() -> Int\n}\nextension Int: P {\n  func foo() -> Int {\n    return 1\n  }\n}\nstruct Y<T> {\n  var wrapped: T\n}\nextension Y: P where T: P {\n  func foo() -> Int {\n    return wrapped.foo() + 10\n  }\n}\nfunc call<U: P>(_ u: U) -> Int {\n  return u.foo()\n}\nprint(call(Y(wrapped: 5)))\nprint(call(Y(wrapped: Y(wrapped: 5))))"
+        ),
+        "11\n21\n"
+    );
+}
+
+#[test]
+fn a_conditional_conformance_holds_in_a_generic_function_whose_bound_satisfies_it() {
+    assert_eq!(
+        run(
+            "protocol P {\n  func foo() -> Int\n}\nextension Int: P {\n  func foo() -> Int {\n    return 1\n  }\n}\nstruct Y<T> {\n  var wrapped: T\n}\nextension Y: P where T: P {\n  func foo() -> Int {\n    return wrapped.foo() + 10\n  }\n}\nfunc call<U: P>(_ u: U) -> Int {\n  return u.foo()\n}\nfunc wrap<T: P>(_ t: T) -> Int {\n  return call(Y(wrapped: t))\n}\nprint(wrap(7))"
+        ),
+        "11\n"
+    );
+}
+
+#[test]
+fn a_conditional_conformance_is_rejected_for_a_type_argument_that_fails_it() {
+    assert!(
+        build_error(
+            "protocol P {\n  func foo() -> Int\n}\nstruct Y<T> {\n  var wrapped: T\n}\nextension Y: P where T: P {\n  func foo() -> Int {\n    return wrapped.foo()\n  }\n}\nfunc call<U: P>(_ u: U) -> Int {\n  return u.foo()\n}\nprint(call(Y(wrapped: true)))"
+        )
+        .contains("does not conform to the protocol 'P'")
+    );
+}
+
+#[test]
+fn a_conditional_conformance_may_require_a_type_argument_to_be_one_type() {
+    assert_eq!(
+        run(
+            "protocol P {\n  func foo() -> Int\n}\nstruct Y<T> {\n  var wrapped: T\n}\nextension Y: P where T == Int {\n  func foo() -> Int {\n    return wrapped + 1\n  }\n}\nfunc call<U: P>(_ u: U) -> Int {\n  return u.foo()\n}\nprint(call(Y(wrapped: 5)))"
+        ),
+        "6\n"
+    );
+    assert!(
+        build_error(
+            "protocol P {\n  func foo() -> Int\n}\nstruct Y<T> {\n  var wrapped: T\n}\nextension Y: P where T == Int {\n  func foo() -> Int {\n    return wrapped + 1\n  }\n}\nfunc call<U: P>(_ u: U) -> Int {\n  return u.foo()\n}\nprint(call(Y(wrapped: \"s\")))"
+        )
+        .contains("does not conform to the protocol 'P'")
+    );
+}
+
+#[test]
+fn a_conditional_conformance_names_a_known_protocol() {
+    assert!(
+        build_error(
+            "struct Y<T> {\n  var wrapped: T\n}\nextension Y: Missing where T == Int {\n}\nfunc main() {\n}"
+        )
+        .contains("Missing")
+    );
+}
+
+#[test]
 fn a_where_clause_may_follow_the_header_of_a_member() {
     assert_eq!(
         run(
