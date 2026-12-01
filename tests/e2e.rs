@@ -8453,3 +8453,86 @@ fn a_compound_assignment_uses_the_operator_function_of_that_name() {
         "12\n"
     );
 }
+
+const COMPOSED: &str = "protocol P {\n  func p() -> Int\n}\nprotocol Q {\n  func q() -> Int\n}\nprotocol R {\n  func r() -> Int\n}\nstruct Both: P, Q {\n  func p() -> Int { return 1 }\n  func q() -> Int { return 2 }\n}\nstruct Lone: R {\n  func r() -> Int { return 3 }\n}\nclass Boxed: P, Q {\n  func p() -> Int { return 10 }\n  func q() -> Int { return 20 }\n}\n";
+
+fn composed(rest: &str) -> String {
+    format!("{COMPOSED}{rest}")
+}
+
+#[test]
+fn a_protocol_composition_offers_the_requirements_of_every_member() {
+    let source = composed(
+        "func both(_ x: P & Q) -> Int { return x.p() + x.q() }\nfunc main() {\n  print(both(Both()))\n  print(both(Boxed()))\n}",
+    );
+    assert_eq!(run(&source), "3\n30\n");
+}
+
+#[test]
+fn a_protocol_composition_is_the_same_type_in_any_order_of_its_members() {
+    let source = composed(
+        "func take(_ x: Q & P) -> Int { return x.p() }\nfunc main() {\n  let v: P & Q = Both()\n  print(take(v))\n}",
+    );
+    assert_eq!(run(&source), "1\n");
+}
+
+#[test]
+fn a_protocol_composition_converts_to_each_of_its_members() {
+    let source = composed(
+        "func main() {\n  let v: P & Q = Both()\n  let a: P = v\n  let b: Q = v\n  print(a.p() + b.q())\n}",
+    );
+    assert_eq!(run(&source), "3\n");
+}
+
+#[test]
+fn a_value_that_conforms_to_only_part_of_a_composition_is_rejected() {
+    let source = composed(
+        "func both(_ x: P & R) -> Int { return x.p() }\nfunc main() {\n  print(both(Both()))\n}",
+    );
+    let message = build_error(&source);
+    assert!(message.contains("does not conform"), "{message}");
+}
+
+#[test]
+fn a_protocol_cannot_become_a_composition_without_the_other_members() {
+    let source =
+        composed("func main() {\n  let a: P = Both()\n  let v: P & Q = a\n  print(v.p())\n}");
+    assert!(!build_error(&source).is_empty());
+}
+
+#[test]
+fn a_composition_of_an_unknown_protocol_is_rejected() {
+    let source = composed("func f(_ x: P & Nope) { }\nfunc main() { }");
+    let message = build_error(&source);
+    assert!(message.contains("Nope"), "{message}");
+}
+
+#[test]
+fn a_type_parameter_may_require_a_composition() {
+    let source = composed(
+        "func both<T: P & Q>(_ x: T) -> Int { return x.p() + x.q() }\nfunc main() {\n  print(both(Both()))\n}",
+    );
+    assert_eq!(run(&source), "3\n");
+}
+
+#[test]
+fn any_holds_a_value_of_any_type() {
+    let source = composed(
+        "func main() {\n  let a: Any = 42\n  let b: Any = \"s\"\n  let c: Any = Both()\n  let d: Any = Boxed()\n  let e: [Any] = [1, true, Lone()]\n  print(e.count)\n}",
+    );
+    assert_eq!(run(&source), "3\n");
+}
+
+#[test]
+fn any_casts_back_to_the_type_it_holds() {
+    let source = composed(
+        "func main() {\n  let a: Any = 42\n  if let n = a as? Int { print(n) }\n  let s = a as? String\n  print(s == nil)\n  print(a as! Int)\n  print(a is Int)\n  print(a is String)\n  let b: Any = Both()\n  print((b as! Both).p())\n}",
+    );
+    assert_eq!(run(&source), "42\ntrue\n42\ntrue\nfalse\n1\n");
+}
+
+#[test]
+fn a_value_that_is_not_any_cannot_be_cast_to_a_value_type() {
+    let message = build_error("func main() {\n  let a = 42\n  print(a as? String)\n}");
+    assert!(!message.is_empty());
+}

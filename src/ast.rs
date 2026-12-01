@@ -1323,3 +1323,17 @@ impl BinOp {
         }
     }
 }
+
+pub const COMPOSITION_SEPARATOR: &str = " & ";
+
+pub fn composition_name(members: &[String]) -> String {
+    let mut sorted: Vec<&str> = members.iter().map(String::as_str).collect();
+    sorted.sort_unstable();
+    sorted.dedup();
+    sorted.join(COMPOSITION_SEPARATOR)
+}
+
+pub fn composition_members(name: &str) -> Option<Vec<&str>> {
+    name.contains(COMPOSITION_SEPARATOR)
+        .then(|| name.split(COMPOSITION_SEPARATOR).collect())
+}

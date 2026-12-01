@@ -3230,6 +3230,12 @@ impl<'a> FnCx<'a> {
                 "'is' and 'as' cannot cast to a protocol type yet",
             ));
         }
+        if !target.is_class()
+            && self.sigs.existential_protocol(value.ty()).is_some()
+            && self.sigs.type_arguments(target).is_empty()
+        {
+            return self.cast_boxed(line, value, target, forced, checked);
+        }
         if !target.is_class() {
             return Err(CheckError::at(
                 line,
@@ -3286,6 +3292,47 @@ impl<'a> FnCx<'a> {
             }
         } else {
             self.cast_class(value, target, optional_target, checked)
+        };
+        Ok(if forced {
+            TExpr::Unwrap {
+                base: Box::new(result),
+                ty: target,
+            }
+        } else {
+            result
+        })
+    }
+
+    fn cast_boxed(
+        &mut self,
+        line: u32,
+        value: TExpr,
+        target: Ty,
+        forced: bool,
+        checked: bool,
+    ) -> CResult<TExpr> {
+        let boxed = self.sigs.box_of(target, line)?;
+        let optional_target = self.sigs.optional_of(target)?;
+        let (condition, object) = self.instance_test(value, boxed);
+        let result = if checked {
+            TExpr::Select {
+                cond: Box::new(condition),
+                then: Box::new(TExpr::StructInit {
+                    ty: optional_target,
+                    args: vec![
+                        TExpr::Int(SOME_CASE as i64),
+                        TExpr::Field {
+                            base: Box::new(TExpr::Local(object, boxed)),
+                            index: crate::tir::HEADER_SLOTS,
+                            ty: target,
+                        },
+                    ],
+                }),
+                otherwise: Box::new(self.none_of(optional_target)),
+                ty: optional_target,
+            }
+        } else {
+            condition
         };
         Ok(if forced {
             TExpr::Unwrap {
@@ -12006,6 +12053,27 @@ mod tests {
             "struct V { var a: Int }\ninfix operator <+>=\nfunc <+>=(l: inout V, r: V) { l = V(a: l.a + r.a) }\nfunc main() {\nV(a: 1) <+>= V(a: 2)\n}",
         );
         assert_eq!(line, 5);
+    }
+
+    #[test]
+    fn any_holds_values_and_casts_back_to_their_type() {
+        let funcs = check_main(
+            "let a: Any = 42\nlet b: [Any] = [1, true, \"s\"]\nif let n = a as? Int { print(n) }\nprint(a as! Int)\nprint(a is String)\nprint(b.count)",
+        )
+        .unwrap();
+        assert_eq!(funcs.name(), "main");
+    }
+
+    #[test]
+    fn a_value_that_is_not_any_cannot_be_cast_to_a_value_type() {
+        let (line, _) = main_rejected_at("let a = 42\nprint(a as? String)");
+        assert_eq!(line, 3);
+    }
+
+    #[test]
+    fn a_composition_of_an_unknown_protocol_is_rejected() {
+        let (_, message) = rejected_at("func f(_ x: Nope & Other) { }\nfunc main() { }");
+        assert!(message.contains("Nope"), "{message}");
     }
 
     #[test]

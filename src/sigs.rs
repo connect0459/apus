@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use crate::ast::{
     Constraint, Decl, EnumCaseDecl, EnumDecl, Expr, ExtensionDecl, Field, FuncDecl, MAX_TUPLE,
-    ProtocolDecl, StructDecl, TypeRef, WhereRequirement,
+    ProtocolDecl, StructDecl, TypeRef, WhereRequirement, composition_members,
 };
 use crate::items::operator_of_function;
 use crate::tir::{TExpr, TFunc, TStruct};
@@ -208,6 +208,7 @@ fn optional_decl() -> EnumDecl {
     .with_generics(vec!["Wrapped".to_string()])
 }
 
+pub const ANY: &str = "Any";
 pub const EQUATABLE: &str = "Equatable";
 pub const COMPARABLE: &str = "Comparable";
 pub const SELF_TYPE: &str = "Self";
@@ -885,20 +886,10 @@ impl Signatures {
         Ok(true)
     }
 
-    fn declares_user_protocol(&self, conformances: &[String]) -> bool {
-        conformances
-            .iter()
-            .any(|name| name != EQUATABLE && name != COMPARABLE)
-    }
-
     fn instantiate_boxes(&self) -> CResult<()> {
         for def in 0..self.struct_defs.len() {
             let decl = &self.struct_defs[def];
-            if decl.name() == BOX
-                || decl.is_class()
-                || !decl.generics().is_empty()
-                || !self.declares_user_protocol(decl.conformances())
-            {
+            if decl.name() == BOX || decl.is_class() || !decl.generics().is_empty() {
                 continue;
             }
             let id = self.instantiate_struct(def, Vec::new(), &[], decl.line())?;
@@ -906,14 +897,14 @@ impl Signatures {
         }
         for def in 0..self.enum_defs.len() {
             let decl = &self.enum_defs[def];
-            if decl.name() == OPTIONAL
-                || !decl.generics().is_empty()
-                || !self.declares_user_protocol(decl.conformances())
-            {
+            if decl.name() == OPTIONAL || !decl.generics().is_empty() {
                 continue;
             }
             let id = self.instantiate_enum(def, Vec::new(), &[], decl.line())?;
             self.box_of(self.enum_ty(id), decl.line())?;
+        }
+        for ty in [Ty::Int, Ty::Bool, Ty::Str, Ty::Char] {
+            self.box_of(ty, 0)?;
         }
         Ok(())
     }
@@ -1000,12 +991,35 @@ impl Signatures {
             if found.contains(&name) {
                 continue;
             }
+            if let Some(members) = composition_members(name) {
+                stack.extend(members.into_iter().rev());
+                continue;
+            }
             found.push(name);
             if let Some(protocol) = self.protocols.get(name) {
                 stack.extend(protocol.inherits.iter().rev().map(String::as_str));
             }
         }
         found
+    }
+
+    fn is_protocol_type(&self, name: &str) -> bool {
+        name == ANY
+            || self.protocols.contains_key(name)
+            || composition_members(name)
+                .is_some_and(|members| members.iter().all(|m| self.protocols.contains_key(*m)))
+    }
+
+    fn existential_implies(&self, held: &str, wanted: &str) -> bool {
+        if wanted == ANY {
+            return true;
+        }
+        let held_names = [held.to_string()];
+        let have = self.protocol_closure(&held_names);
+        let wanted_names = [wanted.to_string()];
+        self.protocol_closure(&wanted_names)
+            .iter()
+            .all(|name| have.contains(name))
     }
 
     pub fn expanded_bound(&self, names: &[String]) -> Vec<String> {
@@ -1282,22 +1296,28 @@ impl Signatures {
     }
 
     pub fn existential(&self, protocol: &str, line: u32) -> CResult<Ty> {
-        let sig = self
-            .protocols
-            .get(protocol)
-            .ok_or_else(|| CheckError::at(line, format!("unknown protocol '{protocol}'")))?;
-        let standard = protocol == EQUATABLE || protocol == COMPARABLE;
-        let mentions_self = sig
-            .requirements()
-            .iter()
-            .any(|r| self.has_param(r.ret()) || r.params().iter().any(|p| self.has_param(p.ty())));
-        if standard || mentions_self || !sig.associated().is_empty() {
-            return Err(CheckError::at(
-                line,
-                format!(
-                    "the protocol '{protocol}' can only be used as a constraint: it has associated types or requirements that mention Self"
-                ),
-            ));
+        let members: Vec<&str> = if protocol == ANY {
+            Vec::new()
+        } else {
+            composition_members(protocol).unwrap_or_else(|| vec![protocol])
+        };
+        for member in members {
+            let sig = self
+                .protocols
+                .get(member)
+                .ok_or_else(|| CheckError::at(line, format!("unknown protocol '{member}'")))?;
+            let standard = member == EQUATABLE || member == COMPARABLE;
+            let mentions_self = sig.requirements().iter().any(|r| {
+                self.has_param(r.ret()) || r.params().iter().any(|p| self.has_param(p.ty()))
+            });
+            if standard || mentions_self || !sig.associated().is_empty() {
+                return Err(CheckError::at(
+                    line,
+                    format!(
+                        "the protocol '{member}' can only be used as a constraint: it has associated types or requirements that mention Self"
+                    ),
+                ));
+            }
         }
         let mut instances = self.instances.borrow_mut();
         if let Some(id) = instances.existentials.get(protocol) {
@@ -1378,7 +1398,13 @@ impl Signatures {
     }
 
     fn conforms_in(&self, ty: Ty, protocol: &str, caller: &[Vec<String>]) -> bool {
+        if let Some(members) = composition_members(protocol) {
+            return members
+                .iter()
+                .all(|member| self.conforms_in(ty, member, caller));
+        }
         match protocol {
+            ANY => true,
             EQUATABLE => {
                 matches!(ty, Ty::Int | Ty::Bool | Ty::Str | Ty::Char | Ty::Enum(_))
                     || self.declared_conformances(ty, caller).contains(&protocol)
@@ -2427,9 +2453,14 @@ impl Signatures {
             let id = self.instantiate_enum(def, args, scope, line)?;
             return Ok(self.enum_ty(id));
         }
-        if self.protocols.contains_key(name) {
+        if self.is_protocol_type(name) {
             self.reject_args(args_given, name, line)?;
             return self.existential(name, line);
+        }
+        if let Some(members) = composition_members(name) {
+            for member in members {
+                self.require_protocol(member, line)?;
+            }
         }
         Err(CheckError::at(line, format!("unknown type '{name}'")))
     }
@@ -2735,8 +2766,10 @@ impl Signatures {
             return true;
         }
         if let Some(protocol) = self.existential_protocol(sup) {
+            if let Some(held) = self.existential_protocol(sub) {
+                return self.existential_implies(&held, &protocol);
+            }
             return sub.is_class()
-                && self.existential_protocol(sub).is_none()
                 && self.type_arguments(sub).is_empty()
                 && self.conforms(sub, &protocol);
         }

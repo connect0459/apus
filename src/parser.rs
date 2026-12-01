@@ -385,6 +385,14 @@ impl Parser<'_> {
             };
             TypeRef::new(name, args)
         };
+        if self.is_punct("&") && ty.args().is_empty() && self.peek_at(1).is_some_and(is_name) {
+            let mut members = vec![ty.name().to_string()];
+            while self.is_punct("&") && self.peek_at(1).is_some_and(is_name) {
+                self.pos += 1;
+                members.push(self.name()?);
+            }
+            ty = TypeRef::from(composition_name(&members).as_str());
+        }
         loop {
             let wraps = if self.eat_punct("??") {
                 2
