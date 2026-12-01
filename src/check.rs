@@ -8,7 +8,7 @@ use crate::ast::{
 };
 use crate::capture::EnvKind;
 use crate::init_check::{InitScope, check_enum_initialization, check_initialization};
-use crate::items::operator_of_call;
+use crate::items::{operator_call_name, operator_of_call};
 use crate::sigs::{
     ARRAY, ARRAY_COUNT, CHARACTERS, COMPARABLE, CONTAINS, CResult, DICT_COUNT, DICT_USED,
     DICTIONARY, ENTRIES, ENUMERATED, EQUAL, EQUATABLE, EnumSig, FATAL_ERROR, FROM_PAIRS, FieldSig,
@@ -3793,6 +3793,19 @@ impl<'a> FnCx<'a> {
         }
     }
 
+    fn has_compound_operator(&mut self, target: &Expr, op: BinOp) -> bool {
+        if !self.sigs.has_operator_functions() {
+            return false;
+        }
+        let Ok(value) = self.value(target) else {
+            return false;
+        };
+        let symbol = format!("{}=", op.symbol());
+        self.sigs
+            .inout_operator_function(&symbol, value.ty(), 2)
+            .is_some()
+    }
+
     fn lower_stmt(&mut self, stmt: &Stmt, out: &mut Vec<TStmt>) -> CResult<()> {
         match stmt.kind() {
             StmtKind::IfConds {
@@ -3849,6 +3862,24 @@ impl<'a> FnCx<'a> {
                 if matches!(target.kind(), ExprKind::Tuple(..)) =>
             {
                 self.assign_tuple(stmt.line(), target, *op, value, out)
+            }
+            StmtKind::Assign {
+                target,
+                op: Some(op),
+                value,
+            } if self.has_compound_operator(target, *op) => {
+                let symbol = format!("{}=", op.symbol());
+                let call = Expr::new(
+                    stmt.line(),
+                    ExprKind::Call {
+                        callee: operator_call_name(&symbol),
+                        args: vec![
+                            Arg::new(None, target.clone()),
+                            Arg::new(None, value.clone()),
+                        ],
+                    },
+                );
+                self.lower_stmt(&Stmt::new(stmt.line(), StmtKind::Expr(call)), out)
             }
             StmtKind::Switch { subject, cases } => {
                 let mut lowered = Vec::new();
@@ -11315,6 +11346,18 @@ impl<'a> FnCx<'a> {
         args: &[Arg],
         expected: Option<Ty>,
     ) -> CResult<TExpr> {
+        if let Some(first) = args.first() {
+            let lhs_ty = self.value(first.value())?.ty();
+            if let Some(function) = self.sigs.inout_operator_function(op, lhs_ty, args.len()) {
+                let function = function.to_string();
+                let mut passed: Vec<Arg> = args.to_vec();
+                passed[0] = Arg::new(
+                    None,
+                    Expr::new(line, ExprKind::InOut(Box::new(first.value().clone()))),
+                );
+                return self.call_with(line, &function, &passed, expected, None);
+            }
+        }
         let mut operands = Vec::with_capacity(args.len());
         for arg in args {
             operands.push(self.value(arg.value())?);
@@ -11937,6 +11980,32 @@ mod tests {
         );
         assert_eq!(line, 5);
         assert!(message.contains("<+>"), "{message}");
+    }
+
+    #[test]
+    fn an_operator_function_may_take_its_left_operand_inout() {
+        let funcs = check_all(
+            "struct V { var a: Int }\ninfix operator <+>=\nfunc <+>=(l: inout V, r: V) { l = V(a: l.a + r.a) }\nfunc main() {\nvar v = V(a: 1)\nv <+>= V(a: 2)\nprint(v.a)\n}",
+        )
+        .unwrap();
+        assert!(funcs.iter().any(|f| f.name() == "main"));
+    }
+
+    #[test]
+    fn a_compound_assignment_calls_the_inout_operator_function_of_that_name() {
+        let funcs = check_all(
+            "struct V { var a: Int }\nfunc +=(l: inout V, r: V) { l = V(a: l.a + r.a) }\nfunc main() {\nvar v = V(a: 1)\nv += V(a: 2)\nprint(v.a)\n}",
+        )
+        .unwrap();
+        assert!(funcs.iter().any(|f| f.name() == "main"));
+    }
+
+    #[test]
+    fn an_inout_operand_must_be_a_variable() {
+        let (line, _) = rejected_at(
+            "struct V { var a: Int }\ninfix operator <+>=\nfunc <+>=(l: inout V, r: V) { l = V(a: l.a + r.a) }\nfunc main() {\nV(a: 1) <+>= V(a: 2)\n}",
+        );
+        assert_eq!(line, 5);
     }
 
     #[test]

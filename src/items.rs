@@ -331,6 +331,41 @@ fn parameter_types(tokens: &[Spanned], open: usize) -> Result<(Vec<String>, usiz
     })
 }
 
+fn unlabeled_parameters(list: &[Spanned]) -> Vec<Spanned> {
+    let mut out = Vec::with_capacity(list.len() + 2);
+    let mut depth = 0usize;
+    let mut starts = false;
+    for (at, token) in list.iter().enumerate() {
+        match token.token() {
+            Token::Punct(p) if p == "(" || p == "[" || p == "<" => {
+                depth += 1;
+                starts = depth == 1;
+                out.push(token.clone());
+                continue;
+            }
+            Token::Punct(p) if p == ")" || p == "]" || p == ">" => depth = depth.saturating_sub(1),
+            Token::Punct(p) if p == "," && depth == 1 => {
+                starts = true;
+                out.push(token.clone());
+                continue;
+            }
+            _ => {}
+        }
+        if starts {
+            starts = false;
+            let named = matches!(token.token(), Token::Ident(n) if n != "_")
+                && list
+                    .get(at + 1)
+                    .is_some_and(|next| is_punct(next.token(), ":"));
+            if named {
+                out.push(Spanned::new(Token::Ident("_".to_string()), token.line()));
+            }
+        }
+        out.push(token.clone());
+    }
+    out
+}
+
 fn rename_operator_functions(tokens: &[Spanned]) -> Result<Vec<Spanned>, SplitError> {
     let mut out: Vec<Spanned> = Vec::with_capacity(tokens.len());
     let mut i = 0;
@@ -375,7 +410,7 @@ fn rename_operator_functions(tokens: &[Spanned]) -> Result<Vec<Spanned>, SplitEr
                 Token::Ident(operator_function_name(op, &types)),
                 line,
             ));
-            out.extend(tokens[i + 2..=close].iter().cloned());
+            out.extend(unlabeled_parameters(&tokens[i + 2..=close]));
             i = close + 1;
             continue;
         }

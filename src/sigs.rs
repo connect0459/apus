@@ -731,6 +731,25 @@ impl Signatures {
         self.operators = found;
     }
 
+    pub fn has_operator_functions(&self) -> bool {
+        !self.operators.is_empty()
+    }
+
+    pub fn inout_operator_function(&self, op: &str, first: Ty, arity: usize) -> Option<&str> {
+        self.operators
+            .iter()
+            .find(|(name, params, function)| {
+                name == op
+                    && params.len() == arity
+                    && params[0] == first
+                    && self
+                        .funcs
+                        .get(function)
+                        .is_some_and(|sig| sig.params().first().is_some_and(ParamSig::is_inout))
+            })
+            .map(|(_, _, function)| function.as_str())
+    }
+
     pub fn operator_function(&self, op: &str, operands: &[Ty]) -> Option<&str> {
         self.operators
             .iter()
