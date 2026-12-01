@@ -8595,3 +8595,23 @@ fn an_error_that_a_catch_does_not_match_goes_to_the_caller() {
     );
     assert_eq!(run(&source), "4\n7\n");
 }
+
+#[test]
+fn deferred_blocks_run_when_the_scope_ends_in_reverse_order() {
+    let source = "func work(_ n: Int) -> Int {\n  defer { print(100) }\n  defer { print(200) }\n  if n > 0 { return n }\n  print(0)\n  return -1\n}\nfunc main() {\n  print(work(5))\n  print(work(0))\n}";
+    assert_eq!(run(source), "200\n100\n5\n0\n200\n100\n-1\n");
+}
+
+#[test]
+fn a_deferred_block_runs_for_every_pass_of_a_loop_body() {
+    let source = "func main() {\n  var i = 0\n  while i < 3 {\n    defer { i += 1 }\n    if i == 1 { continue }\n    print(i)\n  }\n}";
+    assert_eq!(run(source), "0\n2\n");
+}
+
+#[test]
+fn a_deferred_block_runs_when_an_error_leaves_the_function() {
+    let source = format!(
+        "{FAILURES}func work(_ n: Int) throws -> Int {{\n  defer {{ print(9) }}\n  if n < 0 {{ throw Oops.bad }}\n  return n\n}}\nfunc main() {{\n  do {{\n    print(try work(1))\n    print(try work(-1))\n  }} catch {{\n    print(-1)\n  }}\n}}"
+    );
+    assert_eq!(run(&source), "9\n1\n9\n-1\n");
+}

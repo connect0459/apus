@@ -66,6 +66,7 @@ pub fn check_func(func: &FuncDecl, sigs: &Signatures) -> CResult<TFunc> {
         try_depth: 0,
         prelude: Vec::new(),
         handlers: vec![Handler::Function],
+        defers: Vec::new(),
     };
     let receiver = sig.has_receiver();
     cx.scopes.push(HashMap::new());
@@ -489,6 +490,7 @@ fn synthetic_cx<'a>(sigs: &'a Signatures, name: &str, ret: Ty) -> FnCx<'a> {
         try_depth: 0,
         prelude: Vec::new(),
         handlers: Vec::new(),
+        defers: Vec::new(),
     }
 }
 
@@ -2781,6 +2783,7 @@ struct FnCx<'a> {
     try_depth: usize,
     prelude: Vec<TStmt>,
     handlers: Vec<Handler>,
+    defers: Vec<Vec<Vec<Stmt>>>,
 }
 
 #[derive(Clone, Copy)]
@@ -2800,6 +2803,7 @@ enum TargetKind {
 struct Target {
     label: Option<String>,
     kind: TargetKind,
+    frames: usize,
 }
 
 #[derive(Clone, Copy)]
@@ -3739,6 +3743,8 @@ impl<'a> FnCx<'a> {
 
     fn block(&mut self, stmts: &[Stmt]) -> CResult<Vec<TStmt>> {
         self.scopes.push(HashMap::new());
+        self.defers.push(Vec::new());
+        let frame = self.defers.len() - 1;
         let visible = self.templates.len();
         let mut checked = Vec::with_capacity(stmts.len());
         let mut result = self.hoist_local_functions(stmts, &mut checked);
@@ -3750,6 +3756,16 @@ impl<'a> FnCx<'a> {
                 }
             }
         }
+        if result.is_ok()
+            && !self.defers[frame].is_empty()
+            && !matches!(
+                checked.last(),
+                Some(TStmt::Return(_) | TStmt::Break(_) | TStmt::Continue(_) | TStmt::Fatal(_))
+            )
+        {
+            result = self.run_defers(frame, &mut checked);
+        }
+        self.defers.truncate(frame);
         self.scopes.pop();
         self.templates.truncate(visible);
         result.map(|()| checked)
@@ -3839,7 +3855,11 @@ impl<'a> FnCx<'a> {
         check: impl FnOnce(&mut Self) -> CResult<R>,
     ) -> CResult<R> {
         let label = self.pending_label.take();
-        self.targets.push(Target { label, kind });
+        self.targets.push(Target {
+            label,
+            kind,
+            frames: self.defers.len(),
+        });
         let result = check(self);
         self.targets.pop();
         result
@@ -3915,6 +3935,53 @@ impl<'a> FnCx<'a> {
         Ok(())
     }
 
+    fn has_defers(&self) -> bool {
+        self.defers.iter().any(|frame| !frame.is_empty())
+    }
+
+    fn run_defers(&mut self, from: usize, out: &mut Vec<TStmt>) -> CResult<()> {
+        let saved = self.defers.split_off(from.min(self.defers.len()));
+        let mut result = Ok(());
+        'frames: for frame in saved.iter().rev() {
+            for body in frame.iter().rev() {
+                match self.block(body) {
+                    Ok(lowered) => out.push(TStmt::Block(lowered)),
+                    Err(error) => {
+                        result = Err(error);
+                        break 'frames;
+                    }
+                }
+            }
+        }
+        self.defers.extend(saved);
+        result
+    }
+
+    fn return_after_defers(
+        &mut self,
+        line: u32,
+        value: Option<TExpr>,
+        out: &mut Vec<TStmt>,
+    ) -> CResult<()> {
+        if !self.has_defers() {
+            out.push(TStmt::Return(value));
+            return Ok(());
+        }
+        let value = match value {
+            Some(expr) => {
+                let name = self.fresh_name("$ret");
+                let local = self.declare(line, &name, expr.ty(), false)?;
+                let ty = expr.ty();
+                out.push(TStmt::Let { local, init: expr });
+                Some(TExpr::Local(local, ty))
+            }
+            None => None,
+        };
+        self.run_defers(0, out)?;
+        out.push(TStmt::Return(value));
+        Ok(())
+    }
+
     fn fresh_name(&mut self, prefix: &str) -> String {
         let number = self.counter.get();
         self.counter.set(number + 1);
@@ -3947,8 +4014,7 @@ impl<'a> FnCx<'a> {
     ) -> CResult<()> {
         let payload = value.unwrap_or(TExpr::Bool(true));
         let success = self.make_case(line, self.ret, "success", vec![payload], out)?;
-        out.push(TStmt::Return(Some(success)));
-        Ok(())
+        self.return_after_defers(line, Some(success), out)
     }
 
     fn throwing_return(
@@ -3992,6 +4058,8 @@ impl<'a> FnCx<'a> {
                     local: err,
                     value: held,
                 });
+                let frames = self.targets[target].frames;
+                self.run_defers(frames, out)?;
                 out.push(TStmt::Break(self.targets.len() - 1 - target));
                 Ok(())
             }
@@ -4005,8 +4073,7 @@ impl<'a> FnCx<'a> {
                 let filler = TExpr::Zero(self.sigs.result_payload(self.ret).unwrap_or(Ty::Bool));
                 let failure =
                     self.make_case(line, self.ret, "failure", vec![filler, thrown], out)?;
-                out.push(TStmt::Return(Some(failure)));
-                Ok(())
+                self.return_after_defers(line, Some(failure), out)
             }
             _ => Err(CheckError::at(
                 line,
@@ -4026,6 +4093,7 @@ impl<'a> FnCx<'a> {
         self.targets.push(Target {
             label: None,
             kind: TargetKind::Do,
+            frames: self.defers.len(),
         });
         if catches.is_empty() {
             let inner = self.block(body);
@@ -4154,6 +4222,7 @@ impl<'a> FnCx<'a> {
         self.targets.push(Target {
             label: None,
             kind: TargetKind::Do,
+            frames: self.defers.len(),
         });
         self.handlers.push(Handler::Block { err, target: index });
         self.try_depth += 1;
@@ -4262,7 +4331,21 @@ impl<'a> FnCx<'a> {
                 self.throwing_return(stmt.line(), value.as_ref(), out)
             }
             StmtKind::Do { body, catches } => self.do_stmt(stmt.line(), body, catches, out),
-            StmtKind::Defer(_) => Err(CheckError::at(stmt.line(), "'defer' is not supported yet")),
+            StmtKind::Defer(body) => {
+                if let Some(frame) = self.defers.last_mut() {
+                    frame.push(body.clone());
+                }
+                Ok(())
+            }
+            StmtKind::Return(_) if self.thrown.is_none() && self.has_defers() => {
+                match self.stmt(stmt)? {
+                    TStmt::Return(value) => self.return_after_defers(stmt.line(), value, out),
+                    _ => Err(CheckError::at(
+                        stmt.line(),
+                        "'defer' is not supported with this kind of 'return' yet",
+                    )),
+                }
+            }
             StmtKind::IfConds {
                 conditions,
                 then_body,
@@ -4362,11 +4445,13 @@ impl<'a> FnCx<'a> {
             }
             StmtKind::Break(label) => {
                 let depth = self.jump_depth(stmt.line(), "break", label.as_deref())?;
+                self.run_defers(self.targets[self.targets.len() - 1 - depth].frames, out)?;
                 out.push(TStmt::Break(depth));
                 Ok(())
             }
             StmtKind::Continue(label) => {
                 let depth = self.jump_depth(stmt.line(), "continue", label.as_deref())?;
+                self.run_defers(self.targets[self.targets.len() - 1 - depth].frames, out)?;
                 out.push(TStmt::Continue(depth));
                 Ok(())
             }
@@ -5419,6 +5504,7 @@ impl<'a> FnCx<'a> {
         self.targets.push(Target {
             label,
             kind: TargetKind::Loop,
+            frames: self.defers.len(),
         });
         let chain = self.conditions(line, conditions, &mut |cx| {
             let mut inner = vec![TStmt::Assign {
@@ -7465,6 +7551,7 @@ impl<'a> FnCx<'a> {
             try_depth: 0,
             prelude: Vec::new(),
             handlers: Vec::new(),
+            defers: Vec::new(),
         }
     }
 
@@ -12667,6 +12754,67 @@ mod tests {
         ))
         .unwrap();
         assert!(funcs.iter().any(|f| f.name() == "main"));
+    }
+
+    fn deferred_runs(src: &str, message: &str) -> usize {
+        let funcs = check_all(src).unwrap();
+        let body = format!("{:?}", funcs.iter().find(|f| f.name() == "main").unwrap());
+        body.matches(&format!("Fatal error: {message}")).count()
+    }
+
+    #[test]
+    fn a_deferred_block_runs_at_the_end_of_its_scope() {
+        let runs = deferred_runs(
+            "func main() {\ndefer { fatalError(\"d\") }\nprint(1)\n}",
+            "d",
+        );
+        assert_eq!(runs, 1);
+    }
+
+    #[test]
+    fn a_deferred_block_runs_before_every_return() {
+        let runs = deferred_runs(
+            "func f(_ c: Bool) -> Int {\ndefer { fatalError(\"d\") }\nif c { return 1 }\nreturn 2\n}\nfunc main() { }",
+            "d",
+        );
+        assert_eq!(runs, 0, "main has none");
+        let funcs = check_all(
+            "func f(_ c: Bool) -> Int {\ndefer { fatalError(\"d\") }\nif c { return 1 }\nreturn 2\n}\nfunc main() { }",
+        )
+        .unwrap();
+        let body = format!("{:?}", funcs.iter().find(|f| f.name() == "f").unwrap());
+        assert_eq!(body.matches("Fatal error: d").count(), 2);
+    }
+
+    #[test]
+    fn deferred_blocks_run_in_reverse_order() {
+        let funcs = check_all(
+            "func main() {\ndefer { fatalError(\"first\") }\ndefer { fatalError(\"second\") }\nprint(1)\n}",
+        )
+        .unwrap();
+        let body = format!("{funcs:?}");
+        let first = body.find("Fatal error: first").unwrap();
+        let second = body.find("Fatal error: second").unwrap();
+        assert!(second < first);
+    }
+
+    #[test]
+    fn a_deferred_block_runs_when_break_or_continue_leaves_its_scope() {
+        let runs = deferred_runs(
+            "func main() {\nwhile true {\ndefer { fatalError(\"d\") }\nif 1 > 2 { continue }\nbreak\n}\n}",
+            "d",
+        );
+        assert_eq!(runs, 2);
+    }
+
+    #[test]
+    fn a_deferred_block_runs_when_try_leaves_the_function() {
+        let funcs = check_all(&failing(
+            "func f() throws -> Int { return 1 }\nfunc g() throws -> Int {\ndefer { fatalError(\"d\") }\nreturn try f()\n}\nfunc main() { }",
+        ))
+        .unwrap();
+        let body = format!("{:?}", funcs.iter().find(|f| f.name() == "g").unwrap());
+        assert_eq!(body.matches("Fatal error: d").count(), 2);
     }
 
     #[test]
