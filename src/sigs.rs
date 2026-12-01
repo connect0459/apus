@@ -783,7 +783,31 @@ impl Signatures {
                 .push((ty, extension.conformances().to_vec(), line));
             return Ok(());
         }
-        if matches!(name, ARRAY | DICTIONARY | SET | OPTIONAL) {
+        let builtin: Option<&[&str]> = match name {
+            ARRAY | SET => Some(&["Element"]),
+            DICTIONARY => Some(&["Key", "Value"]),
+            _ => None,
+        };
+        if let Some(generics) = builtin {
+            let generics: Vec<String> = generics.iter().map(ToString::to_string).collect();
+            validate_where(extension, &generics)?;
+            if !extension.aliases().is_empty() {
+                return Err(CheckError::at(
+                    line,
+                    format!("an extension of '{name}' cannot declare a type alias yet"),
+                ));
+            }
+            if !extension.conformances().is_empty() {
+                self.conditional.push(Conditional {
+                    type_name: name.to_string(),
+                    conformances: extension.conformances().to_vec(),
+                    requirements: extension.requirements().to_vec(),
+                    line,
+                });
+            }
+            return Ok(());
+        }
+        if name == OPTIONAL {
             return Err(CheckError::at(
                 line,
                 format!("'{name}' cannot be extended yet"),

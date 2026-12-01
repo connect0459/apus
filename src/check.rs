@@ -9777,8 +9777,10 @@ impl<'a> FnCx<'a> {
                 let function = self.field_of(line, receiver, name)?;
                 return self.apply_value(line, name, function, None, args);
             }
-            let extended =
-                matches!(ty, Ty::Char | Ty::Str) && sigs.resolve_method(ty, name).is_some();
+            let extended = (matches!(ty, Ty::Char | Ty::Str)
+                || sigs.array_element(ty).is_some()
+                || sigs.table_parts(ty).is_some())
+                && sigs.resolve_method(ty, name).is_some();
             if ty == Ty::Char && !extended {
                 return self.character_method(line, receiver, name, args);
             }
@@ -9791,10 +9793,10 @@ impl<'a> FnCx<'a> {
                 }
                 return self.string_method(line, receiver, name, args);
             }
-            if let Some(elem) = sigs.array_element(ty) {
+            if let Some(elem) = sigs.array_element(ty).filter(|_| !extended) {
                 return self.array_method(line, base, receiver, elem, name, args);
             }
-            if let Some(parts) = sigs.table_parts(ty) {
+            if let Some(parts) = sigs.table_parts(ty).filter(|_| !extended) {
                 return self.table_method(line, base, receiver, parts, name, args);
             }
             let requirement_call =

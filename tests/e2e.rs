@@ -7886,7 +7886,7 @@ fn extensions_are_checked() {
             "mutating",
         ),
         (
-            "extension Array {\n  func f() { }\n}\nfunc main() {\n}",
+            "extension Optional {\n  func f() { }\n}\nfunc main() {\n}",
             "cannot be extended",
         ),
         (
@@ -7991,6 +7991,46 @@ fn a_conditional_conformance_names_a_known_protocol() {
             "struct Y<T> {\n  var wrapped: T\n}\nextension Y: Missing where T == Int {\n}\nfunc main() {\n}"
         )
         .contains("Missing")
+    );
+}
+
+#[test]
+fn an_extension_adds_methods_to_an_array_where_its_element_type_allows() {
+    assert_eq!(
+        run(
+            "extension Array where Element == Int {\n  func total() -> Int {\n    var sum = 0\n    for x in self {\n      sum += x\n    }\n    return sum\n  }\n}\nextension Array {\n  func second() -> Element? {\n    if count < 2 {\n      return nil\n    }\n    return self[1]\n  }\n}\nlet xs = [1, 2, 3]\nprint(xs.total())\nprint(xs.second() ?? 0)\nprint([\"a\", \"b\"].second() ?? \"\")"
+        ),
+        "6\n2\nb\n"
+    );
+}
+
+#[test]
+fn an_extension_adds_methods_to_a_dictionary_and_a_set() {
+    assert_eq!(
+        run(
+            "extension Dictionary where Value == Int {\n  func sumOfValues() -> Int {\n    var sum = 0\n    for (_, v) in self {\n      sum += v\n    }\n    return sum\n  }\n}\nextension Set {\n  func size() -> Int {\n    return count\n  }\n}\nlet d = [\"a\": 1, \"b\": 2]\nlet s: Set<String> = [\"x\", \"y\", \"z\"]\nprint(d.sumOfValues())\nprint(s.size())"
+        ),
+        "3\n3\n"
+    );
+}
+
+#[test]
+fn an_array_extension_is_rejected_for_an_element_type_that_fails_its_requirement() {
+    assert!(
+        !build_error(
+            "extension Array where Element == Int {\n  func total() -> Int {\n    return 0\n  }\n}\nprint([\"a\"].total())"
+        )
+        .is_empty()
+    );
+}
+
+#[test]
+fn an_array_conforms_to_a_protocol_where_its_elements_do() {
+    assert_eq!(
+        run(
+            "protocol Sized {\n  func size() -> Int\n}\nextension Int: Sized {\n  func size() -> Int {\n    return 1\n  }\n}\nextension Array: Sized where Element: Sized {\n  func size() -> Int {\n    var sum = 0\n    for x in self {\n      sum += x.size()\n    }\n    return sum\n  }\n}\nfunc total<T: Sized>(_ t: T) -> Int {\n  return t.size()\n}\nprint(total([1, 2, 3]))\nprint(total([[1], [2, 3]]))"
+        ),
+        "3\n3\n"
     );
 }
 
