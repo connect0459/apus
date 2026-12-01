@@ -8160,6 +8160,50 @@ fn a_computed_property_may_belong_to_an_extension_an_enum_or_a_generic_type() {
 }
 
 #[test]
+fn a_protocol_requires_a_property_that_a_stored_or_computed_property_satisfies() {
+    assert_eq!(
+        run(
+            "protocol Sized {\n  var size: Int { get }\n  var scale: Int { get set }\n}\nstruct A: Sized {\n  var size: Int\n  var scale: Int\n}\nstruct B: Sized {\n  var n: Int\n  var size: Int {\n    return n * 2\n  }\n  var scale: Int {\n    get { return n }\n    set { n = newValue }\n  }\n}\nclass C: Sized {\n  var size: Int = 7\n  var scale: Int = 1\n}\nfunc grow<T: Sized>(_ t: T) -> Int {\n  var copy = t\n  copy.scale = copy.scale + 10\n  return copy.size + copy.scale\n}\nprint(grow(A(size: 1, scale: 2)))\nprint(grow(B(n: 1)))\nprint(grow(C()))"
+        ),
+        "13\n33\n18\n"
+    );
+}
+
+#[test]
+fn a_property_requirement_is_read_through_a_protocol_value() {
+    assert_eq!(
+        run(
+            "protocol Sized {\n  var size: Int { get }\n}\nstruct A: Sized {\n  var size: Int\n}\nstruct B: Sized {\n  var size: Int {\n    return 5\n  }\n}\nextension Sized {\n  var twice: Int {\n    return size * 2\n  }\n}\nlet items: [Sized] = [A(size: 3), B()]\nfor i in items {\n  print(i.size)\n}\nprint(A(size: 4).twice)"
+        ),
+        "3\n5\n8\n"
+    );
+}
+
+#[test]
+fn a_property_requirement_is_checked() {
+    for (source, message) in [
+        (
+            "protocol P {\n  var x: Int { get }\n}\nstruct S: P {\n  var x: String\n}\nfunc main() {\n}",
+            "type of the property differs",
+        ),
+        (
+            "protocol P {\n  var x: Int { get set }\n}\nstruct S: P {\n  let x: Int\n}\nfunc main() {\n}",
+            "settable",
+        ),
+        (
+            "protocol P {\n  var x: Int { get }\n}\nstruct S: P {\n}\nfunc main() {\n}",
+            "missing",
+        ),
+        (
+            "protocol P {\n  var x: Int { get }\n}\nfunc f<T: P>(_ t: T) {\n  var u = t\n  u.x = 1\n}\nfunc main() {\n}",
+            "get-only",
+        ),
+    ] {
+        assert!(build_error(source).contains(message), "{source}");
+    }
+}
+
+#[test]
 fn a_where_clause_may_follow_the_header_of_a_member() {
     assert_eq!(
         run(

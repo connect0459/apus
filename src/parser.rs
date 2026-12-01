@@ -598,6 +598,11 @@ impl Parser<'_> {
                 continue;
             }
             let requirement_line = self.line();
+            if self.eat_keyword("var") {
+                requirements.extend(self.property_requirement(requirement_line)?);
+                self.end_of_statement()?;
+                continue;
+            }
             let mutating = self.eat_keyword("mutating");
             self.expect_keyword("func")?;
             let requirement = self.requirement(requirement_line)?;
@@ -611,6 +616,45 @@ impl Parser<'_> {
         Ok(ProtocolDecl::new(line, name, requirements)
             .with_associated(associated)
             .with_inherited(inherited, class_only))
+    }
+
+    fn property_requirement(&mut self, line: u32) -> PResult<Vec<FuncDecl>> {
+        let name = self.name()?;
+        self.expect_punct(":")?;
+        let ty = self.type_ref()?;
+        self.expect_punct("{")?;
+        let mut readable = false;
+        let mut writable = false;
+        loop {
+            self.eat_keyword("mutating");
+            self.eat_keyword("nonmutating");
+            if self.eat_keyword("get") {
+                readable = true;
+            } else if self.eat_keyword("set") {
+                writable = true;
+            } else {
+                break;
+            }
+        }
+        self.expect_punct("}")?;
+        if !readable {
+            return self.fail("a property requirement needs 'get'");
+        }
+        let mut found = vec![FuncDecl::new(
+            line,
+            format!("$get_{name}"),
+            Vec::new(),
+            Some(ty.clone()),
+            Vec::new(),
+        )];
+        if writable {
+            let param = Param::new(None, "newValue".to_string(), ty);
+            found.push(
+                FuncDecl::new(line, format!("$set_{name}"), vec![param], None, Vec::new())
+                    .as_mutating(),
+            );
+        }
+        Ok(found)
     }
 
     fn requirement(&mut self, line: u32) -> PResult<FuncDecl> {

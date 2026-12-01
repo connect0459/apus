@@ -1663,6 +1663,24 @@ impl Signatures {
                 )
             };
             let own = self.resolve_method(ty, requirement.name());
+            if own.is_none()
+                && let Some((_, field)) = self.stored_property(ty, requirement.name())
+            {
+                let setter = requirement.name().starts_with("$set_");
+                let (want, writable) = if setter {
+                    (requirement.params()[0].ty(), true)
+                } else {
+                    (requirement.ret(), false)
+                };
+                let want = self.subst(want, &[ty], &[], line)?;
+                if field.ty() != want {
+                    return Err(mismatch("the type of the property differs"));
+                }
+                if writable && !field.is_mutable() {
+                    return Err(mismatch("the property is a constant but must be settable"));
+                }
+                continue;
+            }
             if own.is_none() && self.extension_method(ty, requirement.name(), &[]).is_some() {
                 continue;
             }
@@ -2031,6 +2049,21 @@ impl Signatures {
             current = self.superclass(t);
         }
         None
+    }
+
+    pub fn stored_property(&self, ty: Ty, accessor: &str) -> Option<(usize, FieldSig)> {
+        let name = accessor
+            .strip_prefix("$get_")
+            .or_else(|| accessor.strip_prefix("$set_"))?;
+        let (Ty::Struct(id) | Ty::Class(id)) = ty else {
+            return None;
+        };
+        if self.enum_of(ty).is_some() {
+            return None;
+        }
+        let sig = self.struct_sig(id)?;
+        let (index, field) = sig.field(name)?;
+        Some((index, field.clone()))
     }
 
     pub fn extension_method(&self, ty: Ty, name: &str, caller: &[Vec<String>]) -> Option<String> {

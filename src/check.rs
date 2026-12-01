@@ -2465,6 +2465,47 @@ pub fn contains_function(sigs: &Signatures, ty: Ty, name: String) -> CResult<TFu
     Ok(TFunc::new(name, 2, Ty::Bool, cx.locals, body))
 }
 
+pub fn property_function(
+    sigs: &Signatures,
+    name: String,
+    accessor: &str,
+    self_ty: Ty,
+) -> CResult<TFunc> {
+    let (index, field) = sigs
+        .stored_property(self_ty, accessor)
+        .ok_or_else(|| CheckError::at(0, format!("'{accessor}' is not a stored property")))?;
+    let this = LocalId::new(0);
+    if accessor.starts_with("$get_") {
+        let read = TExpr::Field {
+            base: Box::new(TExpr::Local(this, self_ty)),
+            index,
+            ty: field.ty(),
+        };
+        return Ok(TFunc::new(
+            name,
+            1,
+            field.ty(),
+            vec![self_ty],
+            vec![TStmt::Return(Some(read))],
+        ));
+    }
+    let body = vec![
+        TStmt::AssignField {
+            local: this,
+            index,
+            value: TExpr::Local(LocalId::new(1), field.ty()),
+        },
+        TStmt::Return(None),
+    ];
+    Ok(TFunc::new(
+        name,
+        2,
+        Ty::Void,
+        vec![self_ty, field.ty()],
+        body,
+    ))
+}
+
 pub fn boxed_requirement(
     sigs: &Signatures,
     name: String,
@@ -2473,11 +2514,24 @@ pub fn boxed_requirement(
     qualified: &str,
     type_args: Vec<Ty>,
 ) -> CResult<TFunc> {
-    let sig = sigs
-        .func(qualified)
-        .ok_or_else(|| CheckError::at(0, format!("cannot find '{qualified}'")))?;
+    let (rest, ret): (Vec<Ty>, Ty) = match sigs.func(qualified) {
+        Some(sig) => (
+            sig.params().iter().skip(1).map(ParamSig::ty).collect(),
+            sig.ret(),
+        ),
+        None => {
+            let (_, field) = sigs
+                .stored_property(value, qualified)
+                .ok_or_else(|| CheckError::at(0, format!("cannot find '{qualified}'")))?;
+            if qualified.starts_with("$get_") {
+                (Vec::new(), field.ty())
+            } else {
+                (vec![field.ty()], Ty::Void)
+            }
+        }
+    };
     let mut locals = vec![boxed];
-    locals.extend(sig.params().iter().skip(1).map(ParamSig::ty));
+    locals.extend(rest);
     let mut args = vec![TExpr::Field {
         base: Box::new(TExpr::Local(LocalId::new(0), boxed)),
         index: crate::tir::HEADER_SLOTS,
@@ -2490,7 +2544,6 @@ pub fn boxed_requirement(
             .skip(1)
             .map(|(index, ty)| TExpr::Local(LocalId::new(index), *ty)),
     );
-    let ret = sig.ret();
     let call = TExpr::Call {
         callee: qualified.to_string(),
         type_args,
@@ -2769,8 +2822,28 @@ impl<'a> FnCx<'a> {
 
     fn computed_read(&mut self, line: u32, base: &TExpr, name: &str) -> CResult<Option<TExpr>> {
         let sigs = self.sigs;
-        let Some(qualified) = sigs.resolve_method(base.ty(), &format!("$get_{name}")) else {
-            return Ok(None);
+        let getter = format!("$get_{name}");
+        let own = sigs.resolve_method(base.ty(), &getter);
+        let inherited = if own.is_none() && !self.property_requirement(base.ty(), &getter) {
+            sigs.extension_method(base.ty(), &getter, &self.bounds)
+        } else {
+            None
+        };
+        let Some(qualified) = own.or(inherited) else {
+            if !self.property_requirement(base.ty(), &getter) {
+                return Ok(None);
+            }
+            let placeholder = Expr::new(line, ExprKind::Ident("$property".to_string()));
+            let read = match base.ty() {
+                Ty::Param(index) => {
+                    self.witness_call(line, &placeholder, base.clone(), index, &getter, &[])?
+                }
+                other => {
+                    let protocol = sigs.existential_protocol(other).unwrap_or_default();
+                    self.dispatch_call(line, base.clone(), &protocol, &getter, &[])?
+                }
+            };
+            return Ok(Some(read));
         };
         let sig = sigs
             .func(&qualified)
@@ -2779,6 +2852,25 @@ impl<'a> FnCx<'a> {
         Ok(Some(
             self.finish_call(line, &qualified, sig, checked, None, None)?,
         ))
+    }
+
+    fn property_requirement(&self, ty: Ty, accessor: &str) -> bool {
+        let sigs = self.sigs;
+        match ty {
+            Ty::Param(index) => sigs
+                .find_requirement(
+                    self.bounds.get(index).map_or(&[][..], Vec::as_slice),
+                    accessor,
+                )
+                .is_some(),
+            other => sigs.existential_protocol(other).is_some_and(|protocol| {
+                let own = [protocol];
+                sigs.protocol_closure(&own).into_iter().any(|name| {
+                    sigs.protocol(name)
+                        .is_some_and(|p| p.requirement(accessor).is_some())
+                })
+            }),
+        }
     }
 
     fn implicit_computed_read(&mut self, line: u32, name: &str) -> CResult<Option<TExpr>> {
@@ -2808,20 +2900,28 @@ impl<'a> FnCx<'a> {
             return Ok(None);
         };
         let sigs = self.sigs;
-        if sigs
-            .resolve_method(subject.ty(), &format!("$get_{name}"))
-            .is_none()
+        let getter = format!("$get_{name}");
+        let setter_name = format!("$set_{name}");
+        if sigs.resolve_method(subject.ty(), &getter).is_none()
+            && !self.property_requirement(subject.ty(), &getter)
+            && sigs
+                .extension_method(subject.ty(), &getter, &self.bounds)
+                .is_none()
         {
             return Ok(None);
         }
-        let Some(setter) = sigs.resolve_method(subject.ty(), &format!("$set_{name}")) else {
+        let setter = sigs.resolve_method(subject.ty(), &setter_name);
+        if setter.is_none() && !self.property_requirement(subject.ty(), &setter_name) {
             return Err(CheckError::at(
                 line,
                 format!("cannot assign to '{name}': it is a get-only property"),
             ));
+        }
+        let mutating = match &setter {
+            Some(setter) => sigs.func(setter).is_some_and(FuncSig::is_mutating),
+            None => true,
         };
-        if sigs.func(&setter).is_some_and(FuncSig::is_mutating) && !self.is_mutable_variable(&base)
-        {
+        if mutating && !subject.ty().is_class() && !self.is_mutable_variable(&base) {
             return Err(CheckError::at(
                 line,
                 format!("cannot assign to the property '{name}': its owner is a constant"),

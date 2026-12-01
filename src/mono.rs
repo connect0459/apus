@@ -6,8 +6,8 @@ use crate::ast::BinOp;
 use crate::check::{
     EntryOp, HofOp, Listing, SetOp, boxed_requirement, characters_function, contains_function,
     entry_function, env_drop_function, equality_function, hash_function, higher_order_function,
-    joined_function, pairs_function, range_function, repeating_function, set_from_array_function,
-    set_function, split_function, table_listing_function,
+    joined_function, pairs_function, property_function, range_function, repeating_function,
+    set_from_array_function, set_function, split_function, table_listing_function,
 };
 use crate::sigs::{
     CHARACTERS, COMPARABLE, CONTAINS, Conformer, EQUAL, EQUATABLE, HASH, JOINED, RANGE, REPEATING,
@@ -60,6 +60,12 @@ fn resolve_witness(
         }
         _ => {
             let Some(qualified) = sigs.resolve_method(self_ty, method) else {
+                if sigs.stored_property(self_ty, method).is_some() {
+                    return Ok(Witnessed::Call {
+                        callee: method.to_string(),
+                        type_args: vec![self_ty],
+                    });
+                }
                 let default = sigs
                     .extension_method(self_ty, method, &[])
                     .ok_or_else(|| format!("type '{name}' has no method '{method}'"))?;
@@ -229,10 +235,13 @@ impl<'a> Instantiator<'a> {
                     let callee = match sigs.resolve_method(ty, method) {
                         Some(callee) => callee,
                         None => {
-                            let default =
+                            let default = if sigs.stored_property(ty, method).is_some() {
+                                method.to_string()
+                            } else {
                                 sigs.extension_method(ty, method, &[]).ok_or_else(|| {
                                     format!("'{}' has no method '{method}'", sigs.type_name(ty))
-                                })?;
+                                })?
+                            };
                             let id = self.instance_for(&default, &[ty])?;
                             note_dependency(direct, id);
                             self.funcs[id].name().to_string()
@@ -263,6 +272,9 @@ impl<'a> Instantiator<'a> {
         }
         let (qualified, type_args) = match sigs.resolve_method(value, method) {
             Some(own) => (own, Vec::new()),
+            None if sigs.stored_property(value, method).is_some() => {
+                (method.to_string(), vec![value])
+            }
             None => (
                 sigs.extension_method(value, method, &[]).ok_or_else(|| {
                     format!("'{}' has no method '{method}'", sigs.type_name(value))
@@ -370,6 +382,13 @@ impl<'a> Instantiator<'a> {
                 args.first()
                     .map(|ty| equality_function(sigs, *ty, mangled.clone()))
                     .ok_or_else(|| "internal error: no type for equality".to_string())?
+                    .map_err(|e| e.message().to_string())?,
+            )
+        } else if callee.starts_with("$get_") || callee.starts_with("$set_") {
+            Rc::new(
+                args.first()
+                    .map(|ty| property_function(sigs, mangled.clone(), callee, *ty))
+                    .ok_or_else(|| "internal error: no type for a property".to_string())?
                     .map_err(|e| e.message().to_string())?,
             )
         } else {
