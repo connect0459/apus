@@ -5,6 +5,7 @@ pub enum Token {
     Str(String),
     Interp(Vec<Piece>),
     Punct(String),
+    Operator(String),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -114,11 +115,36 @@ fn skip_string(chars: &[char], mut at: usize) -> Option<usize> {
     None
 }
 
-pub fn lex(src: &str) -> Result<Vec<Spanned>, LexError> {
-    lex_from(src, 1)
+const OPERATOR_CHARS: &str = "/=-+!*%<>&|^~?.";
+
+fn declared_operators(src: &str) -> Result<Vec<String>, LexError> {
+    let mut found: Vec<String> = Vec::new();
+    for (index, text) in src.lines().enumerate() {
+        let words: Vec<&str> = text.split_whitespace().collect();
+        if let [kind, "operator", op, ..] = words.as_slice()
+            && matches!(*kind, "infix" | "prefix" | "postfix")
+        {
+            let op = op.split(':').next().unwrap_or_default();
+            if op.is_empty() || !op.chars().all(|c| OPERATOR_CHARS.contains(c)) {
+                return Err(LexError {
+                    line: u32::try_from(index + 1).unwrap_or(u32::MAX),
+                    message: format!("'{op}' is not a valid operator"),
+                });
+            }
+            if !found.iter().any(|known| known == op) {
+                found.push(op.to_string());
+            }
+        }
+    }
+    found.sort_by_key(|op| std::cmp::Reverse(op.chars().count()));
+    Ok(found)
 }
 
-fn lex_from(src: &str, first_line: u32) -> Result<Vec<Spanned>, LexError> {
+pub fn lex(src: &str) -> Result<Vec<Spanned>, LexError> {
+    lex_from(src, 1, &declared_operators(src)?)
+}
+
+fn lex_from(src: &str, first_line: u32, custom: &[String]) -> Result<Vec<Spanned>, LexError> {
     let chars: Vec<char> = src.chars().collect();
     let mut out = Vec::new();
     let mut i = 0;
@@ -185,7 +211,7 @@ fn lex_from(src: &str, first_line: u32) -> Result<Vec<Spanned>, LexError> {
                             });
                         };
                         let inner: String = chars[i + 2..close].iter().collect();
-                        let code = lex_from(&inner, line)?;
+                        let code = lex_from(&inner, line, custom)?;
                         line += u32::try_from(inner.matches('\n').count()).unwrap_or(0);
                         if !text.is_empty() {
                             pieces.push(Piece::Text(std::mem::take(&mut text)));
@@ -282,6 +308,16 @@ fn lex_from(src: &str, first_line: u32) -> Result<Vec<Spanned>, LexError> {
                 token: Token::Ident(text),
                 line,
             });
+        } else if let Some(op) = custom.iter().find(|op| {
+            op.chars()
+                .enumerate()
+                .all(|(offset, c)| chars.get(i + offset) == Some(&c))
+        }) {
+            i += op.chars().count();
+            out.push(Spanned {
+                token: Token::Operator(op.clone()),
+                line,
+            });
         } else {
             let rest: String = chars[i..chars.len().min(i + 3)].iter().collect();
             let matched = THREE_CHAR_PUNCTS
@@ -324,6 +360,57 @@ mod tests {
 
     fn punct(s: &str) -> Token {
         Token::Punct(s.to_string())
+    }
+
+    #[test]
+    fn a_declared_operator_is_one_token() {
+        assert_eq!(
+            tokens("infix operator <+>\nlet z = a <+> b"),
+            vec![
+                ident("infix"),
+                ident("operator"),
+                Token::Operator("<+>".to_string()),
+                ident("let"),
+                ident("z"),
+                punct("="),
+                ident("a"),
+                Token::Operator("<+>".to_string()),
+                ident("b"),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_longest_declared_operator_wins_over_a_shorter_one() {
+        assert_eq!(
+            tokens("infix operator <+\ninfix operator <+>\na <+> b <+ c"),
+            vec![
+                ident("infix"),
+                ident("operator"),
+                Token::Operator("<+".to_string()),
+                ident("infix"),
+                ident("operator"),
+                Token::Operator("<+>".to_string()),
+                ident("a"),
+                Token::Operator("<+>".to_string()),
+                ident("b"),
+                Token::Operator("<+".to_string()),
+                ident("c"),
+            ]
+        );
+    }
+
+    #[test]
+    fn symbols_that_are_not_declared_stay_separate_tokens() {
+        assert_eq!(
+            tokens("a <+> b"),
+            vec![ident("a"), punct("<"), punct("+"), punct(">"), ident("b")]
+        );
+    }
+
+    #[test]
+    fn an_operator_declaration_with_a_character_that_is_not_a_symbol_is_an_error() {
+        assert!(lex("infix operator a+b").is_err());
     }
 
     #[test]

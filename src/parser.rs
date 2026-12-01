@@ -1,4 +1,5 @@
 use crate::ast::*;
+use crate::items::operator_call_name;
 use crate::lexer::{Piece, Spanned, TERNARY, Token};
 use crate::limits::{MAX_DEPTH, MAX_NESTING};
 
@@ -1568,7 +1569,7 @@ impl Parser<'_> {
     }
 
     fn ternary(&mut self) -> PResult<Expr> {
-        let cond = self.binary(LEVEL_OR)?;
+        let cond = self.custom_infix()?;
         if !self.is_punct(TERNARY) {
             return Ok(cond);
         }
@@ -1593,6 +1594,31 @@ impl Parser<'_> {
         self.expect_punct(":")?;
         let otherwise = self.expr()?;
         Ok((then, otherwise))
+    }
+
+    fn custom_infix(&mut self) -> PResult<Expr> {
+        let mut lhs = self.binary(LEVEL_OR)?;
+        while self.on_same_line()
+            && let Some(Token::Operator(op)) = self.peek()
+        {
+            let op = op.clone();
+            self.pos += 1;
+            let rhs = self.binary(LEVEL_OR)?;
+            lhs = Self::operator_call(&op, vec![lhs, rhs]);
+            self.check_depth(lhs.depth())?;
+        }
+        Ok(lhs)
+    }
+
+    fn operator_call(op: &str, operands: Vec<Expr>) -> Expr {
+        let line = operands.first().map_or(0, Expr::line);
+        Expr::new(
+            line,
+            ExprKind::Call {
+                callee: operator_call_name(op),
+                args: operands.into_iter().map(|e| Arg::new(None, e)).collect(),
+            },
+        )
     }
 
     fn binary(&mut self, level: usize) -> PResult<Expr> {
@@ -1725,6 +1751,16 @@ impl Parser<'_> {
             let operand = self.unary();
             self.leave();
             return Ok(Expr::new(line, ExprKind::InOut(Box::new(operand?))));
+        }
+        if let Some(Token::Operator(op)) = self.peek() {
+            let op = op.clone();
+            self.pos += 1;
+            self.enter()?;
+            let operand = self.unary();
+            self.leave();
+            let mut call = Self::operator_call(&op, vec![operand?]);
+            call = Expr::new(line, call.kind().clone());
+            return Ok(call);
         }
         let alone = matches!(
             self.peek_at(1),
@@ -2342,6 +2378,32 @@ mod tests {
         }
     }
 
+    fn operator_body(declarations: &str, src: &str) -> Vec<Stmt> {
+        let tokens = lex(&format!("{declarations}\nfunc f() {{\n{src}\n}}")).unwrap();
+        let skip = declarations.lines().count() * 3;
+        match parse_item(&tokens[skip..]).unwrap() {
+            Decl::Func(f) => f.body().to_vec(),
+            other => panic!("expected a func, got {other:?}"),
+        }
+    }
+
+    fn operator_expr(declarations: &str, src: &str) -> Expr {
+        match operator_body(declarations, &format!("let x = {src}"))
+            .remove(0)
+            .kind()
+        {
+            StmtKind::Let { init: Some(e), .. } => e.clone(),
+            other => panic!("expected a let with initializer, got {other:?}"),
+        }
+    }
+
+    fn operator_call(op: &str, args: Vec<Expr>) -> Expr {
+        ex(ExprKind::Call {
+            callee: crate::items::operator_call_name(op),
+            args: args.into_iter().map(|a| Arg::new(None, a)).collect(),
+        })
+    }
+
     fn body(src: &str) -> Vec<Stmt> {
         func(&format!("func f() {{\n{src}\n}}")).body().to_vec()
     }
@@ -2906,6 +2968,47 @@ mod tests {
     #[test]
     fn init_cannot_follow_a_dot_on_other_values() {
         assert!(try_parse("func f() { a.init() }").is_err());
+    }
+
+    #[test]
+    fn a_custom_infix_operator_applies_to_its_two_operands() {
+        assert_eq!(
+            operator_expr("infix operator <+>", "a <+> b"),
+            operator_call("<+>", vec![id("a"), id("b")])
+        );
+    }
+
+    #[test]
+    fn a_custom_infix_operator_binds_looser_than_every_builtin_binary_operator() {
+        assert_eq!(
+            operator_expr("infix operator <+>", "a + 1 <+> b || c"),
+            operator_call(
+                "<+>",
+                vec![
+                    bin(BinOp::Add, id("a"), int(1)),
+                    bin(BinOp::Or, id("b"), id("c"))
+                ]
+            )
+        );
+    }
+
+    #[test]
+    fn custom_infix_operators_associate_to_the_left() {
+        assert_eq!(
+            operator_expr("infix operator <+>", "a <+> b <+> c"),
+            operator_call(
+                "<+>",
+                vec![operator_call("<+>", vec![id("a"), id("b")]), id("c")]
+            )
+        );
+    }
+
+    #[test]
+    fn a_custom_prefix_operator_applies_to_the_operand_that_follows() {
+        assert_eq!(
+            operator_expr("prefix operator !!", "!!a + 1"),
+            bin(BinOp::Add, operator_call("!!", vec![id("a")]), int(1))
+        );
     }
 
     #[test]

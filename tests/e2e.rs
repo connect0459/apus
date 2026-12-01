@@ -8413,3 +8413,23 @@ fn a_static_operator_function_in_a_struct_compares_two_values() {
         "true\ntrue\n"
     );
 }
+
+#[test]
+fn a_custom_infix_operator_combines_two_structs() {
+    assert_eq!(
+        run(
+            "struct V { var a: Int }\ninfix operator <+>\nfunc <+>(l: V, r: V) -> V { return V(a: l.a + r.a) }\nfunc main() {\nlet v = V(a: 1) <+> V(a: 2) <+> V(a: 3)\nprint(v.a)\n}"
+        ),
+        "6\n"
+    );
+}
+
+#[test]
+fn a_custom_prefix_operator_reads_a_struct() {
+    assert_eq!(
+        run(
+            "struct V { var a: Int }\nprefix operator !!\nprefix func !!(v: V) -> Int { return v.a }\nfunc main() {\nprint(!!V(a: 4) + 1)\n}"
+        ),
+        "5\n"
+    );
+}

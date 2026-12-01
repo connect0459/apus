@@ -8,6 +8,7 @@ use crate::ast::{
 };
 use crate::capture::EnvKind;
 use crate::init_check::{InitScope, check_enum_initialization, check_initialization};
+use crate::items::operator_of_call;
 use crate::sigs::{
     ARRAY, ARRAY_COUNT, CHARACTERS, COMPARABLE, CONTAINS, CResult, DICT_COUNT, DICT_USED,
     DICTIONARY, ENTRIES, ENUMERATED, EQUAL, EQUATABLE, EnumSig, FATAL_ERROR, FROM_PAIRS, FieldSig,
@@ -11247,6 +11248,9 @@ impl<'a> FnCx<'a> {
         expected: Option<Ty>,
         explicit: Option<&[TypeRef]>,
     ) -> CResult<TExpr> {
+        if let Some(op) = operator_of_call(callee) {
+            return self.custom_operator(line, &op, args, expected);
+        }
         if matches!(callee, ARRAY | DICTIONARY | SET) {
             return self.collection_init(line, callee, explicit, args, expected);
         }
@@ -11302,6 +11306,32 @@ impl<'a> FnCx<'a> {
             None => None,
         };
         self.finish_call(line, callee, sig, checked, expected, explicit)
+    }
+
+    fn custom_operator(
+        &mut self,
+        line: u32,
+        op: &str,
+        args: &[Arg],
+        expected: Option<Ty>,
+    ) -> CResult<TExpr> {
+        let mut operands = Vec::with_capacity(args.len());
+        for arg in args {
+            operands.push(self.value(arg.value())?);
+        }
+        let types: Vec<Ty> = operands.iter().map(TExpr::ty).collect();
+        let Some(function) = self.sigs.operator_function(op, &types) else {
+            let names: Vec<String> = types.iter().map(|ty| self.name_of(*ty)).collect();
+            return Err(CheckError::at(
+                line,
+                format!(
+                    "no operator '{op}' for operands of type {}",
+                    names.join(" and ")
+                ),
+            ));
+        };
+        let function = function.to_string();
+        self.operator_call(line, &function, operands, expected)
     }
 
     fn operator_call(
@@ -11880,6 +11910,33 @@ mod tests {
         )
         .unwrap();
         assert!(funcs.iter().any(|f| f.name() == "main"));
+    }
+
+    #[test]
+    fn a_custom_infix_operator_function_applies_to_operands_of_its_types() {
+        let funcs = check_all(
+            "struct V { var a: Int }\ninfix operator <+>\nfunc <+>(l: V, r: V) -> V { return V(a: l.a + r.a) }\nfunc main() {\nlet v = V(a: 1) <+> V(a: 2) <+> V(a: 3)\nprint(v.a)\n}",
+        )
+        .unwrap();
+        assert!(funcs.iter().any(|f| f.name() == "main"));
+    }
+
+    #[test]
+    fn a_custom_prefix_operator_function_applies_to_an_operand_of_its_type() {
+        let funcs = check_all(
+            "struct V { var a: Int }\nprefix operator !!\nprefix func !!(v: V) -> Int { return v.a }\nfunc main() {\nprint(!!V(a: 4) + 1)\n}",
+        )
+        .unwrap();
+        assert!(funcs.iter().any(|f| f.name() == "main"));
+    }
+
+    #[test]
+    fn a_custom_operator_without_a_function_for_the_operand_types_is_rejected() {
+        let (line, message) = rejected_at(
+            "struct V { var a: Int }\ninfix operator <+>\nfunc <+>(l: V, r: V) -> V { return l }\nfunc main() {\nlet v = V(a: 1) <+> 2\nprint(v.a)\n}",
+        );
+        assert_eq!(line, 5);
+        assert!(message.contains("<+>"), "{message}");
     }
 
     #[test]

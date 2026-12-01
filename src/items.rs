@@ -255,6 +255,22 @@ pub fn operator_function_name(op: &str, types: &[String]) -> String {
     format!("{OPERATOR_PREFIX}{hex}${}", types.join("_"))
 }
 
+pub const OPERATOR_CALL_PREFIX: &str = "$opcall";
+
+pub fn operator_call_name(op: &str) -> String {
+    let hex: String = op.bytes().map(|b| format!("{b:02x}")).collect();
+    format!("{OPERATOR_CALL_PREFIX}{hex}")
+}
+
+pub fn operator_of_call(name: &str) -> Option<String> {
+    let hex = name.strip_prefix(OPERATOR_CALL_PREFIX)?;
+    let bytes: Option<Vec<u8>> = (0..hex.len())
+        .step_by(2)
+        .map(|at| u8::from_str_radix(hex.get(at..at + 2)?, 16).ok())
+        .collect();
+    String::from_utf8(bytes?).ok()
+}
+
 pub fn operator_of_function(name: &str) -> Option<String> {
     let rest = name.strip_prefix(OPERATOR_PREFIX)?;
     let hex = &rest[..rest.find('$')?];
@@ -267,7 +283,7 @@ pub fn operator_of_function(name: &str) -> Option<String> {
 
 fn token_text(token: &Token) -> String {
     match token {
-        Token::Ident(s) | Token::Punct(s) => s.clone(),
+        Token::Ident(s) | Token::Punct(s) | Token::Operator(s) => s.clone(),
         Token::Int(n) => n.to_string(),
         Token::Str(s) => s.clone(),
         Token::Interp(_) => String::new(),
@@ -327,8 +343,24 @@ fn rename_operator_functions(tokens: &[Spanned]) -> Result<Vec<Spanned>, SplitEr
             i += 1;
             continue;
         }
+        if is_word(tokens[i].token(), &["infix", "prefix", "postfix"])
+            && tokens
+                .get(i + 1)
+                .is_some_and(|t| is_word(t.token(), &["operator"]))
+        {
+            i += 3;
+            if tokens.get(i).is_some_and(|t| is_punct(t.token(), ":"))
+                && tokens.get(i + 1).is_some_and(|t| {
+                    matches!(t.token(), Token::Ident(_)) && t.line() == tokens[i].line()
+                })
+            {
+                i += 2;
+            }
+            continue;
+        }
         if is_word(tokens[i].token(), &["func"])
-            && let Some(Token::Punct(op)) = tokens.get(i + 1).map(Spanned::token)
+            && let Some(Token::Punct(op) | Token::Operator(op)) =
+                tokens.get(i + 1).map(Spanned::token)
         {
             let line = tokens[i + 1].line();
             if !tokens.get(i + 2).is_some_and(|t| is_punct(t.token(), "(")) {
@@ -1253,6 +1285,10 @@ pub fn hash_tokens(tokens: &[Spanned]) -> u64 {
                 hasher.write(&[4]);
                 hasher.write(s.as_bytes());
             }
+            Token::Operator(s) => {
+                hasher.write(&[6]);
+                hasher.write(s.as_bytes());
+            }
             Token::Interp(pieces) => {
                 hasher.write(&[5]);
                 for piece in pieces {
@@ -1323,6 +1359,18 @@ mod tests {
             Some("==")
         );
         assert!(functions[0].name().contains('V'));
+    }
+
+    #[test]
+    fn a_custom_operator_declaration_is_dropped_and_its_function_is_named_after_the_operator() {
+        let found = items(
+            "infix operator <+>: AdditionPrecedence\nprefix operator !!\nfunc <+>(a: P, b: P) -> P { return a }\nprefix func !!(a: P) -> P { return a }",
+        );
+        let ops: Vec<Option<String>> = found
+            .iter()
+            .map(|i| operator_of_function(i.name()))
+            .collect();
+        assert_eq!(ops, vec![Some("<+>".to_string()), Some("!!".to_string())]);
     }
 
     #[test]
