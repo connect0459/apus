@@ -113,7 +113,8 @@
     - [x] extensions of protocols: methods and defaults for requirements (see the protocol extension decision)
     - [x] computed properties, protocol property requirements, `willSet`/`didSet` and static properties (see the property decision)
     - [x] operator functions: `func +(a: T, b: T)`, `prefix func -`, `static func ==` in a type or an extension, custom `infix operator` and `prefix operator`, `inout` operands and compound assignment operators (see the operator function decision)
-    - [ ] the expensive items of the survey, one at a time: `any` and protocol composition, `throws`, requirements on associated types, generic operator functions, `postfix` operators and `precedencegroup`, stored properties of a nested type in an extension
+    - [x] `any P`, protocol composition `P & Q` and `Any`, with `as?`, `as!` and `is` from an existential to the type it holds (see the composition decision)
+    - [ ] the expensive items of the survey, one at a time: `throws`, requirements on associated types, generic operator functions, `postfix` operators and `precedencegroup`, stored properties of a nested type in an extension
   - [ ] M12d: diagnostics tests (`-verify`, `expected-error`), after a `check` command exists
 
 ### Plan for M12
@@ -989,3 +990,13 @@ After M12b, 57 of the 62 applicable tests fail to build. The line of the first e
 - **Custom operators.** `infix`, `prefix` and `postfix` `operator` lines are read from the source before lexing (`lexer::declared_operators`), so the lexer emits each declared operator, longest first, as one `Token::Operator`; the declaration is dropped by `items`. The parser reads a custom infix operator at a level looser than `||`, left associative (Swift's `DefaultPrecedence`), and a custom prefix operator like `-`. Both become `Call { callee: "$opcall<hex>" }`, which the checker resolves from the operand types (`custom_operator`), so no new syntax tree node exists.
 
 **Consequences.** The operands must match an operator function exactly: no coercion, no literal conversion and no generic operator function (`func <+><T>`). `precedencegroup` and a precedence after the operator name are not supported (the group is ignored), and `postfix` operators are not read. A declared operator is also a token inside string interpolation only when it is declared in the same file (the interpolation is lexed with the same list). `<`, `>`, `<=` and `>=` are not derived from a user `<`. An operator function is not yet usable as a function value (`reduce(x, <+>)`) or through a generic bound (`T: Equatable` uses the built-in comparison). The tests that run the compiler (`tests/e2e.rs`) were written on a machine that cannot run them (Linux x86_64), so they have not been run; the unit tests of the lexer, items, parser and checker cover each step.
+
+### A composition and Any are existentials named after their members (2026-12-01)
+
+**Problem.** `P & Q` and `Any` were unknown types, and an existential could only be cast to a class.
+
+**Options.** Register a synthesized protocol that inherits its members for every composition (needs the set of compositions before the signatures are collected, which the bodies hide); treat the name itself as the key and expand it where a protocol is looked at.
+
+**Decision.** The parser reads `A & B` in a type position as one name, the members sorted and joined by ` & `, so the order does not matter; `T: A & B` already expanded into bounds. `Signatures` expands such a name where it looks at a protocol: `protocol_closure` lists the members (so `dispatch_call` finds a requirement of any member and the dispatch is over the conformers of that member), `conforms_in` requires every member, and `existential` checks every member. `Any` has no members and every type conforms. All existentials point at the same objects, so `is_subclass` accepts an existential of `P & Q` where `P` is wanted (`existential_implies`) and the conversion is free. `cast_boxed` casts an existential to a non-generic value type by testing the class of `$Box<T>` and reading its `value`.
+
+**Consequences.** The boxes of every non-generic struct and enum and of `Int`, `Bool`, `String` and `Character` are now instantiated when the signatures are collected (before, only those that declare a protocol), so that their tags do not depend on which function is checked first; it costs one box instance per type. A cast from an existential to a protocol or to a generic type is still rejected, `Any` cannot be printed or compared, and an optional existential is not cast to a value type. The runtime tests of this step (`tests/e2e.rs`) could not be run on the Linux machine they were written on; their builds succeed there.
