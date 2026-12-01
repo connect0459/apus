@@ -2767,7 +2767,92 @@ impl<'a> FnCx<'a> {
         local
     }
 
+    fn computed_read(&mut self, line: u32, base: &TExpr, name: &str) -> CResult<Option<TExpr>> {
+        let sigs = self.sigs;
+        let Some(qualified) = sigs.resolve_method(base.ty(), &format!("$get_{name}")) else {
+            return Ok(None);
+        };
+        let sig = sigs
+            .func(&qualified)
+            .ok_or_else(|| CheckError::at(line, format!("'{name}' has no getter")))?;
+        let checked = self.check_values(line, sig, &sig.params()[1..], &[], vec![base.clone()])?;
+        Ok(Some(
+            self.finish_call(line, &qualified, sig, checked, None, None)?,
+        ))
+    }
+
+    fn implicit_computed_read(&mut self, line: u32, name: &str) -> CResult<Option<TExpr>> {
+        let Ok(receiver) = self.lookup("self", line) else {
+            return Ok(None);
+        };
+        let base = TExpr::Local(receiver.local, receiver.ty);
+        self.computed_read(line, &base, name)
+    }
+
+    fn computed_assign(
+        &mut self,
+        line: u32,
+        target: &Expr,
+        op: Option<BinOp>,
+        value: &Expr,
+    ) -> CResult<Option<TStmt>> {
+        let (base, name) = match target.kind() {
+            ExprKind::Member { base, name } => ((**base).clone(), name.clone()),
+            ExprKind::Ident(name) if self.lookup(name, line).is_err() => (
+                Expr::new(line, ExprKind::Ident("self".to_string())),
+                name.clone(),
+            ),
+            _ => return Ok(None),
+        };
+        let Ok(subject) = self.value(&base) else {
+            return Ok(None);
+        };
+        let sigs = self.sigs;
+        if sigs
+            .resolve_method(subject.ty(), &format!("$get_{name}"))
+            .is_none()
+        {
+            return Ok(None);
+        }
+        let Some(setter) = sigs.resolve_method(subject.ty(), &format!("$set_{name}")) else {
+            return Err(CheckError::at(
+                line,
+                format!("cannot assign to '{name}': it is a get-only property"),
+            ));
+        };
+        if sigs.func(&setter).is_some_and(FuncSig::is_mutating) && !self.is_mutable_variable(&base)
+        {
+            return Err(CheckError::at(
+                line,
+                format!("cannot assign to the property '{name}': its owner is a constant"),
+            ));
+        }
+        let new_value = match op {
+            None => value.clone(),
+            Some(op) => Expr::new(
+                line,
+                ExprKind::Binary {
+                    op,
+                    lhs: Box::new(target.clone()),
+                    rhs: Box::new(value.clone()),
+                },
+            ),
+        };
+        let call = Expr::new(
+            line,
+            ExprKind::MemberCall {
+                base: Box::new(base),
+                name: format!("$set_{name}"),
+                args: vec![Arg::new(None, new_value)],
+            },
+        );
+        self.expr_stmt(&call).map(Some)
+    }
+
     fn field_of(&mut self, line: u32, base: TExpr, name: &str) -> CResult<TExpr> {
+        if let Some(read) = self.computed_read(line, &base, name)? {
+            return Ok(read);
+        }
         if self.is_lazy(base.ty()) {
             let callee = match name {
                 "first" => Some("_lazyFirst"),
@@ -4961,6 +5046,9 @@ impl<'a> FnCx<'a> {
         op: Option<BinOp>,
         value: &Expr,
     ) -> CResult<TStmt> {
+        if let Some(stmt) = self.computed_assign(line, target, op, value)? {
+            return Ok(stmt);
+        }
         match target.kind() {
             ExprKind::Index { base, index } => {
                 let dictionary = self.value(base).is_ok_and(|v| {
@@ -9532,6 +9620,7 @@ impl<'a> FnCx<'a> {
             ExprKind::Ident(name) => match self.lookup(name, line) {
                 Ok(binding) => Ok(TExpr::Local(binding.local, binding.ty)),
                 Err(error) => match self.implicit_member(line, name) {
+                    None if let Some(read) = self.implicit_computed_read(line, name)? => Ok(read),
                     Some((receiver, index, field)) => Ok(TExpr::Field {
                         base: Box::new(TExpr::Local(receiver.local, receiver.ty)),
                         index,

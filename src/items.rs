@@ -497,6 +497,14 @@ fn extract_members(slice: &mut Vec<Spanned>) -> Result<Vec<Vec<Spanned>>, SplitE
             i = close + 1;
             continue;
         }
+        if depth == 1
+            && matches!(token, Token::Ident(k) if k == "var")
+            && let Some((accessors, next)) = computed_property(slice, i)?
+        {
+            members.extend(accessors);
+            i = next;
+            continue;
+        }
         match token {
             Token::Punct(p) if p == "{" => depth += 1,
             Token::Punct(p) if p == "}" => depth = depth.saturating_sub(1),
@@ -507,6 +515,144 @@ fn extract_members(slice: &mut Vec<Spanned>) -> Result<Vec<Vec<Spanned>>, SplitE
     }
     *slice = kept;
     Ok(members)
+}
+
+fn is_punct(token: &Token, text: &str) -> bool {
+    matches!(token, Token::Punct(p) if p == text)
+}
+
+fn closing_brace(tokens: &[Spanned], open: usize) -> Result<usize, SplitError> {
+    let mut inner = 0usize;
+    for (j, t) in tokens.iter().enumerate().skip(open) {
+        if is_punct(t.token(), "{") {
+            inner += 1;
+        } else if is_punct(t.token(), "}") {
+            inner -= 1;
+            if inner == 0 {
+                return Ok(j);
+            }
+        }
+    }
+    Err(SplitError {
+        line: tokens[open].line(),
+        message: "unbalanced '{'".to_string(),
+    })
+}
+
+type Accessors = (Vec<Vec<Spanned>>, usize);
+
+fn computed_property(slice: &[Spanned], at: usize) -> Result<Option<Accessors>, SplitError> {
+    let line = slice[at].line();
+    let (Some(Token::Ident(name)), Some(colon)) = (
+        slice.get(at + 1).map(Spanned::token),
+        slice.get(at + 2).map(Spanned::token),
+    ) else {
+        return Ok(None);
+    };
+    if !is_punct(colon, ":") {
+        return Ok(None);
+    }
+    let mut open = at + 3;
+    while let Some(t) = slice.get(open) {
+        if t.line() != line || is_punct(t.token(), "=") || is_punct(t.token(), ";") {
+            return Ok(None);
+        }
+        if is_punct(t.token(), "{") || is_punct(t.token(), "}") {
+            break;
+        }
+        open += 1;
+    }
+    if !slice.get(open).is_some_and(|t| is_punct(t.token(), "{")) {
+        return Ok(None);
+    }
+    let close = closing_brace(slice, open)?;
+    let ty = &slice[at + 3..open];
+    let content = &slice[open + 1..close];
+    let word = |t: &Spanned| match t.token() {
+        Token::Ident(w) => Some(w.clone()),
+        _ => None,
+    };
+    let first = content.first().and_then(word);
+    if matches!(first.as_deref(), Some("willSet" | "didSet")) {
+        return Ok(None);
+    }
+    let ident = |text: &str, line: u32| Spanned::new(Token::Ident(text.to_string()), line);
+    let punct = |text: &str, line: u32| Spanned::new(Token::Punct(text.to_string()), line);
+    let getter = |body: &[Spanned], line: u32| {
+        let mut tokens = vec![
+            ident("func", line),
+            ident(&format!("$get_{name}"), line),
+            punct("(", line),
+            punct(")", line),
+            punct("->", line),
+        ];
+        tokens.extend(ty.iter().cloned());
+        tokens.push(punct("{", line));
+        tokens.extend(body.iter().cloned());
+        tokens.push(punct("}", line));
+        tokens
+    };
+    let setter = |parameter: &str, body: &[Spanned], line: u32| {
+        let mut tokens = vec![
+            ident("func", line),
+            ident(&format!("$set_{name}"), line),
+            punct("(", line),
+            ident("_", line),
+            ident(parameter, line),
+            punct(":", line),
+        ];
+        tokens.extend(ty.iter().cloned());
+        tokens.push(punct(")", line));
+        tokens.push(punct("{", line));
+        tokens.extend(body.iter().cloned());
+        tokens.push(punct("}", line));
+        tokens
+    };
+    if !matches!(first.as_deref(), Some("get" | "set")) {
+        return Ok(Some((vec![getter(content, line)], close + 1)));
+    }
+    let mut members = Vec::new();
+    let mut pos = 0;
+    while pos < content.len() {
+        let kind = content[pos].token().clone();
+        let accessor_line = content[pos].line();
+        pos += 1;
+        let mut parameter = "newValue".to_string();
+        if matches!(&kind, Token::Ident(k) if k == "set")
+            && content.get(pos).is_some_and(|t| is_punct(t.token(), "("))
+        {
+            let Some(Token::Ident(custom)) = content.get(pos + 1).map(Spanned::token) else {
+                return Err(SplitError {
+                    line: accessor_line,
+                    message: "expected a name for the new value".to_string(),
+                });
+            };
+            parameter = custom.clone();
+            pos += 3;
+        }
+        if !content.get(pos).is_some_and(|t| is_punct(t.token(), "{")) {
+            return Err(SplitError {
+                line: accessor_line,
+                message: "expected a body for this accessor".to_string(),
+            });
+        }
+        let end = closing_brace(content, pos)?;
+        let body = &content[pos + 1..end];
+        match &kind {
+            Token::Ident(k) if k == "get" => members.push(getter(body, accessor_line)),
+            Token::Ident(k) if k == "set" => {
+                members.push(setter(&parameter, body, accessor_line));
+            }
+            _ => {
+                return Err(SplitError {
+                    line: accessor_line,
+                    message: "expected 'get' or 'set'".to_string(),
+                });
+            }
+        }
+        pos = end + 1;
+    }
+    Ok(Some((members, close + 1)))
 }
 
 fn modifier_count(member: &[Spanned]) -> usize {
@@ -943,6 +1089,36 @@ mod tests {
             digest_of("struct Box<T> { var v: T\n func get() -> T { return self.v } }"),
             digest_of("struct Box<T> { var v: T\n func get() -> T { let x = self.v\n return x } }")
         );
+    }
+
+    #[test]
+    fn a_computed_property_becomes_an_accessor_item_of_its_own_and_leaves_the_type() {
+        let found = items(
+            "struct P {\n var x: Int\n var d: Int { return x * 2 }\n var e: Int {\n get { return x }\n set(v) { x = v }\n }\n}",
+        );
+        let names: Vec<&str> = found.iter().map(Item::name).collect();
+        assert_eq!(names, vec!["P", "P.$get_d", "P.$get_e", "P.$set_e"]);
+        assert!(
+            found[0]
+                .tokens()
+                .iter()
+                .all(|t| !matches!(t.token(), Token::Ident(k) if k == "d"))
+        );
+    }
+
+    #[test]
+    fn editing_a_getter_body_changes_neither_the_type_item_nor_the_digest() {
+        let one = items("struct P {\n var x: Int\n var d: Int { return x * 2 }\n}");
+        let two = items("struct P {\n var x: Int\n var d: Int { return x * 3 }\n}");
+        assert_eq!(one[0].hash(), two[0].hash());
+        assert_eq!(one[1].signature_hash(), two[1].signature_hash());
+        assert_ne!(one[1].hash(), two[1].hash());
+    }
+
+    #[test]
+    fn a_stored_property_with_a_closure_default_is_not_a_computed_property() {
+        let found = items("struct P {\n var f: () -> Int = { return 1 }\n var x: Int\n}");
+        assert_eq!(found.len(), 1);
     }
 
     #[test]

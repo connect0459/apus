@@ -1925,7 +1925,7 @@ impl Signatures {
             params,
             ret,
             receiver: receiver.is_some(),
-            mutating: func.is_mutating(),
+            mutating: func.is_mutating() && !receiver.is_some_and(Ty::is_class),
         };
         if self.funcs.insert(func.name().to_string(), sig).is_some() {
             let kind = if func.is_init() {
@@ -2246,7 +2246,7 @@ impl Signatures {
                 format!("'override' applies only to methods of a class, not of '{owner}'"),
             ));
         }
-        if func.is_mutating() && ty.is_class() {
+        if func.is_mutating() && ty.is_class() && !func.is_setter() {
             return Err(CheckError::at(
                 line,
                 format!("a method of the class '{owner}' cannot be mutating"),

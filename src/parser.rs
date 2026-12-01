@@ -689,10 +689,12 @@ impl Parser<'_> {
         } else {
             self.block()?
         };
-        Ok(FuncDecl::new(line, name, params, ret, body)
+        let setter = name.starts_with("$set_");
+        let decl = FuncDecl::new(line, name, params, ret, body)
             .with_generics(generics)
             .with_bounds(bounds)
-            .with_context(context))
+            .with_context(context);
+        Ok(if setter { decl.as_mutating() } else { decl })
     }
 
     fn deinit_decl(&mut self, line: u32) -> PResult<FuncDecl> {

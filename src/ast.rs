@@ -272,6 +272,13 @@ impl FuncDecl {
         self.mutating
     }
 
+    pub fn is_setter(&self) -> bool {
+        self.name
+            .rsplit('.')
+            .next()
+            .is_some_and(|last| last.starts_with("$set_"))
+    }
+
     pub fn is_init(&self) -> bool {
         self.init
     }

@@ -8114,6 +8114,52 @@ fn a_protocol_extension_method_may_require_more_of_self() {
 }
 
 #[test]
+fn a_computed_property_is_read_like_a_member() {
+    assert_eq!(
+        run(
+            "struct Rect {\n  var w: Int\n  var h: Int\n  var area: Int {\n    return w * h\n  }\n  var label: String {\n    get {\n      return \"r\" + String(area)\n    }\n  }\n  func twice() -> Int {\n    return area * 2\n  }\n}\nlet r = Rect(w: 2, h: 3)\nprint(r.area)\nprint(r.label)\nprint(r.twice())"
+        ),
+        "6\nr6\n12\n"
+    );
+}
+
+#[test]
+fn a_computed_property_with_a_setter_is_assigned_like_a_member() {
+    assert_eq!(
+        run(
+            "struct Temp {\n  var celsius: Int\n  var fahrenheit: Int {\n    get {\n      return celsius * 9 / 5 + 32\n    }\n    set {\n      celsius = (newValue - 32) * 5 / 9\n    }\n  }\n}\nclass Counter {\n  var n: Int = 0\n  var doubled: Int {\n    get { return n * 2 }\n    set(v) { n = v / 2 }\n  }\n  func bump() {\n    doubled += 2\n  }\n}\nvar t = Temp(celsius: 100)\nprint(t.fahrenheit)\nt.fahrenheit = 32\nprint(t.celsius)\nt.fahrenheit += 18\nprint(t.celsius)\nlet c = Counter()\nc.doubled = 10\nc.bump()\nprint(c.n)"
+        ),
+        "212\n0\n10\n6\n"
+    );
+}
+
+#[test]
+fn a_get_only_property_and_a_constant_owner_reject_assignment() {
+    for (source, message) in [
+        (
+            "struct S {\n  var a: Int\n  var b: Int {\n    return a\n  }\n}\nvar s = S(a: 1)\ns.b = 2",
+            "get-only",
+        ),
+        (
+            "struct S {\n  var a: Int\n  var b: Int {\n    get { return a }\n    set { a = newValue }\n  }\n}\nlet s = S(a: 1)\ns.b = 2",
+            "constant",
+        ),
+    ] {
+        assert!(build_error(source).contains(message), "{source}");
+    }
+}
+
+#[test]
+fn a_computed_property_may_belong_to_an_extension_an_enum_or_a_generic_type() {
+    assert_eq!(
+        run(
+            "enum Dir {\n  case up\n  case down\n  var sign: Int {\n    switch self {\n    case .up: return 1\n    case .down: return -1\n    }\n  }\n}\nstruct Box<T> {\n  var v: T\n  var again: [T] {\n    return [v, v]\n  }\n}\nextension Int {\n  var doubled: Int {\n    return self * 2\n  }\n}\nprint(Dir.down.sign)\nprint(Box(v: \"a\").again.count)\nprint(21.doubled)"
+        ),
+        "-1\n2\n42\n"
+    );
+}
+
+#[test]
 fn a_where_clause_may_follow_the_header_of_a_member() {
     assert_eq!(
         run(
