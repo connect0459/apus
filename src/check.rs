@@ -5362,15 +5362,6 @@ impl<'a> FnCx<'a> {
         cases: &[SwitchCase],
         out: &mut Vec<TStmt>,
     ) -> CResult<()> {
-        if !matches!(
-            cases.last().map(SwitchCase::label),
-            Some(CaseLabel::Default)
-        ) {
-            return Err(CheckError::at(
-                line,
-                "a switch over types needs a default case",
-            ));
-        }
         let ty = subject.ty();
         let temporary = self.temp(ty);
         out.push(TStmt::Let {
@@ -5389,7 +5380,9 @@ impl<'a> FnCx<'a> {
         }
         let mut default_body: Option<Vec<TStmt>> = None;
         let mut branches: Vec<(TExpr, Vec<TStmt>)> = Vec::new();
+        let mut last_total = false;
         for (position, case) in cases.iter().enumerate() {
+            last_total = false;
             match case.label() {
                 CaseLabel::Default => {
                     if position + 1 != cases.len() {
@@ -5411,6 +5404,12 @@ impl<'a> FnCx<'a> {
                         });
                     self.scopes.pop();
                     let (test, mut binds, guard, body) = checked?;
+                    last_total = guard.is_none()
+                        && alternatives.iter().any(|alternative| {
+                            self.sigs
+                                .resolve_type(alternative.ty(), &self.scope, case.line())
+                                .is_ok_and(|wanted| self.sigs.is_subclass(ty, wanted))
+                        });
                     match (guard, flag) {
                         (Some(guard), Some(flag)) => binds.push(guarded(guard, flag, body)),
                         _ => binds.extend(body),
@@ -5421,6 +5420,17 @@ impl<'a> FnCx<'a> {
                     return Err(CheckError::at(
                         case.line(),
                         "a switch that tests types cannot also have value or enum cases",
+                    ));
+                }
+            }
+        }
+        if default_body.is_none() {
+            match branches.pop() {
+                Some((_, body)) if last_total => default_body = Some(body),
+                _ => {
+                    return Err(CheckError::at(
+                        line,
+                        "a switch over types needs a default case, or a last case that matches every value",
                     ));
                 }
             }
@@ -13546,6 +13556,11 @@ mod tests {
             "func main() {\nlet a: Animal = Dog(legs: 4, name: 1)\nswitch a {\ncase is Dog: print(1)\n}\n}",
         ));
         assert!(message.contains("default"), "{message}");
+        let funcs = check_all(&zoo(
+            "func main() {\nlet a: Animal = Dog(legs: 4, name: 1)\nswitch a {\ncase is Dog: print(1)\ncase is Animal: print(2)\n}\n}",
+        ))
+        .unwrap();
+        assert!(funcs.iter().any(|f| f.name() == "main"));
         let (_, message) = rejected_at(&zoo(
             "func main() {\nlet a: Animal = Dog(legs: 4, name: 1)\nswitch a {\ncase is Dog: print(1)\ncase 1: print(2)\ndefault: print(3)\n}\n}",
         ));
