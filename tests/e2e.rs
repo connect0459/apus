@@ -8536,3 +8536,13 @@ fn a_value_that_is_not_any_cannot_be_cast_to_a_value_type() {
     let message = build_error("func main() {\n  let a = 42\n  print(a as? String)\n}");
     assert!(!message.is_empty());
 }
+
+const FAILURES: &str = "enum Oops: Error {\n  case bad\n  case worse(Int)\n}\n";
+
+#[test]
+fn a_throwing_function_returns_its_value_when_nothing_is_thrown() {
+    let source = format!(
+        "{FAILURES}func half(_ n: Int) throws -> Int {{\n  if n % 2 != 0 {{ throw Oops.worse(n) }}\n  return n / 2\n}}\nfunc quarter(_ n: Int) throws -> Int {{\n  let h = try half(n)\n  return try half(h)\n}}\nfunc report() throws {{\n  print(try quarter(8))\n  print(try quarter(8) + 100)\n}}\nfunc main() {{\n  print(1)\n}}"
+    );
+    assert_eq!(run(&source), "1\n");
+}

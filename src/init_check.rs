@@ -385,6 +385,15 @@ impl Scan<'_> {
             }
             StmtKind::Return(value) => value.as_ref().is_some_and(|e| self.expr_uses_self(e)),
             StmtKind::Break(_) | StmtKind::Continue(_) => false,
+            StmtKind::Throw(value) => self.expr_uses_self(value),
+            StmtKind::Defer(body) => self.block_uses_self(body),
+            StmtKind::Do { body, catches } => {
+                let mut used = self.block_uses_self(body);
+                for catch in catches {
+                    used |= self.block_uses_self(catch.body());
+                }
+                used
+            }
             StmtKind::LocalFunc(_) => true,
             StmtKind::LetTuple { names, init, .. } => {
                 let used = self.expr_uses_self(init);
@@ -603,7 +612,9 @@ impl Scan<'_> {
     fn expr_uses_self(&self, expr: &Expr) -> bool {
         match expr.kind() {
             ExprKind::Ident(name) => name == SELF || self.is_member(name),
-            ExprKind::Unwrap(inner) | ExprKind::InOut(inner) => self.expr_uses_self(inner),
+            ExprKind::Try { expr: inner, .. }
+            | ExprKind::Unwrap(inner)
+            | ExprKind::InOut(inner) => self.expr_uses_self(inner),
             ExprKind::Coalesce { lhs, rhs } => self.expr_uses_self(lhs) || self.expr_uses_self(rhs),
             ExprKind::Ternary {
                 cond,
@@ -705,7 +716,11 @@ fn returns(stmt: &Stmt) -> bool {
         | StmtKind::ForPair { body, .. } => any_returns(body),
         StmtKind::Switch { cases, .. } => cases.iter().any(|c| any_returns(c.body())),
         StmtKind::Labeled { stmt, .. } => returns(stmt),
-        StmtKind::LocalFunc(_) | StmtKind::LetTuple { .. } => false,
+        StmtKind::Do { body, catches } => {
+            any_returns(body) || catches.iter().any(|c| any_returns(c.body()))
+        }
+        StmtKind::Defer(body) => any_returns(body),
+        StmtKind::Throw(_) | StmtKind::LocalFunc(_) | StmtKind::LetTuple { .. } => false,
         StmtKind::Let { .. }
         | StmtKind::Assign { .. }
         | StmtKind::Break(_)

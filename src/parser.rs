@@ -21,7 +21,13 @@ impl ParseError {
 
 type PResult<T> = Result<T, ParseError>;
 
-const KEYWORDS: [&str; 32] = [
+const KEYWORDS: [&str; 38] = [
+    "throws",
+    "throw",
+    "try",
+    "do",
+    "catch",
+    "defer",
     "func",
     "struct",
     "class",
@@ -729,6 +735,10 @@ impl Parser<'_> {
             params.push(self.param(params.len())?);
         }
         self.expect_punct(")")?;
+        let throwing = self.eat_keyword("throws");
+        if self.is_keyword("rethrows") {
+            return self.fail("'rethrows' is not supported yet");
+        }
         let ret = if self.eat_punct("->") {
             Some(self.type_ref()?)
         } else {
@@ -749,6 +759,7 @@ impl Parser<'_> {
             .with_generics(generics)
             .with_bounds(bounds)
             .with_context(context);
+        let decl = if throwing { decl.as_throwing() } else { decl };
         Ok(if setter { decl.as_mutating() } else { decl })
     }
 
@@ -773,6 +784,9 @@ impl Parser<'_> {
             params.push(self.param(params.len())?);
         }
         self.expect_punct(")")?;
+        if self.is_keyword("throws") {
+            return self.fail("a throwing initializer is not supported yet");
+        }
         let body = if self.header_only {
             self.pos = self.tokens.len();
             Vec::new()
@@ -1230,6 +1244,29 @@ impl Parser<'_> {
         }
     }
 
+    fn do_kind(&mut self) -> PResult<StmtKind> {
+        let body = self.block()?;
+        let mut catches = Vec::new();
+        while self.eat_keyword("catch") {
+            let kind = if self.is_punct("{") {
+                CatchKind::All(None)
+            } else if self.eat_keyword("is") {
+                CatchKind::Is(self.type_ref()?, None)
+            } else if self.eat_keyword("let") {
+                let name = self.name()?;
+                if self.eat_keyword("as") {
+                    CatchKind::Is(self.type_ref()?, Some(name))
+                } else {
+                    CatchKind::All(Some(name))
+                }
+            } else {
+                CatchKind::Case(self.pattern(false)?)
+            };
+            catches.push(Catch::new(kind, self.block()?));
+        }
+        Ok(StmtKind::Do { body, catches })
+    }
+
     fn stmt(&mut self) -> PResult<Stmt> {
         let line = self.line();
         let kind = if self.eat_keyword("func") {
@@ -1320,6 +1357,12 @@ impl Parser<'_> {
             && matches!(self.peek_at(1), Some(Token::Punct(p)) if p == ":")
         {
             return self.labeled_stmt(line);
+        } else if self.eat_keyword("throw") {
+            StmtKind::Throw(self.expr()?)
+        } else if self.eat_keyword("defer") {
+            StmtKind::Defer(self.block()?)
+        } else if self.eat_keyword("do") {
+            self.do_kind()?
         } else if self.eat_keyword("return") {
             let has_value = self.on_same_line() && !self.is_punct("}") && !self.is_punct(";");
             StmtKind::Return(if has_value { Some(self.expr()?) } else { None })
@@ -1753,6 +1796,25 @@ impl Parser<'_> {
 
     fn unary(&mut self) -> PResult<Expr> {
         let line = self.line();
+        if self.eat_keyword("try") {
+            let kind = if self.eat_punct("?") {
+                TryKind::Optional
+            } else if self.eat_punct("!") {
+                TryKind::Force
+            } else {
+                TryKind::Propagate
+            };
+            self.enter()?;
+            let operand = self.ternary();
+            self.leave();
+            return Ok(Expr::new(
+                line,
+                ExprKind::Try {
+                    kind,
+                    expr: Box::new(operand?),
+                },
+            ));
+        }
         if self.is_punct("&") {
             self.pos += 1;
             self.enter()?;
@@ -3017,6 +3079,85 @@ mod tests {
             operator_expr("prefix operator !!", "!!a + 1"),
             bin(BinOp::Add, operator_call("!!", vec![id("a")]), int(1))
         );
+    }
+
+    #[test]
+    fn a_function_may_declare_that_it_throws() {
+        assert!(func("func f() throws -> Int { return 1 }").is_throwing());
+        assert!(!func("func f() -> Int { return 1 }").is_throwing());
+        assert!(func("func f() throws { }").is_throwing());
+    }
+
+    #[test]
+    fn rethrows_and_a_throwing_initializer_are_rejected_with_a_message() {
+        assert!(try_parse("func f() rethrows { }").is_err());
+        assert!(try_parse("struct S { init() throws { } }").is_err());
+    }
+
+    #[test]
+    fn try_covers_the_expression_to_its_right() {
+        assert_eq!(
+            expr("try f() + 1"),
+            ex(ExprKind::Try {
+                kind: TryKind::Propagate,
+                expr: Box::new(bin(
+                    BinOp::Add,
+                    ex(ExprKind::Call {
+                        callee: "f".to_string(),
+                        args: Vec::new()
+                    }),
+                    int(1)
+                )),
+            })
+        );
+    }
+
+    #[test]
+    fn try_may_be_optional_or_forced() {
+        let kind = |src: &str| match expr(src).kind() {
+            ExprKind::Try { kind, .. } => *kind,
+            other => panic!("expected try, got {other:?}"),
+        };
+        assert_eq!(kind("try? f()"), TryKind::Optional);
+        assert_eq!(kind("try! f()"), TryKind::Force);
+        assert_eq!(kind("try f()"), TryKind::Propagate);
+    }
+
+    #[test]
+    fn throw_takes_an_expression() {
+        assert_eq!(
+            body("throw E.bad"),
+            vec![st(StmtKind::Throw(member(id("E"), "bad")))]
+        );
+    }
+
+    #[test]
+    fn defer_holds_a_block() {
+        let found = body("defer { a = 1 }");
+        assert!(matches!(found[0].kind(), StmtKind::Defer(inner) if inner.len() == 1));
+    }
+
+    #[test]
+    fn a_do_statement_lists_its_catch_clauses() {
+        let found = body(
+            "do { f() } catch E.bad(let n) { a = n } catch let e as F { } catch is G { } catch let e { } catch { }",
+        );
+        let StmtKind::Do { body, catches } = found[0].kind() else {
+            panic!("expected do");
+        };
+        assert_eq!(body.len(), 1);
+        let kinds: Vec<&CatchKind> = catches.iter().map(Catch::kind).collect();
+        assert!(matches!(kinds[0], CatchKind::Case(_)));
+        assert!(matches!(kinds[1], CatchKind::Is(_, Some(name)) if name == "e"));
+        assert!(matches!(kinds[2], CatchKind::Is(_, None)));
+        assert!(matches!(kinds[3], CatchKind::All(Some(_))));
+        assert!(matches!(kinds[4], CatchKind::All(None)));
+    }
+
+    #[test]
+    fn a_do_statement_may_have_no_catch_clause() {
+        let found = body("do { f() }");
+        assert!(matches!(found[0].kind(), StmtKind::Do { catches, .. } if catches.is_empty()));
     }
 
     #[test]

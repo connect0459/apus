@@ -41,6 +41,14 @@ fn statement(stmt: &Stmt, found: &mut Vec<String>) {
             }
         }
         StmtKind::Break(_) | StmtKind::Continue(_) => {}
+        StmtKind::Throw(value) => expression(value, found),
+        StmtKind::Defer(body) => statements(body, found),
+        StmtKind::Do { body, catches } => {
+            statements(body, found);
+            for catch in catches {
+                statements(catch.body(), found);
+            }
+        }
         StmtKind::Labeled { stmt, .. } => statement(stmt, found),
         StmtKind::If {
             cond,
@@ -205,7 +213,8 @@ fn expression(expr: &Expr, found: &mut Vec<String>) {
             expression(index, found);
             expression(default, found);
         }
-        ExprKind::Unwrap(inner)
+        ExprKind::Try { expr: inner, .. }
+        | ExprKind::Unwrap(inner)
         | ExprKind::InOut(inner)
         | ExprKind::Unary { expr: inner, .. }
         | ExprKind::Cast { expr: inner, .. }

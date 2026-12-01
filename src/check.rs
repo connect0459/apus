@@ -4,16 +4,16 @@ use std::rc::Rc;
 
 use crate::ast::{
     Arg, BinOp, CaptureKind, CaseLabel, ClosureExpr, Condition, Expr, ExprKind, FuncDecl, Pattern,
-    Stmt, StmtKind, SwitchCase, TuplePart, TypeRef, UnaryOp,
+    Stmt, StmtKind, SwitchCase, TryKind, TuplePart, TypeRef, UnaryOp,
 };
 use crate::capture::EnvKind;
 use crate::init_check::{InitScope, check_enum_initialization, check_initialization};
 use crate::items::{operator_call_name, operator_of_call};
 use crate::sigs::{
     ARRAY, ARRAY_COUNT, CHARACTERS, COMPARABLE, CONTAINS, CResult, DICT_COUNT, DICT_USED,
-    DICTIONARY, ENTRIES, ENUMERATED, EQUAL, EQUATABLE, EnumSig, FATAL_ERROR, FROM_PAIRS, FieldSig,
-    FuncSig, HASH, JOINED, KEYS, NONE_CASE, PRINT, ParamSig, RANGE, REPEATING, SET, SOME_CASE,
-    SPLIT, TO_SET, VALUES, ZIP, bound_includes, scope_of,
+    DICTIONARY, ENTRIES, ENUMERATED, EQUAL, EQUATABLE, ERROR, EnumSig, FATAL_ERROR, FROM_PAIRS,
+    FieldSig, FuncSig, HASH, JOINED, KEYS, NONE_CASE, PRINT, ParamSig, RANGE, REPEATING, SET,
+    SOME_CASE, SPLIT, TO_SET, VALUES, ZIP, bound_includes, scope_of,
 };
 use crate::tir::{ArrayOp, DictOp, LocalId, StrOp, TExpr, TFunc, TStmt};
 use crate::types::{StructId, Ty};
@@ -62,6 +62,10 @@ pub fn check_func(func: &FuncDecl, sigs: &Signatures) -> CResult<TFunc> {
         globals: Vec::new(),
         inout_params: Vec::new(),
         inout_after: Vec::new(),
+        thrown: sig.throws(),
+        try_depth: 0,
+        prelude: Vec::new(),
+        handlers: vec![Handler::Function],
     };
     let receiver = sig.has_receiver();
     cx.scopes.push(HashMap::new());
@@ -149,7 +153,8 @@ pub fn check_func(func: &FuncDecl, sigs: &Signatures) -> CResult<TFunc> {
         body.splice(0..0, prelude);
         body.push(TStmt::Return(Some(TExpr::Local(local, sig.ret()))));
     }
-    if sig.ret() != Ty::Void && !func.is_init() && !always_returns(func.body()) {
+    let declared = sig.throws().unwrap_or(sig.ret());
+    if declared != Ty::Void && !func.is_init() && !always_returns(func.body()) {
         return Err(CheckError::at(
             func.line(),
             format!(
@@ -157,6 +162,9 @@ pub fn check_func(func: &FuncDecl, sigs: &Signatures) -> CResult<TFunc> {
                 func.name()
             ),
         ));
+    }
+    if declared == Ty::Void && sig.throws().is_some() && !always_returns(func.body()) {
+        cx.success_return(func.line(), None, &mut body)?;
     }
     let typed = TFunc::new(
         func.name().to_string(),
@@ -350,7 +358,7 @@ fn is_fatal_error(stmt: &StmtKind) -> bool {
 
 fn always_returns(stmts: &[Stmt]) -> bool {
     match stmts.last().map(Stmt::kind) {
-        Some(StmtKind::Return(_)) => true,
+        Some(StmtKind::Return(_) | StmtKind::Throw(_)) => true,
         Some(other) if is_fatal_error(other) => true,
         Some(StmtKind::If {
             then_body,
@@ -474,6 +482,10 @@ fn synthetic_cx<'a>(sigs: &'a Signatures, name: &str, ret: Ty) -> FnCx<'a> {
         globals: Vec::new(),
         inout_params: Vec::new(),
         inout_after: Vec::new(),
+        thrown: None,
+        try_depth: 0,
+        prelude: Vec::new(),
+        handlers: Vec::new(),
     }
 }
 
@@ -2762,6 +2774,15 @@ struct FnCx<'a> {
     globals: Vec<(LocalId, String)>,
     inout_params: Vec<LocalId>,
     inout_after: Vec<TStmt>,
+    thrown: Option<Ty>,
+    try_depth: usize,
+    prelude: Vec<TStmt>,
+    handlers: Vec<Handler>,
+}
+
+#[derive(Clone, Copy)]
+enum Handler {
+    Function,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -3424,6 +3445,18 @@ impl<'a> FnCx<'a> {
         })
     }
 
+    fn branch_value(&mut self, expr: &Expr) -> CResult<TExpr> {
+        let mark = self.prelude.len();
+        let checked = self.value(expr)?;
+        if self.prelude.len() != mark {
+            return Err(CheckError::at(
+                expr.line(),
+                "'try' cannot appear in a conditionally evaluated operand: move it to its own statement",
+            ));
+        }
+        Ok(checked)
+    }
+
     fn coalesce(&mut self, line: u32, lhs: &Expr, rhs: &Expr) -> CResult<TExpr> {
         let value = self.value(lhs)?;
         let optional = value.ty();
@@ -3441,7 +3474,7 @@ impl<'a> FnCx<'a> {
         } else {
             inner
         });
-        let fallback = self.value(rhs)?;
+        let fallback = self.branch_value(rhs)?;
         let held = self.temp(optional);
         let condition = Self::is_some(held, value);
         let (ty, then) = if self.convertible(inner, fallback.ty()) {
@@ -3487,19 +3520,19 @@ impl<'a> FnCx<'a> {
         let then_is_nil = matches!(then.kind(), ExprKind::Nil);
         let (a, b) = if then_is_nil && !matches!(otherwise.kind(), ExprKind::Nil) {
             self.expected = expected;
-            let b = self.value(otherwise)?;
+            let b = self.branch_value(otherwise)?;
             self.expected = Some(optional_of(b.ty())?);
-            let a = self.value(then)?;
+            let a = self.branch_value(then)?;
             (a, b)
         } else {
             self.expected = expected;
-            let a = self.value(then)?;
+            let a = self.branch_value(then)?;
             self.expected = Some(if matches!(otherwise.kind(), ExprKind::Nil) {
                 optional_of(a.ty())?
             } else {
                 a.ty()
             });
-            let b = self.value(otherwise)?;
+            let b = self.branch_value(otherwise)?;
             (a, b)
         };
         let ty = if self.convertible(a.ty(), b.ty()) {
@@ -3854,7 +3887,181 @@ impl<'a> FnCx<'a> {
     }
 
     fn lower_stmt(&mut self, stmt: &Stmt, out: &mut Vec<TStmt>) -> CResult<()> {
+        let outer = std::mem::take(&mut self.prelude);
+        let mark = out.len();
+        let result = self.lower_stmt_inner(stmt, out);
+        let mine = std::mem::replace(&mut self.prelude, outer);
+        result?;
+        if !mine.is_empty() {
+            if matches!(
+                stmt.kind(),
+                StmtKind::While { .. } | StmtKind::WhileConds { .. } | StmtKind::WhileLet { .. }
+            ) {
+                return Err(CheckError::at(
+                    stmt.line(),
+                    "'try' cannot appear in the condition of a loop",
+                ));
+            }
+            out.splice(mark..mark, mine);
+        }
+        Ok(())
+    }
+
+    fn fresh_name(&mut self, prefix: &str) -> String {
+        let number = self.counter.get();
+        self.counter.set(number + 1);
+        format!("{prefix}{number}")
+    }
+
+    fn make_case(
+        &mut self,
+        line: u32,
+        result: Ty,
+        case: &str,
+        payload: Vec<TExpr>,
+        out: &mut Vec<TStmt>,
+    ) -> CResult<TExpr> {
+        let mut args = Vec::with_capacity(payload.len());
+        for value in payload {
+            let name = self.fresh_name("$p");
+            let local = self.declare(line, &name, value.ty(), false)?;
+            out.push(TStmt::Let { local, init: value });
+            args.push(Arg::new(None, Expr::new(line, ExprKind::Ident(name))));
+        }
+        self.implicit_member_value(line, case, Some(&args), Some(result))
+    }
+
+    fn success_return(
+        &mut self,
+        line: u32,
+        value: Option<TExpr>,
+        out: &mut Vec<TStmt>,
+    ) -> CResult<()> {
+        let payload = value.unwrap_or(TExpr::Bool(true));
+        let success = self.make_case(line, self.ret, "success", vec![payload], out)?;
+        out.push(TStmt::Return(Some(success)));
+        Ok(())
+    }
+
+    fn throwing_return(
+        &mut self,
+        line: u32,
+        value: Option<&Expr>,
+        out: &mut Vec<TStmt>,
+    ) -> CResult<()> {
+        if self.cell_self.is_some() {
+            return Err(CheckError::at(
+                line,
+                "a throwing mutating method of an enum is not supported yet",
+            ));
+        }
+        let declared = self.thrown.unwrap_or(Ty::Void);
+        match (value, declared) {
+            (None, Ty::Void) => self.success_return(line, None, out),
+            (None, _) => Err(CheckError::at(line, "this function must return a value")),
+            (Some(_), Ty::Void) => Err(CheckError::at(
+                line,
+                "this function does not return a value",
+            )),
+            (Some(expr), declared) => {
+                self.expected = Some(declared);
+                let value = self.value(expr)?;
+                let value = self.coerce(line, declared, value)?;
+                self.success_return(line, Some(value), out)
+            }
+        }
+    }
+
+    fn throw_stmt(&mut self, line: u32, value: &Expr, out: &mut Vec<TStmt>) -> CResult<()> {
+        let error_ty = self.sigs.existential(ERROR, line)?;
+        let thrown = self.value(value)?;
+        let thrown = self.coerce(line, error_ty, thrown)?;
+        match self.handlers.last().copied() {
+            Some(Handler::Function) if self.thrown.is_some() => {
+                let filler = TExpr::Zero(self.sigs.result_payload(self.ret).unwrap_or(Ty::Bool));
+                let failure =
+                    self.make_case(line, self.ret, "failure", vec![filler, thrown], out)?;
+                out.push(TStmt::Return(Some(failure)));
+                Ok(())
+            }
+            _ => Err(CheckError::at(
+                line,
+                "'throw' is only allowed in a function that throws",
+            )),
+        }
+    }
+
+    fn unwrap_thrown(&mut self, line: u32, call: TExpr) -> CResult<TExpr> {
+        let ty = call.ty();
+        if !self.sigs.is_result(ty) {
+            return Ok(call);
+        }
+        if self.try_depth == 0 {
+            return Err(CheckError::at(
+                line,
+                "this call can throw: mark it with 'try'",
+            ));
+        }
+        let (held, value, error) = (
+            self.fresh_name("$t"),
+            self.fresh_name("$v"),
+            self.fresh_name("$e"),
+        );
+        let local = self.declare(line, &held, ty, false)?;
+        let ident = |name: &str| Expr::new(line, ExprKind::Ident(name.to_string()));
+        let case = |name: &str, bound: &str| {
+            let bindings = if name == "failure" {
+                vec![None, Some(bound.to_string())]
+            } else {
+                vec![Some(bound.to_string())]
+            };
+            CaseLabel::Patterns(vec![Pattern::new(None, name.to_string(), Some(bindings))])
+        };
+        let failure = Stmt::new(
+            line,
+            StmtKind::IfCase {
+                label: case("failure", &error),
+                subject: ident(&held),
+                then_body: vec![Stmt::new(line, StmtKind::Throw(ident(&error)))],
+                else_body: None,
+            },
+        );
+        let success = Stmt::new(
+            line,
+            StmtKind::GuardConds {
+                conditions: vec![Condition::Case {
+                    label: case("success", &value),
+                    subject: ident(&held),
+                }],
+                else_body: vec![Stmt::new(
+                    line,
+                    StmtKind::Expr(Expr::new(
+                        line,
+                        ExprKind::Call {
+                            callee: FATAL_ERROR.to_string(),
+                            args: Vec::new(),
+                        },
+                    )),
+                )],
+            },
+        );
+        let mut hoisted = vec![TStmt::Let { local, init: call }];
+        self.lower_stmt(&failure, &mut hoisted)?;
+        self.lower_stmt(&success, &mut hoisted)?;
+        self.prelude.extend(hoisted);
+        self.value(&ident(&value))
+    }
+
+    fn lower_stmt_inner(&mut self, stmt: &Stmt, out: &mut Vec<TStmt>) -> CResult<()> {
         match stmt.kind() {
+            StmtKind::Throw(value) => self.throw_stmt(stmt.line(), value, out),
+            StmtKind::Return(value) if self.thrown.is_some() => {
+                self.throwing_return(stmt.line(), value.as_ref(), out)
+            }
+            StmtKind::Do { .. } | StmtKind::Defer(_) => Err(CheckError::at(
+                stmt.line(),
+                "'do' and 'defer' are not supported yet",
+            )),
             StmtKind::IfConds {
                 conditions,
                 then_body,
@@ -5370,7 +5577,10 @@ impl<'a> FnCx<'a> {
                 "internal error: a tuple binding is lowered with its block",
             )),
             StmtKind::Expr(expr) => self.expr_stmt(expr),
-            StmtKind::Switch { .. }
+            StmtKind::Throw(_)
+            | StmtKind::Do { .. }
+            | StmtKind::Defer(_)
+            | StmtKind::Switch { .. }
             | StmtKind::Labeled { .. }
             | StmtKind::Break(_)
             | StmtKind::Continue(_)
@@ -7050,6 +7260,10 @@ impl<'a> FnCx<'a> {
             globals: Vec::new(),
             inout_params: Vec::new(),
             inout_after: Vec::new(),
+            thrown: None,
+            try_depth: 0,
+            prelude: Vec::new(),
+            handlers: Vec::new(),
         }
     }
 
@@ -9153,6 +9367,16 @@ impl<'a> FnCx<'a> {
     }
 
     fn expr_stmt(&mut self, expr: &Expr) -> CResult<TStmt> {
+        if let ExprKind::Try {
+            kind: TryKind::Propagate,
+            expr: inner,
+        } = expr.kind()
+        {
+            self.try_depth += 1;
+            let checked = self.expr_stmt(inner);
+            self.try_depth -= 1;
+            return checked;
+        }
         let member_call = match expr.kind() {
             ExprKind::MemberCall { base, name, args } => Some((base, name, args, None)),
             ExprKind::GenericMemberCall {
@@ -9204,9 +9428,10 @@ impl<'a> FnCx<'a> {
         if let Some((base, name, args, explicit)) = member_call
             && self.enum_target(base).is_none()
         {
-            return Ok(TStmt::Eval(self.with_inout_writes(|cx| {
+            let call = self.with_inout_writes(|cx| {
                 cx.method_call(expr.line(), base, name, args, None, explicit)
-            })?));
+            })?;
+            return Ok(TStmt::Eval(self.unwrap_thrown(expr.line(), call)?));
         }
         let ExprKind::Call { callee, args } = expr.kind() else {
             return Err(CheckError::at(
@@ -9220,9 +9445,8 @@ impl<'a> FnCx<'a> {
         if callee == FATAL_ERROR {
             return Self::fatal_error(expr.line(), args);
         }
-        Ok(TStmt::Eval(self.with_inout_writes(|cx| {
-            cx.call(expr.line(), callee, args, None)
-        })?))
+        let call = self.with_inout_writes(|cx| cx.call(expr.line(), callee, args, None))?;
+        Ok(TStmt::Eval(self.unwrap_thrown(expr.line(), call)?))
     }
 
     fn fatal_error(line: u32, args: &[Arg]) -> CResult<TStmt> {
@@ -9893,7 +10117,8 @@ impl<'a> FnCx<'a> {
         if !is_call {
             return self.expr_kind(expr);
         }
-        self.with_inout_writes(|cx| cx.expr_kind(expr))
+        let checked = self.with_inout_writes(|cx| cx.expr_kind(expr))?;
+        self.unwrap_thrown(expr.line(), checked)
     }
 
     fn with_inout_writes(
@@ -9917,6 +10142,20 @@ impl<'a> FnCx<'a> {
         let line = expr.line();
         let expected = self.expected.take();
         match expr.kind() {
+            ExprKind::Try {
+                kind: TryKind::Propagate,
+                expr: inner,
+            } => {
+                self.try_depth += 1;
+                self.expected = expected;
+                let checked = self.expr(inner);
+                self.try_depth -= 1;
+                checked
+            }
+            ExprKind::Try { .. } => Err(CheckError::at(
+                line,
+                "'try?' and 'try!' are not supported yet",
+            )),
             ExprKind::Nil => match expected {
                 Some(ty) if self.sigs.unwrapped(ty).is_some() => Ok(self.none_of(ty)),
                 Some(ty) => Err(CheckError::at(
@@ -10025,7 +10264,13 @@ impl<'a> FnCx<'a> {
                     {
                         self.expected = Some(lhs.ty());
                     }
-                    (lhs, self.value(rhs)?)
+                    let short_circuit = matches!(op, BinOp::And | BinOp::Or);
+                    let rhs = if short_circuit {
+                        self.branch_value(rhs)?
+                    } else {
+                        self.value(rhs)?
+                    };
+                    (lhs, rhs)
                 };
                 if !matches!(op, BinOp::Is | BinOp::IsNot | BinOp::And | BinOp::Or)
                     && let Some(function) = self
@@ -12074,6 +12319,67 @@ mod tests {
     fn a_composition_of_an_unknown_protocol_is_rejected() {
         let (_, message) = rejected_at("func f(_ x: Nope & Other) { }\nfunc main() { }");
         assert!(message.contains("Nope"), "{message}");
+    }
+
+    const FAILING: &str = "enum Oops: Error { case bad\ncase worse(Int) }\n";
+
+    fn failing(rest: &str) -> String {
+        format!("{FAILING}{rest}")
+    }
+
+    #[test]
+    fn a_throwing_function_throws_and_is_called_with_try() {
+        let funcs = check_all(&failing(
+            "func f(_ n: Int) throws -> Int {\nif n < 0 { throw Oops.bad }\nreturn n\n}\nfunc g() throws -> Int {\nlet a = try f(1)\nreturn try f(a) + 1\n}\nfunc main() { }",
+        ))
+        .unwrap();
+        assert!(funcs.iter().any(|f| f.name() == "g"));
+    }
+
+    #[test]
+    fn a_throwing_function_without_a_result_may_end_without_return() {
+        let funcs = check_all(&failing(
+            "func f() throws { throw Oops.worse(3) }\nfunc g() throws {\ntry f()\nprint(1)\n}\nfunc main() { }",
+        ))
+        .unwrap();
+        assert!(funcs.iter().any(|f| f.name() == "g"));
+    }
+
+    #[test]
+    fn a_call_that_can_throw_needs_try() {
+        let (line, message) = rejected_at(&failing(
+            "func f() throws -> Int { return 1 }\nfunc g() throws -> Int {\nreturn f()\n}\nfunc main() { }",
+        ));
+        assert_eq!(line, 5);
+        assert!(message.contains("try"), "{message}");
+    }
+
+    #[test]
+    fn throw_is_only_allowed_in_a_throwing_function() {
+        let (line, _) = rejected_at(&failing("func f() {\nthrow Oops.bad\n}\nfunc main() { }"));
+        assert_eq!(line, 4);
+    }
+
+    #[test]
+    fn a_thrown_value_must_conform_to_error() {
+        let (_, message) = rejected_at("func f() throws {\nthrow 5\n}\nfunc main() { }");
+        assert!(message.contains("Error"), "{message}");
+    }
+
+    #[test]
+    fn a_throwing_function_with_a_result_must_return_on_every_path() {
+        let (line, _) = rejected_at(&failing(
+            "func f(_ n: Int) throws -> Int {\nif n > 0 { return 1 }\n}\nfunc main() { }",
+        ));
+        assert_eq!(line, 3);
+    }
+
+    #[test]
+    fn try_cannot_appear_on_the_right_of_a_short_circuit_operator() {
+        let (_, message) = rejected_at(&failing(
+            "func f() throws -> Bool { return true }\nfunc g() throws -> Bool {\nreturn true && (try f())\n}\nfunc main() { }",
+        ));
+        assert!(message.contains("try"), "{message}");
     }
 
     #[test]

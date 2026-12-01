@@ -196,6 +196,21 @@ pub enum Conformer {
     Boxed { value: Ty, boxed: Ty },
 }
 
+fn result_decl() -> EnumDecl {
+    EnumDecl::new(
+        0,
+        RESULT.to_string(),
+        vec![
+            EnumCaseDecl::new("success".to_string(), vec![TypeRef::from("Value")]),
+            EnumCaseDecl::new(
+                "failure".to_string(),
+                vec![TypeRef::from("Value"), TypeRef::from(ERROR)],
+            ),
+        ],
+    )
+    .with_generics(vec!["Value".to_string()])
+}
+
 fn optional_decl() -> EnumDecl {
     EnumDecl::new(
         0,
@@ -209,6 +224,10 @@ fn optional_decl() -> EnumDecl {
 }
 
 pub const ANY: &str = "Any";
+pub const ERROR: &str = "Error";
+pub const RESULT: &str = "$Result";
+pub const SUCCESS_CASE: usize = 0;
+pub const FAILURE_CASE: usize = 1;
 pub const EQUATABLE: &str = "Equatable";
 pub const COMPARABLE: &str = "Comparable";
 pub const SELF_TYPE: &str = "Self";
@@ -302,7 +321,14 @@ fn standard_protocols() -> HashMap<String, ProtocolSig> {
         inherits: Vec::new(),
         class_only: false,
     };
-    [equatable, comparable]
+    let error = ProtocolSig {
+        name: ERROR.to_string(),
+        requirements: Vec::new(),
+        associated: Vec::new(),
+        inherits: Vec::new(),
+        class_only: false,
+    };
+    [equatable, comparable, error]
         .into_iter()
         .map(|p| (p.name.clone(), p))
         .collect()
@@ -384,9 +410,14 @@ pub struct FuncSig {
     ret: Ty,
     receiver: bool,
     mutating: bool,
+    thrown: Option<Ty>,
 }
 
 impl FuncSig {
+    pub fn throws(&self) -> Option<Ty> {
+        self.thrown
+    }
+
     pub fn new(
         generics: Vec<String>,
         bounds: Vec<Vec<String>>,
@@ -401,6 +432,7 @@ impl FuncSig {
             ret,
             receiver: false,
             mutating: false,
+            thrown: None,
         }
     }
 
@@ -670,6 +702,7 @@ impl Signatures {
         }
         let decls = &normalized[..];
         sigs.register_enum_def(&optional_decl())?;
+        sigs.register_enum_def(&result_decl())?;
         sigs.register_struct_def(&box_decl())?;
         sigs.register_struct_def(&array_decl())?;
         sigs.register_struct_def(&dictionary_decl())?;
@@ -2006,7 +2039,13 @@ impl Signatures {
             (_, Some(ty)) if func.is_init() => ty,
             (ty, _) => self.resolve_result(ty, &scope, func.line())?,
         };
+        let (ret, thrown) = if func.is_throwing() {
+            (self.result_of(ret, func.line())?, Some(ret))
+        } else {
+            (ret, None)
+        };
         let sig = FuncSig {
+            thrown,
             generics,
             bounds,
             fixed,
@@ -2391,6 +2430,31 @@ impl Signatures {
         Some(match kind {
             Kind::Struct => self.struct_defs[def].name().to_string(),
             Kind::Enum => self.enum_defs[def].name().to_string(),
+        })
+    }
+
+    pub fn result_of(&self, value: Ty, line: u32) -> CResult<Ty> {
+        let payload = if value == Ty::Void { Ty::Bool } else { value };
+        let def = self
+            .enum_def_ids
+            .get(RESULT)
+            .copied()
+            .ok_or_else(|| CheckError::at(line, "internal error: no result enum"))?;
+        let id = self.instantiate_enum(def, vec![payload], &[], line)?;
+        Ok(self.enum_ty(id))
+    }
+
+    pub fn result_payload(&self, ty: Ty) -> Option<Ty> {
+        if !self.is_result(ty) {
+            return None;
+        }
+        self.origin_of(ty)?.2.first().copied()
+    }
+
+    pub fn is_result(&self, ty: Ty) -> bool {
+        self.enum_def_ids.get(RESULT).is_some_and(|def| {
+            self.origin_of(ty)
+                .is_some_and(|(kind, origin, _)| kind == Kind::Enum && origin == *def)
         })
     }
 

@@ -169,9 +169,19 @@ pub struct FuncDecl {
     init: bool,
     deinit: bool,
     top_level: bool,
+    throwing: bool,
 }
 
 impl FuncDecl {
+    pub fn is_throwing(&self) -> bool {
+        self.throwing
+    }
+
+    pub fn as_throwing(mut self) -> Self {
+        self.throwing = true;
+        self
+    }
+
     pub fn new(
         line: u32,
         name: String,
@@ -194,6 +204,7 @@ impl FuncDecl {
             init: false,
             deinit: false,
             top_level: false,
+            throwing: false,
         }
     }
 
@@ -837,6 +848,46 @@ pub enum StmtKind {
         cases: Vec<SwitchCase>,
     },
     Expr(Expr),
+    Throw(Expr),
+    Do {
+        body: Vec<Stmt>,
+        catches: Vec<Catch>,
+    },
+    Defer(Vec<Stmt>),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum CatchKind {
+    All(Option<String>),
+    Is(TypeName, Option<String>),
+    Case(Pattern),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Catch {
+    kind: CatchKind,
+    body: Vec<Stmt>,
+}
+
+impl Catch {
+    pub fn new(kind: CatchKind, body: Vec<Stmt>) -> Self {
+        Self { kind, body }
+    }
+
+    pub fn kind(&self) -> &CatchKind {
+        &self.kind
+    }
+
+    pub fn body(&self) -> &[Stmt] {
+        &self.body
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TryKind {
+    Propagate,
+    Optional,
+    Force,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -982,6 +1033,7 @@ pub struct Expr {
 fn depth_of(kind: &ExprKind) -> u32 {
     let deepest = |args: &[Arg]| args.iter().map(|a| a.value().depth).max().unwrap_or(0);
     1 + match kind {
+        ExprKind::Try { expr, .. } => expr.depth,
         ExprKind::Nil
         | ExprKind::Closure(_)
         | ExprKind::ChainValue
@@ -1162,6 +1214,10 @@ impl ClosureExpr {
 #[derive(Debug, Clone, PartialEq)]
 pub enum ExprKind {
     Nil,
+    Try {
+        kind: TryKind,
+        expr: Box<Expr>,
+    },
     ArrayLiteral(Vec<Expr>),
     DictLiteral(Vec<(Expr, Expr)>),
     Index {
