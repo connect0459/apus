@@ -8393,3 +8393,13 @@ fn an_operator_function_adds_two_values_of_a_struct() {
         "3\n"
     );
 }
+
+#[test]
+fn a_prefix_operator_function_negates_a_struct() {
+    assert_eq!(
+        run(
+            "struct V { var a: Int }\nprefix func -(v: V) -> V { return V(a: -v.a) }\nfunc main() {\nlet v = -V(a: 4)\nprint(v.a)\n}"
+        ),
+        "-4\n"
+    );
+}

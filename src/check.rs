@@ -9903,6 +9903,14 @@ impl<'a> FnCx<'a> {
             },
             ExprKind::Unary { op, expr: operand } => {
                 let operand = self.value(operand)?;
+                let symbol = match op {
+                    UnaryOp::Neg => "-",
+                    UnaryOp::Not => "!",
+                };
+                if let Some(function) = self.sigs.operator_function(symbol, &[operand.ty()]) {
+                    let function = function.to_string();
+                    return self.operator_call(line, &function, vec![operand], expected);
+                }
                 let wanted = match op {
                     UnaryOp::Neg => Ty::Int,
                     UnaryOp::Not => Ty::Bool,
@@ -11818,6 +11826,23 @@ mod tests {
         )
         .unwrap();
         assert!(funcs.iter().any(|f| f.name() == "main"));
+    }
+
+    #[test]
+    fn a_prefix_operator_function_defines_a_unary_operator_for_a_struct() {
+        let funcs = check_all(
+            "struct V { var a: Int }\nprefix func -(v: V) -> V { return V(a: -v.a) }\nprefix func !(v: V) -> Bool { return v.a == 0 }\nfunc main() {\nlet v = -V(a: 1)\nprint(v.a)\nif !v { print(1) }\n}",
+        )
+        .unwrap();
+        assert!(funcs.iter().any(|f| f.name() == "main"));
+    }
+
+    #[test]
+    fn a_prefix_operator_function_does_not_define_the_binary_operator() {
+        let (line, _) = rejected_at(
+            "struct V { var a: Int }\nprefix func -(v: V) -> V { return V(a: -v.a) }\nfunc main() {\nlet v = V(a: 1) - V(a: 2)\nprint(v.a)\n}",
+        );
+        assert_eq!(line, 4);
     }
 
     #[test]
