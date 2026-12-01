@@ -59,9 +59,15 @@ fn resolve_witness(
             Ok(Witnessed::Operator(op))
         }
         _ => {
-            let qualified = sigs
-                .resolve_method(self_ty, method)
-                .ok_or_else(|| format!("type '{name}' has no method '{method}'"))?;
+            let Some(qualified) = sigs.resolve_method(self_ty, method) else {
+                let default = sigs
+                    .extension_method(self_ty, method, &[])
+                    .ok_or_else(|| format!("type '{name}' has no method '{method}'"))?;
+                return Ok(Witnessed::Call {
+                    callee: default,
+                    type_args: vec![self_ty],
+                });
+            };
             let slot = if self_ty.is_class() && sigs.is_overridden_below(self_ty, method) {
                 sigs.vtable_slot(self_ty, method)
             } else {
@@ -220,9 +226,18 @@ impl<'a> Instantiator<'a> {
         for conformer in conformers {
             match conformer {
                 Conformer::Class(ty) => {
-                    let callee = sigs.resolve_method(ty, method).ok_or_else(|| {
-                        format!("'{}' has no method '{method}'", sigs.type_name(ty))
-                    })?;
+                    let callee = match sigs.resolve_method(ty, method) {
+                        Some(callee) => callee,
+                        None => {
+                            let default =
+                                sigs.extension_method(ty, method, &[]).ok_or_else(|| {
+                                    format!("'{}' has no method '{method}'", sigs.type_name(ty))
+                                })?;
+                            let id = self.instance_for(&default, &[ty])?;
+                            note_dependency(direct, id);
+                            self.funcs[id].name().to_string()
+                        }
+                    };
                     cases.push((tag(ty), callee));
                 }
                 Conformer::Boxed { value, boxed } => {
@@ -246,10 +261,16 @@ impl<'a> Instantiator<'a> {
                 "too many generic instances while creating '{name}'"
             ));
         }
-        let qualified = sigs
-            .resolve_method(value, method)
-            .ok_or_else(|| format!("'{}' has no method '{method}'", sigs.type_name(value)))?;
-        let func = boxed_requirement(sigs, name.clone(), boxed, value, &qualified)
+        let (qualified, type_args) = match sigs.resolve_method(value, method) {
+            Some(own) => (own, Vec::new()),
+            None => (
+                sigs.extension_method(value, method, &[]).ok_or_else(|| {
+                    format!("'{}' has no method '{method}'", sigs.type_name(value))
+                })?,
+                vec![value],
+            ),
+        };
+        let func = boxed_requirement(sigs, name.clone(), boxed, value, &qualified, type_args)
             .map_err(|e| e.message().to_string())?;
         let id = self.funcs.len();
         self.ids.insert(name, id);

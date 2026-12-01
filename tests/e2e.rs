@@ -7866,10 +7866,6 @@ fn extensions_are_checked() {
             "unknown type 'Missing'",
         ),
         (
-            "protocol P {\n}\nextension P {\n  func f() { }\n}\nfunc main() {\n}",
-            "extension of a protocol",
-        ),
-        (
             "struct S {\n}\nextension S where S: Equatable {\n}\nfunc main() {\n}",
             "'S' is not a type parameter of 'S'",
         ),
@@ -8031,6 +8027,89 @@ fn an_array_conforms_to_a_protocol_where_its_elements_do() {
             "protocol Sized {\n  func size() -> Int\n}\nextension Int: Sized {\n  func size() -> Int {\n    return 1\n  }\n}\nextension Array: Sized where Element: Sized {\n  func size() -> Int {\n    var sum = 0\n    for x in self {\n      sum += x.size()\n    }\n    return sum\n  }\n}\nfunc total<T: Sized>(_ t: T) -> Int {\n  return t.size()\n}\nprint(total([1, 2, 3]))\nprint(total([[1], [2, 3]]))"
         ),
         "3\n3\n"
+    );
+}
+
+#[test]
+fn a_protocol_extension_adds_a_method_to_every_conforming_type() {
+    assert_eq!(
+        run(
+            "protocol Named {\n  func name() -> String\n}\nextension Named {\n  func greet() -> String {\n    return \"hello \" + self.name()\n  }\n}\nstruct A: Named {\n  func name() -> String {\n    return \"a\"\n  }\n}\nclass B: Named {\n  func name() -> String {\n    return \"b\"\n  }\n}\nextension Int: Named {\n  func name() -> String {\n    return \"int\"\n  }\n}\nfunc greeting<T: Named>(_ t: T) -> String {\n  return t.greet()\n}\nprint(A().greet())\nprint(B().greet())\nprint(5.greet())\nprint(greeting(A()))"
+        ),
+        "hello a\nhello b\nhello int\nhello a\n"
+    );
+}
+
+#[test]
+fn a_protocol_extension_supplies_a_default_for_a_requirement() {
+    assert_eq!(
+        run(
+            "protocol Shape {\n  func area() -> Int\n  func describe() -> String\n}\nextension Shape {\n  func describe() -> String {\n    return \"area \" + String(self.area())\n  }\n}\nstruct Sq: Shape {\n  var s: Int\n  func area() -> Int {\n    return s * s\n  }\n}\nstruct Odd: Shape {\n  func area() -> Int {\n    return 1\n  }\n  func describe() -> String {\n    return \"odd\"\n  }\n}\nfunc show<T: Shape>(_ t: T) -> String {\n  return t.describe()\n}\nprint(Sq(s: 2).describe())\nprint(show(Sq(s: 3)))\nprint(show(Odd()))"
+        ),
+        "area 4\narea 9\nodd\n"
+    );
+}
+
+#[test]
+fn a_default_from_a_protocol_extension_runs_through_a_protocol_value() {
+    assert_eq!(
+        run(
+            "protocol Shape {\n  func area() -> Int\n  func describe() -> String\n}\nextension Shape {\n  func describe() -> String {\n    return \"area \" + String(self.area())\n  }\n}\nstruct Sq: Shape {\n  var s: Int\n  func area() -> Int {\n    return s * s\n  }\n}\nclass Circle: Shape {\n  func area() -> Int {\n    return 3\n  }\n}\nstruct Odd: Shape {\n  func area() -> Int {\n    return 1\n  }\n  func describe() -> String {\n    return \"odd\"\n  }\n}\nlet shapes: [Shape] = [Sq(s: 2), Circle(), Odd()]\nfor s in shapes {\n  print(s.describe())\n}"
+        ),
+        "area 4\narea 3\nodd\n"
+    );
+}
+
+#[test]
+fn a_protocol_extension_method_may_call_other_methods_without_self_and_extends_inherited_protocols()
+{
+    assert_eq!(
+        run(
+            "protocol Q {\n  func base() -> Int\n}\nprotocol P: Q {\n  func name() -> String\n}\nextension Q {\n  func twice() -> Int {\n    return base() * 2\n  }\n}\nextension P {\n  func label() -> String {\n    return name() + String(twice())\n  }\n}\nstruct S: P {\n  func name() -> String {\n    return \"s\"\n  }\n  func base() -> Int {\n    return 4\n  }\n  func both() -> Int {\n    return twice() + 1\n  }\n}\nprint(S().label())\nprint(S().both())"
+        ),
+        "s8\n9\n"
+    );
+}
+
+#[test]
+fn a_protocol_extension_cannot_be_mutating_or_declare_conformances() {
+    for (source, message) in [
+        (
+            "protocol P {\n}\nextension P {\n  mutating func f() { }\n}\nfunc main() {\n}",
+            "mutating",
+        ),
+        (
+            "protocol P {\n}\nprotocol Q {\n}\nextension P: Q {\n}\nfunc main() {\n}",
+            "conformances",
+        ),
+    ] {
+        assert!(build_error(source).contains(message), "{source}");
+    }
+}
+
+#[test]
+fn a_protocol_without_a_default_still_requires_its_methods() {
+    assert!(
+        build_error(
+            "protocol Shape {\n  func area() -> Int\n  func describe() -> String\n}\nextension Shape {\n  func other() -> Int {\n    return 1\n  }\n}\nstruct Sq: Shape {\n  func area() -> Int {\n    return 1\n  }\n}\nfunc main() {\n}"
+        )
+        .contains("describe")
+    );
+}
+
+#[test]
+fn a_protocol_extension_method_may_require_more_of_self() {
+    assert_eq!(
+        run(
+            "protocol Named {\n  func name() -> String\n}\nprotocol Aged {\n  func age() -> Int\n}\nextension Named where Self: Aged {\n  func card() -> String {\n    return self.name() + String(self.age())\n  }\n}\nstruct A: Named, Aged {\n  func name() -> String {\n    return \"a\"\n  }\n  func age() -> Int {\n    return 3\n  }\n}\nprint(A().card())"
+        ),
+        "a3\n"
+    );
+    assert!(
+        build_error(
+            "protocol Named {\n  func name() -> String\n}\nprotocol Aged {\n  func age() -> Int\n}\nextension Named where Self: Aged {\n  func card() -> String {\n    return self.name()\n  }\n}\nstruct B: Named {\n  func name() -> String {\n    return \"b\"\n  }\n}\nprint(B().card())"
+        )
+        .contains("does not conform to the protocol 'Aged'")
     );
 }
 

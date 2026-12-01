@@ -2471,6 +2471,7 @@ pub fn boxed_requirement(
     boxed: Ty,
     value: Ty,
     qualified: &str,
+    type_args: Vec<Ty>,
 ) -> CResult<TFunc> {
     let sig = sigs
         .func(qualified)
@@ -2492,7 +2493,7 @@ pub fn boxed_requirement(
     let ret = sig.ret();
     let call = TExpr::Call {
         callee: qualified.to_string(),
-        type_args: Vec::new(),
+        type_args,
         args,
         ret,
     };
@@ -9808,7 +9809,10 @@ impl<'a> FnCx<'a> {
                 ));
             }
             if let Ty::Param(index) = ty {
-                return self.witness_call(line, base, receiver, index, name, args);
+                let bound = self.bounds.get(index).cloned().unwrap_or_default();
+                if sigs.find_requirement(&bound, name).is_some() {
+                    return self.witness_call(line, base, receiver, index, name, args);
+                }
             }
             if let Some(protocol) = sigs.existential_protocol(ty) {
                 return self.dispatch_call(line, receiver, &protocol, name, args);
@@ -9827,15 +9831,31 @@ impl<'a> FnCx<'a> {
             None
         };
         let name = renamed.unwrap_or(name);
-        let owner = sigs.owner_name(lookup_ty).ok_or_else(|| {
-            CheckError::at(
-                line,
-                format!("a value of type {} has no methods", self.name_of(lookup_ty)),
-            )
-        })?;
-        let qualified = sigs
-            .resolve_method(lookup_ty, name)
-            .ok_or_else(|| CheckError::at(line, format!("'{owner}' has no method '{name}'")))?;
+        let owner = sigs
+            .owner_name(lookup_ty)
+            .unwrap_or_else(|| self.name_of(lookup_ty));
+        let own_method = sigs.resolve_method(lookup_ty, name);
+        let via_extension = own_method.is_none();
+        let qualified = own_method
+            .or_else(|| sigs.extension_method(lookup_ty, name, &self.bounds))
+            .ok_or_else(|| {
+                if sigs.owner_name(lookup_ty).is_none() && !matches!(lookup_ty, Ty::Param(_)) {
+                    CheckError::at(
+                        line,
+                        format!("a value of type {} has no methods", self.name_of(lookup_ty)),
+                    )
+                } else if matches!(lookup_ty, Ty::Param(_)) {
+                    CheckError::at(
+                        line,
+                        format!(
+                            "'{name}' is not a requirement of the constraints of {}",
+                            self.name_of(lookup_ty)
+                        ),
+                    )
+                } else {
+                    CheckError::at(line, format!("'{owner}' has no method '{name}'"))
+                }
+            })?;
         let sig = sigs
             .func(&qualified)
             .ok_or_else(|| CheckError::at(line, format!("'{owner}' has no method '{name}'")))?;
@@ -9862,7 +9882,11 @@ impl<'a> FnCx<'a> {
         let checked = self.check_values(line, sig, params, args, vec![receiver])?;
         let explicit = match explicit {
             Some(given) => {
-                let mut all = sigs.type_arguments(lookup_ty);
+                let mut all = if via_extension {
+                    vec![lookup_ty]
+                } else {
+                    sigs.type_arguments(lookup_ty)
+                };
                 let own = sig.generics().len().saturating_sub(all.len());
                 all.extend(self.explicit_args(line, &qualified, own, given)?);
                 Some(all)
@@ -10856,7 +10880,17 @@ impl<'a> FnCx<'a> {
         }
         let sigs = self.sigs;
         if let Some(receiver) = self.lookup("self", line).ok()
-            && sigs.resolve_method(receiver.ty, callee).is_some()
+            && (sigs.resolve_method(receiver.ty, callee).is_some()
+                || sigs
+                    .extension_method(receiver.ty, callee, &self.bounds)
+                    .is_some()
+                || matches!(receiver.ty, Ty::Param(index)
+                    if sigs
+                        .find_requirement(
+                            self.bounds.get(index).map_or(&[][..], Vec::as_slice),
+                            callee,
+                        )
+                        .is_some()))
         {
             let base = Expr::new(line, ExprKind::Ident("self".to_string()));
             return self.method_call(line, &base, callee, args, expected, explicit);

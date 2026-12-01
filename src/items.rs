@@ -351,7 +351,7 @@ pub fn split_items(tokens: &[Spanned]) -> Result<Vec<Item>, SplitError> {
         }
         i = end;
     }
-    let generic_types: Vec<String> = items
+    let mut generic_types: Vec<String> = items
         .iter()
         .filter(|item| matches!(item.kind, ItemKind::Struct | ItemKind::Enum))
         .filter(|item| {
@@ -359,6 +359,12 @@ pub fn split_items(tokens: &[Spanned]) -> Result<Vec<Item>, SplitError> {
         })
         .map(|item| item.name.clone())
         .collect();
+    generic_types.extend(
+        items
+            .iter()
+            .filter(|item| item.kind == ItemKind::Protocol)
+            .map(|item| item.name.clone()),
+    );
     for (owner, member) in extension_members {
         let generic = generic_types.contains(&owner)
             || matches!(owner.as_str(), "Array" | "Dictionary" | "Set");

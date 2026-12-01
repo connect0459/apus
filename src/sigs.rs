@@ -756,10 +756,16 @@ impl Signatures {
                     return Ok(());
                 }
                 Decl::Protocol(_) if decl.name() == name => {
-                    return Err(CheckError::at(
-                        line,
-                        format!("an extension of a protocol ('{name}') is not supported yet"),
-                    ));
+                    validate_where(extension, &[SELF_TYPE.to_string()])?;
+                    if !extension.conformances().is_empty() || !extension.aliases().is_empty() {
+                        return Err(CheckError::at(
+                            line,
+                            format!(
+                                "an extension of the protocol '{name}' cannot declare conformances or type aliases yet"
+                            ),
+                        ));
+                    }
+                    return Ok(());
                 }
                 _ => {}
             }
@@ -1656,9 +1662,11 @@ impl Signatures {
                     ),
                 )
             };
-            let qualified = self
-                .resolve_method(ty, requirement.name())
-                .ok_or_else(|| mismatch("the method is missing"))?;
+            let own = self.resolve_method(ty, requirement.name());
+            if own.is_none() && self.extension_method(ty, requirement.name(), &[]).is_some() {
+                continue;
+            }
+            let qualified = own.ok_or_else(|| mismatch("the method is missing"))?;
             let method = self
                 .funcs
                 .get(&qualified)
@@ -1703,6 +1711,8 @@ impl Signatures {
             self.struct_defs[*def].generics().len()
         } else if let Some(def) = self.enum_def_ids.get(owner) {
             self.enum_defs[*def].generics().len()
+        } else if self.protocols.contains_key(owner) {
+            1
         } else {
             0
         }
@@ -1719,6 +1729,8 @@ impl Signatures {
             (0..decl.generics().len())
                 .map(|i| self.expanded_bound(decl.bound(i)))
                 .collect()
+        } else if self.protocols.contains_key(owner) {
+            vec![self.expanded_bound(&[owner.to_string()])]
         } else {
             Vec::new()
         }
@@ -1838,6 +1850,14 @@ impl Signatures {
                             bounds[index].push(name);
                         }
                     }
+                }
+                Constraint::SameType(_)
+                    if func.owner().is_some_and(|o| self.protocols.contains_key(o)) =>
+                {
+                    return Err(CheckError::at(
+                        func.line(),
+                        "a same-type requirement on Self is not supported yet",
+                    ));
                 }
                 Constraint::SameType(target) => {
                     let ty = self.resolve_type(target, &scope_of(&generics), func.line())?;
@@ -2013,6 +2033,23 @@ impl Signatures {
         None
     }
 
+    pub fn extension_method(&self, ty: Ty, name: &str, caller: &[Vec<String>]) -> Option<String> {
+        let protocols: Vec<&str> = match ty {
+            Ty::Param(index) => caller
+                .get(index)
+                .map(|bound| bound.iter().map(String::as_str).collect())
+                .unwrap_or_default(),
+            other => self.declared_conformances(other, caller),
+        };
+        protocols.into_iter().find_map(|protocol| {
+            let qualified = format!("{protocol}.{name}");
+            self.funcs
+                .get(&qualified)
+                .is_some_and(FuncSig::has_receiver)
+                .then_some(qualified)
+        })
+    }
+
     pub fn resolve_method(&self, ty: Ty, name: &str) -> Option<String> {
         let mut current = Some(ty);
         while let Some(t) = current {
@@ -2170,6 +2207,20 @@ impl Signatures {
                 ));
             }
             return Ok((ty, Vec::new()));
+        }
+        if self.protocols.contains_key(owner)
+            && !self.struct_def_ids.contains_key(owner)
+            && !self.enum_def_ids.contains_key(owner)
+        {
+            if func.is_mutating() || func.is_init() || func.is_deinit() || func.is_override() {
+                return Err(CheckError::at(
+                    line,
+                    format!(
+                        "a method of the protocol '{owner}' cannot be mutating, an initializer or a deinit yet"
+                    ),
+                ));
+            }
+            return Ok((Ty::Param(0), vec![SELF_TYPE.to_string()]));
         }
         let (ty, generics) = if let Some(def) = self.struct_def_ids.get(owner).copied() {
             let generics = self.struct_defs[def].generics().to_vec();
