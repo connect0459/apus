@@ -499,10 +499,11 @@ fn extract_members(slice: &mut Vec<Spanned>) -> Result<Vec<Vec<Spanned>>, SplitE
         }
         if depth == 1
             && matches!(token, Token::Ident(k) if k == "var")
-            && let Some((accessors, next)) = computed_property(slice, i)?
+            && let Some(property) = computed_property(slice, i)?
         {
-            members.extend(accessors);
-            i = next;
+            members.extend(property.accessors);
+            kept.extend(property.kept);
+            i = property.next;
             continue;
         }
         match token {
@@ -539,26 +540,120 @@ fn closing_brace(tokens: &[Spanned], open: usize) -> Result<usize, SplitError> {
     })
 }
 
-type Accessors = (Vec<Vec<Spanned>>, usize);
+struct Property {
+    accessors: Vec<Vec<Spanned>>,
+    kept: Vec<Spanned>,
+    next: usize,
+}
 
-fn computed_property(slice: &[Spanned], at: usize) -> Result<Option<Accessors>, SplitError> {
+fn accessor_function(
+    prefix: &str,
+    name: &str,
+    parameter: Option<(&str, &[Spanned])>,
+    result: Option<&[Spanned]>,
+    body: &[Spanned],
+    line: u32,
+) -> Vec<Spanned> {
+    let ident = |text: &str| Spanned::new(Token::Ident(text.to_string()), line);
+    let punct = |text: &str| Spanned::new(Token::Punct(text.to_string()), line);
+    let mut tokens = vec![
+        ident("func"),
+        ident(&format!("${prefix}_{name}")),
+        punct("("),
+    ];
+    if let Some((parameter, ty)) = parameter {
+        tokens.push(ident("_"));
+        tokens.push(ident(parameter));
+        tokens.push(punct(":"));
+        tokens.extend(ty.iter().cloned());
+    }
+    tokens.push(punct(")"));
+    if let Some(ty) = result {
+        tokens.push(punct("->"));
+        tokens.extend(ty.iter().cloned());
+    }
+    tokens.push(punct("{"));
+    tokens.extend(body.iter().cloned());
+    tokens.push(punct("}"));
+    tokens
+}
+
+fn literal_type(value: &Spanned) -> Option<Vec<Spanned>> {
+    let name = match value.token() {
+        Token::Int(_) => "Int",
+        Token::Str(_) => "String",
+        Token::Ident(k) if k == "true" || k == "false" => "Bool",
+        _ => return None,
+    };
+    Some(vec![Spanned::new(
+        Token::Ident(name.to_string()),
+        value.line(),
+    )])
+}
+
+type AccessorBlock = (String, Option<String>, Vec<Spanned>, u32);
+
+fn accessor_blocks(content: &[Spanned]) -> Result<Vec<AccessorBlock>, SplitError> {
+    let mut found = Vec::new();
+    let mut pos = 0;
+    while pos < content.len() {
+        let line = content[pos].line();
+        let Token::Ident(kind) = content[pos].token().clone() else {
+            return Err(SplitError {
+                line,
+                message: "expected an accessor".to_string(),
+            });
+        };
+        pos += 1;
+        let mut parameter = None;
+        if content.get(pos).is_some_and(|t| is_punct(t.token(), "(")) {
+            let Some(Token::Ident(custom)) = content.get(pos + 1).map(Spanned::token) else {
+                return Err(SplitError {
+                    line,
+                    message: "expected a name for the value".to_string(),
+                });
+            };
+            parameter = Some(custom.clone());
+            pos += 3;
+        }
+        if !content.get(pos).is_some_and(|t| is_punct(t.token(), "{")) {
+            return Err(SplitError {
+                line,
+                message: "expected a body for this accessor".to_string(),
+            });
+        }
+        let end = closing_brace(content, pos)?;
+        found.push((kind, parameter, content[pos + 1..end].to_vec(), line));
+        pos = end + 1;
+    }
+    Ok(found)
+}
+
+fn computed_property(slice: &[Spanned], at: usize) -> Result<Option<Property>, SplitError> {
     let line = slice[at].line();
-    let (Some(Token::Ident(name)), Some(colon)) = (
-        slice.get(at + 1).map(Spanned::token),
-        slice.get(at + 2).map(Spanned::token),
-    ) else {
+    let Some(Token::Ident(name)) = slice.get(at + 1).map(Spanned::token) else {
         return Ok(None);
     };
-    if !is_punct(colon, ":") {
-        return Ok(None);
-    }
-    let mut open = at + 3;
+    let mut open = at + 2;
+    let mut initialized = false;
     while let Some(t) = slice.get(open) {
-        if t.line() != line || is_punct(t.token(), "=") || is_punct(t.token(), ";") {
+        if t.line() != line || is_punct(t.token(), ";") || is_punct(t.token(), "}") {
             return Ok(None);
         }
-        if is_punct(t.token(), "{") || is_punct(t.token(), "}") {
-            break;
+        if is_punct(t.token(), "=") {
+            initialized = true;
+        }
+        if is_punct(t.token(), "{") {
+            let close = closing_brace(slice, open)?;
+            let observed = matches!(
+                slice.get(open + 1).map(Spanned::token),
+                Some(Token::Ident(k)) if k == "willSet" || k == "didSet"
+            );
+            if !initialized || observed {
+                break;
+            }
+            open = close + 1;
+            continue;
         }
         open += 1;
     }
@@ -566,82 +661,98 @@ fn computed_property(slice: &[Spanned], at: usize) -> Result<Option<Accessors>, 
         return Ok(None);
     }
     let close = closing_brace(slice, open)?;
-    let ty = &slice[at + 3..open];
+    let header = &slice[at + 2..open];
     let content = &slice[open + 1..close];
-    let word = |t: &Spanned| match t.token() {
-        Token::Ident(w) => Some(w.clone()),
+    let first = match content.first().map(Spanned::token) {
+        Some(Token::Ident(w)) => Some(w.as_str()),
         _ => None,
     };
-    let first = content.first().and_then(word);
-    if matches!(first.as_deref(), Some("willSet" | "didSet")) {
+    let observed = matches!(first, Some("willSet" | "didSet"));
+    if observed {
+        let declared_type: Vec<Spanned> = match header.first().map(Spanned::token) {
+            Some(Token::Punct(p)) if p == ":" => header[1..]
+                .iter()
+                .take_while(|t| !is_punct(t.token(), "="))
+                .cloned()
+                .collect(),
+            _ => match header.get(1).and_then(literal_type) {
+                Some(ty) => ty,
+                None => {
+                    return Err(SplitError {
+                        line,
+                        message: format!("give the property '{name}' a type"),
+                    });
+                }
+            },
+        };
+        let mut accessors = Vec::new();
+        for (kind, parameter, body, accessor_line) in accessor_blocks(content)? {
+            let (prefix, default_name) = match kind.as_str() {
+                "willSet" => ("willSet", "newValue"),
+                "didSet" => ("didSet", "oldValue"),
+                _ => {
+                    return Err(SplitError {
+                        line: accessor_line,
+                        message: "expected 'willSet' or 'didSet'".to_string(),
+                    });
+                }
+            };
+            let parameter = parameter.unwrap_or_else(|| default_name.to_string());
+            accessors.push(accessor_function(
+                prefix,
+                name,
+                Some((&parameter, &declared_type)),
+                None,
+                &body,
+                accessor_line,
+            ));
+        }
+        let kept = slice[at..open].to_vec();
+        return Ok(Some(Property {
+            accessors,
+            kept,
+            next: close + 1,
+        }));
+    }
+    if initialized || !header.first().is_some_and(|t| is_punct(t.token(), ":")) {
         return Ok(None);
     }
-    let ident = |text: &str, line: u32| Spanned::new(Token::Ident(text.to_string()), line);
-    let punct = |text: &str, line: u32| Spanned::new(Token::Punct(text.to_string()), line);
-    let getter = |body: &[Spanned], line: u32| {
-        let mut tokens = vec![
-            ident("func", line),
-            ident(&format!("$get_{name}"), line),
-            punct("(", line),
-            punct(")", line),
-            punct("->", line),
-        ];
-        tokens.extend(ty.iter().cloned());
-        tokens.push(punct("{", line));
-        tokens.extend(body.iter().cloned());
-        tokens.push(punct("}", line));
-        tokens
-    };
-    let setter = |parameter: &str, body: &[Spanned], line: u32| {
-        let mut tokens = vec![
-            ident("func", line),
-            ident(&format!("$set_{name}"), line),
-            punct("(", line),
-            ident("_", line),
-            ident(parameter, line),
-            punct(":", line),
-        ];
-        tokens.extend(ty.iter().cloned());
-        tokens.push(punct(")", line));
-        tokens.push(punct("{", line));
-        tokens.extend(body.iter().cloned());
-        tokens.push(punct("}", line));
-        tokens
-    };
-    if !matches!(first.as_deref(), Some("get" | "set")) {
-        return Ok(Some((vec![getter(content, line)], close + 1)));
+    let ty = &header[1..];
+    if !matches!(first, Some("get" | "set")) {
+        return Ok(Some(Property {
+            accessors: vec![accessor_function(
+                "get",
+                name,
+                None,
+                Some(ty),
+                content,
+                line,
+            )],
+            kept: Vec::new(),
+            next: close + 1,
+        }));
     }
-    let mut members = Vec::new();
-    let mut pos = 0;
-    while pos < content.len() {
-        let kind = content[pos].token().clone();
-        let accessor_line = content[pos].line();
-        pos += 1;
-        let mut parameter = "newValue".to_string();
-        if matches!(&kind, Token::Ident(k) if k == "set")
-            && content.get(pos).is_some_and(|t| is_punct(t.token(), "("))
-        {
-            let Some(Token::Ident(custom)) = content.get(pos + 1).map(Spanned::token) else {
-                return Err(SplitError {
-                    line: accessor_line,
-                    message: "expected a name for the new value".to_string(),
-                });
-            };
-            parameter = custom.clone();
-            pos += 3;
-        }
-        if !content.get(pos).is_some_and(|t| is_punct(t.token(), "{")) {
-            return Err(SplitError {
-                line: accessor_line,
-                message: "expected a body for this accessor".to_string(),
-            });
-        }
-        let end = closing_brace(content, pos)?;
-        let body = &content[pos + 1..end];
-        match &kind {
-            Token::Ident(k) if k == "get" => members.push(getter(body, accessor_line)),
-            Token::Ident(k) if k == "set" => {
-                members.push(setter(&parameter, body, accessor_line));
+    let mut accessors = Vec::new();
+    for (kind, parameter, body, accessor_line) in accessor_blocks(content)? {
+        match kind.as_str() {
+            "get" => accessors.push(accessor_function(
+                "get",
+                name,
+                None,
+                Some(ty),
+                &body,
+                accessor_line,
+            )),
+            "set" => {
+                let parameter = parameter.unwrap_or_else(|| "newValue".to_string());
+                accessors.push(accessor_function(
+                    "set",
+                    name,
+                    Some((&parameter, ty)),
+                    None,
+                    &body,
+                    accessor_line,
+                ));
             }
             _ => {
                 return Err(SplitError {
@@ -650,9 +761,12 @@ fn computed_property(slice: &[Spanned], at: usize) -> Result<Option<Accessors>, 
                 });
             }
         }
-        pos = end + 1;
     }
-    Ok(Some((members, close + 1)))
+    Ok(Some(Property {
+        accessors,
+        kept: Vec::new(),
+        next: close + 1,
+    }))
 }
 
 fn modifier_count(member: &[Spanned]) -> usize {
@@ -1113,6 +1227,24 @@ mod tests {
         assert_eq!(one[0].hash(), two[0].hash());
         assert_eq!(one[1].signature_hash(), two[1].signature_hash());
         assert_ne!(one[1].hash(), two[1].hash());
+    }
+
+    #[test]
+    fn property_observers_become_items_and_the_stored_property_stays_in_the_type() {
+        let found = items(
+            "struct P {\n var a: Int = 0 {\n willSet { print(newValue) }\n didSet { print(oldValue) }\n }\n var b = 1 { didSet { } }\n}",
+        );
+        let names: Vec<&str> = found.iter().map(Item::name).collect();
+        assert_eq!(
+            names,
+            vec!["P", "P.$willSet_a", "P.$didSet_a", "P.$didSet_b"]
+        );
+        let kept = found[0]
+            .tokens()
+            .iter()
+            .filter(|t| matches!(t.token(), Token::Ident(k) if k == "willSet" || k == "didSet"))
+            .count();
+        assert_eq!(kept, 0);
     }
 
     #[test]

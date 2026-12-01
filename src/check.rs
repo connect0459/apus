@@ -45,6 +45,7 @@ pub fn check_func(func: &FuncDecl, sigs: &Signatures) -> CResult<TFunc> {
         cell_self: None,
         cell_call: CellCall::default(),
         super_initialized: false,
+        raw_assign: false,
         chain_values: Vec::new(),
         targets: Vec::new(),
         pending_label: None,
@@ -456,6 +457,7 @@ fn synthetic_cx<'a>(sigs: &'a Signatures, name: &str, ret: Ty) -> FnCx<'a> {
         cell_self: None,
         cell_call: CellCall::default(),
         super_initialized: false,
+        raw_assign: false,
         chain_values: Vec::new(),
         targets: Vec::new(),
         pending_label: None,
@@ -2743,6 +2745,7 @@ struct FnCx<'a> {
     cell_self: Option<CellSelf>,
     cell_call: CellCall,
     super_initialized: bool,
+    raw_assign: bool,
     chain_values: Vec<TExpr>,
     targets: Vec<Target>,
     pending_label: Option<String>,
@@ -2879,6 +2882,122 @@ impl<'a> FnCx<'a> {
         };
         let base = TExpr::Local(receiver.local, receiver.ty);
         self.computed_read(line, &base, name)
+    }
+
+    fn property_target(&mut self, line: u32, target: &Expr) -> Option<(Expr, String)> {
+        match target.kind() {
+            ExprKind::Member { base, name } => Some(((**base).clone(), name.clone())),
+            ExprKind::Ident(name) if self.lookup(name, line).is_err() => Some((
+                Expr::new(line, ExprKind::Ident("self".to_string())),
+                name.clone(),
+            )),
+            _ => None,
+        }
+    }
+
+    fn observed_assign(
+        &mut self,
+        line: u32,
+        target: &Expr,
+        op: Option<BinOp>,
+        value: &Expr,
+    ) -> CResult<Option<TStmt>> {
+        if self.raw_assign {
+            return Ok(None);
+        }
+        let Some((base, name)) = self.property_target(line, target) else {
+            return Ok(None);
+        };
+        let Ok(subject) = self.value(&base) else {
+            return Ok(None);
+        };
+        let sigs = self.sigs;
+        let will_name = format!("$willSet_{name}");
+        let did_name = format!("$didSet_{name}");
+        let will = sigs.resolve_method(subject.ty(), &will_name).is_some();
+        let did = sigs.resolve_method(subject.ty(), &did_name).is_some();
+        if !will && !did {
+            return Ok(None);
+        }
+        let in_observer = self
+            .name
+            .rsplit('.')
+            .next()
+            .is_some_and(|last| last == will_name || last == did_name);
+        let initializing =
+            matches!(base.kind(), ExprKind::Ident(v) if v == "self") && self.init_self.is_some();
+        if in_observer || initializing {
+            return Ok(None);
+        }
+        let (_, field) = self.member_of(line, subject.ty(), &name)?;
+        let number = self.counter.get();
+        self.counter.set(number + 1);
+        let new_name = format!("$new{number}");
+        let old_name = format!("$old{number}");
+        let named = |text: &str| Expr::new(line, ExprKind::Ident(text.to_string()));
+        let new_expr = match op {
+            None => value.clone(),
+            Some(op) => Expr::new(
+                line,
+                ExprKind::Binary {
+                    op,
+                    lhs: Box::new(target.clone()),
+                    rhs: Box::new(value.clone()),
+                },
+            ),
+        };
+        let mut stmts = Vec::new();
+        self.expected = Some(field.ty());
+        let computed = self.value(&new_expr)?;
+        let computed = self.coerce(line, field.ty(), computed)?;
+        let local = self.declare(line, &new_name, field.ty(), false)?;
+        stmts.push(TStmt::Let {
+            local,
+            init: computed,
+        });
+        let call = |method: &str, argument: &str, base: &Expr| {
+            Expr::new(
+                line,
+                ExprKind::MemberCall {
+                    base: Box::new(base.clone()),
+                    name: method.to_string(),
+                    args: vec![Arg::new(None, named(argument))],
+                },
+            )
+        };
+        if will {
+            stmts.push(self.expr_stmt(&call(&will_name, &new_name, &base))?);
+        }
+        if did {
+            let read = Expr::new(
+                line,
+                ExprKind::Member {
+                    base: Box::new(base.clone()),
+                    name: name.clone(),
+                },
+            );
+            stmts.push(self.stmt(&Stmt::new(
+                line,
+                StmtKind::Let {
+                    name: old_name.clone(),
+                    mutable: false,
+                    ty: None,
+                    init: Some(read),
+                },
+            ))?);
+        }
+        let saved = std::mem::replace(&mut self.raw_assign, true);
+        let stored = self.assign(line, target, None, &named(&new_name));
+        self.raw_assign = saved;
+        stmts.push(stored?);
+        if did {
+            stmts.push(self.expr_stmt(&call(&did_name, &old_name, &base))?);
+        }
+        Ok(Some(TStmt::If {
+            cond: TExpr::Bool(true),
+            then_body: stmts,
+            else_body: Vec::new(),
+        }))
     }
 
     fn computed_assign(
@@ -5146,6 +5265,9 @@ impl<'a> FnCx<'a> {
         op: Option<BinOp>,
         value: &Expr,
     ) -> CResult<TStmt> {
+        if let Some(stmt) = self.observed_assign(line, target, op, value)? {
+            return Ok(stmt);
+        }
         if let Some(stmt) = self.computed_assign(line, target, op, value)? {
             return Ok(stmt);
         }
@@ -6784,6 +6906,7 @@ impl<'a> FnCx<'a> {
             cell_self: None,
             cell_call: CellCall::default(),
             super_initialized: false,
+            raw_assign: false,
             chain_values: Vec::new(),
             targets: Vec::new(),
             pending_label: None,

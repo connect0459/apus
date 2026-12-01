@@ -273,10 +273,11 @@ impl FuncDecl {
     }
 
     pub fn is_setter(&self) -> bool {
-        self.name
-            .rsplit('.')
-            .next()
-            .is_some_and(|last| last.starts_with("$set_"))
+        self.name.rsplit('.').next().is_some_and(|last| {
+            last.starts_with("$set_")
+                || last.starts_with("$willSet_")
+                || last.starts_with("$didSet_")
+        })
     }
 
     pub fn is_init(&self) -> bool {

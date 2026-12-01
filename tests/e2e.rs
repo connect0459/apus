@@ -8204,6 +8204,26 @@ fn a_property_requirement_is_checked() {
 }
 
 #[test]
+fn property_observers_run_around_an_assignment() {
+    assert_eq!(
+        run(
+            "struct Meter {\n  var level: Int = 0 {\n    willSet {\n      print(\"will \" + String(level) + \" -> \" + String(newValue))\n    }\n    didSet {\n      print(\"did \" + String(oldValue) + \" -> \" + String(level))\n    }\n  }\n  var log: [Int] = []\n  mutating func bump() {\n    level += 5\n  }\n}\nvar m = Meter()\nm.level = 3\nm.bump()\nprint(m.level)"
+        ),
+        "will 0 -> 3\ndid 0 -> 3\nwill 3 -> 8\ndid 3 -> 8\n8\n"
+    );
+}
+
+#[test]
+fn an_observer_does_not_run_in_an_initializer_or_for_an_assignment_to_its_own_property() {
+    assert_eq!(
+        run(
+            "class Gauge {\n  var value: Int {\n    didSet(previous) {\n      if value > 10 {\n        value = 10\n      }\n      print(\"was \" + String(previous))\n    }\n  }\n  var changes: Int = 0\n  init(start: Int) {\n    self.value = start\n  }\n}\nlet g = Gauge(start: 4)\ng.value = 50\nprint(g.value)\nprint(g.changes)"
+        ),
+        "was 4\n10\n0\n"
+    );
+}
+
+#[test]
 fn a_where_clause_may_follow_the_header_of_a_member() {
     assert_eq!(
         run(

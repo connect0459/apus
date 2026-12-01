@@ -733,7 +733,9 @@ impl Parser<'_> {
         } else {
             self.block()?
         };
-        let setter = name.starts_with("$set_");
+        let setter = name.starts_with("$set_")
+            || name.starts_with("$willSet_")
+            || name.starts_with("$didSet_");
         let decl = FuncDecl::new(line, name, params, ret, body)
             .with_generics(generics)
             .with_bounds(bounds)
