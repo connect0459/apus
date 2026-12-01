@@ -5,9 +5,11 @@ capture_inout.swift
 conditional_conformances_smoke.swift
 conversions.swift
 destructors.swift
+generic_tuple.swift
 hello_func.swift
 hello_toplevel.swift
 interpolation.swift
 object.swift
+protocols.swift
 slices.swift
 ternary_expr.swift
