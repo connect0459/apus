@@ -841,6 +841,9 @@ impl Parser<'_> {
                 self.end_of_statement()?;
                 continue;
             }
+            if self.is_keyword("static") {
+                return self.fail("a static stored property or method is not supported yet");
+            }
             let mut unowned = false;
             let mut weak = false;
             loop {

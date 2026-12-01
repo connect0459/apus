@@ -1902,7 +1902,7 @@ impl Signatures {
                 Some(self.owner_instance(name, args, &generics[..owner_count], func.line())?);
         }
         let scope = self.member_scope(func.owner(), &generics, &bounds, &fixed, func.line())?;
-        let receiver = owner_ty.filter(|_| !func.is_init());
+        let receiver = owner_ty.filter(|_| !func.is_init() && !func.is_static());
         let receiver_param = receiver.map(|ty| match ty {
             Ty::Enum(id) if func.is_mutating() => self.enum_cell(id),
             other => other,

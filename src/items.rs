@@ -235,9 +235,10 @@ fn without_modifiers(tokens: &[Spanned]) -> Vec<Spanned> {
 }
 
 pub fn split_items(tokens: &[Spanned]) -> Result<Vec<Item>, SplitError> {
-    let tokens = &without_modifiers(tokens)[..];
+    let (tokens, hoisted) = hoist_static_properties(&without_modifiers(tokens))?;
+    let tokens = &tokens[..];
     let mut items = Vec::new();
-    let mut top_level: Vec<Spanned> = Vec::new();
+    let mut top_level: Vec<Spanned> = hoisted.clone();
     let mut extension_members: Vec<(String, Vec<Spanned>)> = Vec::new();
     let mut i = 0;
     while i < tokens.len() {
@@ -371,6 +372,17 @@ pub fn split_items(tokens: &[Spanned]) -> Result<Vec<Item>, SplitError> {
         items.push(member_item(&owner, member, generic)?);
     }
     if !top_level.is_empty() {
+        let only_hoisted = top_level.len() == hoisted.len();
+        let has_main = items
+            .iter()
+            .any(|item| item.kind == ItemKind::Func && item.name == "main" && !item.top_level);
+        if only_hoisted && has_main {
+            let line = top_level.last().map_or(1, Spanned::line);
+            top_level.push(Spanned::new(Token::Punct(";".to_string()), line));
+            top_level.push(Spanned::new(Token::Ident("main".to_string()), line));
+            top_level.push(Spanned::new(Token::Punct("(".to_string()), line));
+            top_level.push(Spanned::new(Token::Punct(")".to_string()), line));
+        }
         items.push(top_level_item(top_level));
     }
     Ok(items)
@@ -497,14 +509,17 @@ fn extract_members(slice: &mut Vec<Spanned>) -> Result<Vec<Vec<Spanned>>, SplitE
             i = close + 1;
             continue;
         }
-        if depth == 1
-            && matches!(token, Token::Ident(k) if k == "var")
-            && let Some(property) = computed_property(slice, i)?
-        {
-            members.extend(property.accessors);
-            kept.extend(property.kept);
-            i = property.next;
-            continue;
+        let is_static = depth == 1
+            && matches!(token, Token::Ident(k) if k == "static")
+            && matches!(slice.get(i + 1).map(Spanned::token), Some(Token::Ident(k)) if k == "var");
+        if (depth == 1 && matches!(token, Token::Ident(k) if k == "var")) || is_static {
+            let at = if is_static { i + 1 } else { i };
+            if let Some(property) = computed_property(slice, at, is_static)? {
+                members.extend(property.accessors);
+                kept.extend(property.kept);
+                i = property.next;
+                continue;
+            }
         }
         match token {
             Token::Punct(p) if p == "{" => depth += 1,
@@ -516,6 +531,136 @@ fn extract_members(slice: &mut Vec<Spanned>) -> Result<Vec<Vec<Spanned>>, SplitE
     }
     *slice = kept;
     Ok(members)
+}
+
+fn static_statement_end(tokens: &[Spanned], start: usize) -> usize {
+    let mut nesting = 0usize;
+    let mut previous_line = tokens[start].line();
+    let mut at = start;
+    while at < tokens.len() {
+        let token = tokens[at].token();
+        if nesting == 0 && at > start {
+            if is_punct(token, ";") || is_punct(token, "}") {
+                return at;
+            }
+            let continues = matches!(token, Token::Punct(p) if p == "?" || p == ":" || p == ".");
+            if tokens[at].line() > previous_line && !continues {
+                return at;
+            }
+        }
+        match token {
+            Token::Punct(p) if p == "(" || p == "[" || p == "{" => nesting += 1,
+            Token::Punct(p) if p == ")" || p == "]" || p == "}" => {
+                nesting = nesting.saturating_sub(1);
+            }
+            _ => {}
+        }
+        previous_line = tokens[at].line();
+        at += 1;
+    }
+    at
+}
+
+fn hoist_static_properties(tokens: &[Spanned]) -> Result<(Vec<Spanned>, Vec<Spanned>), SplitError> {
+    let mut kept: Vec<Spanned> = Vec::with_capacity(tokens.len());
+    let mut hoisted: Vec<Spanned> = Vec::new();
+    let mut statics: Vec<(String, String)> = Vec::new();
+    let mut bodies: Vec<(String, usize)> = Vec::new();
+    let mut pending: Option<String> = None;
+    let mut depth = 0usize;
+    let mut i = 0;
+    while i < tokens.len() {
+        let token = tokens[i].token();
+        match token {
+            Token::Ident(k) if matches!(k.as_str(), "struct" | "class" | "enum" | "extension") => {
+                if let Some(Token::Ident(name)) = tokens.get(i + 1).map(Spanned::token) {
+                    if tokens.get(i + 2).is_some_and(|t| is_punct(t.token(), "<"))
+                        && k != "extension"
+                    {
+                        pending = Some(format!("<{name}"));
+                    } else {
+                        pending = Some(name.clone());
+                    }
+                }
+            }
+            Token::Punct(p) if p == "{" => {
+                depth += 1;
+                if let Some(name) = pending.take() {
+                    bodies.push((name, depth));
+                }
+            }
+            Token::Punct(p) if p == "}" => {
+                if bodies.last().is_some_and(|(_, d)| *d == depth) {
+                    bodies.pop();
+                }
+                depth = depth.saturating_sub(1);
+            }
+            Token::Ident(k) if k == "static" => {
+                let direct = bodies.last().is_some_and(|(_, d)| *d == depth);
+                let declares =
+                    matches!(
+                        tokens.get(i + 1).map(Spanned::token),
+                        Some(Token::Ident(w)) if w == "var" || w == "let"
+                    ) && matches!(tokens.get(i + 2).map(Spanned::token), Some(Token::Ident(_)));
+                if direct && declares && computed_property(tokens, i + 1, true)?.is_none() {
+                    let owner = bodies.last().map(|(n, _)| n.clone()).unwrap_or_default();
+                    if owner.starts_with('<') {
+                        return Err(SplitError {
+                            line: tokens[i].line(),
+                            message:
+                                "a static stored property of a generic type is not supported yet"
+                                    .to_string(),
+                        });
+                    }
+                    let Some(Token::Ident(name)) = tokens.get(i + 2).map(Spanned::token) else {
+                        return Err(SplitError {
+                            line: tokens[i].line(),
+                            message: "expected a name".to_string(),
+                        });
+                    };
+                    let end = static_statement_end(tokens, i + 1);
+                    let global = format!("{owner}${name}");
+                    hoisted.push(tokens[i + 1].clone());
+                    hoisted.push(Spanned::new(Token::Ident(global), tokens[i + 2].line()));
+                    hoisted.extend(tokens[i + 3..end].iter().cloned());
+                    hoisted.push(Spanned::new(
+                        Token::Punct(";".to_string()),
+                        tokens[end - 1].line(),
+                    ));
+                    statics.push((owner, name.clone()));
+                    i = end;
+                    continue;
+                }
+            }
+            _ => {}
+        }
+        kept.push(tokens[i].clone());
+        i += 1;
+    }
+    if statics.is_empty() {
+        return Ok((kept, hoisted));
+    }
+    let mut rewritten: Vec<Spanned> = Vec::with_capacity(kept.len());
+    let mut k = 0;
+    while k < kept.len() {
+        if k + 2 < kept.len()
+            && let (Token::Ident(owner), Token::Punct(dot), Token::Ident(member)) =
+                (kept[k].token(), kept[k + 1].token(), kept[k + 2].token())
+            && dot == "."
+            && statics.iter().any(|(o, m)| o == owner && m == member)
+            && !rewritten.last().is_some_and(|t| is_punct(t.token(), "."))
+        {
+            rewritten.push(Spanned::new(
+                Token::Ident(format!("{owner}${member}")),
+                kept[k].line(),
+            ));
+            k += 3;
+            continue;
+        }
+        rewritten.push(kept[k].clone());
+        k += 1;
+    }
+    Ok((rewritten, hoisted))
 }
 
 fn is_punct(token: &Token, text: &str) -> bool {
@@ -629,7 +774,11 @@ fn accessor_blocks(content: &[Spanned]) -> Result<Vec<AccessorBlock>, SplitError
     Ok(found)
 }
 
-fn computed_property(slice: &[Spanned], at: usize) -> Result<Option<Property>, SplitError> {
+fn computed_property(
+    slice: &[Spanned],
+    at: usize,
+    is_static: bool,
+) -> Result<Option<Property>, SplitError> {
     let line = slice[at].line();
     let Some(Token::Ident(name)) = slice.get(at + 1).map(Spanned::token) else {
         return Ok(None);
@@ -668,6 +817,12 @@ fn computed_property(slice: &[Spanned], at: usize) -> Result<Option<Property>, S
         _ => None,
     };
     let observed = matches!(first, Some("willSet" | "didSet"));
+    if observed && is_static {
+        return Err(SplitError {
+            line,
+            message: "a static stored property is not supported yet".to_string(),
+        });
+    }
     if observed {
         let declared_type: Vec<Spanned> = match header.first().map(Spanned::token) {
             Some(Token::Punct(p)) if p == ":" => header[1..]
@@ -718,10 +873,15 @@ fn computed_property(slice: &[Spanned], at: usize) -> Result<Option<Property>, S
         return Ok(None);
     }
     let ty = &header[1..];
+    let (getter, setter) = if is_static {
+        ("sget", "sset")
+    } else {
+        ("get", "set")
+    };
     if !matches!(first, Some("get" | "set")) {
         return Ok(Some(Property {
             accessors: vec![accessor_function(
-                "get",
+                getter,
                 name,
                 None,
                 Some(ty),
@@ -736,7 +896,7 @@ fn computed_property(slice: &[Spanned], at: usize) -> Result<Option<Property>, S
     for (kind, parameter, body, accessor_line) in accessor_blocks(content)? {
         match kind.as_str() {
             "get" => accessors.push(accessor_function(
-                "get",
+                getter,
                 name,
                 None,
                 Some(ty),
@@ -746,7 +906,7 @@ fn computed_property(slice: &[Spanned], at: usize) -> Result<Option<Property>, S
             "set" => {
                 let parameter = parameter.unwrap_or_else(|| "newValue".to_string());
                 accessors.push(accessor_function(
-                    "set",
+                    setter,
                     name,
                     Some((&parameter, ty)),
                     None,
@@ -1245,6 +1405,27 @@ mod tests {
             .filter(|t| matches!(t.token(), Token::Ident(k) if k == "willSet" || k == "didSet"))
             .count();
         assert_eq!(kept, 0);
+    }
+
+    #[test]
+    fn a_static_stored_property_moves_to_the_top_level_and_its_uses_name_the_variable() {
+        let found = items(
+            "struct S {\n static var n: Int = 1\n static var d: Int { return 2 }\n var x: Int\n func f() -> Int { return S.n + x }\n}\nfunc main() { print(S.n) }",
+        );
+        let names: Vec<&str> = found.iter().map(Item::name).collect();
+        assert_eq!(names, vec!["S", "S.$sget_d", "S.f", "main", TOP_LEVEL]);
+        let spelled = |item: &Item| {
+            item.tokens()
+                .iter()
+                .filter_map(|t| match t.token() {
+                    Token::Ident(k) => Some(k.clone()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        assert!(spelled(&found[2]).contains(&"S$n".to_string()));
+        assert!(spelled(&found[4]).contains(&"S$n".to_string()));
+        assert!(!spelled(&found[0]).contains(&"n".to_string()));
     }
 
     #[test]

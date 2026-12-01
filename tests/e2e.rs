@@ -8224,6 +8224,54 @@ fn an_observer_does_not_run_in_an_initializer_or_for_an_assignment_to_its_own_pr
 }
 
 #[test]
+fn a_static_computed_property_is_read_and_assigned_through_the_type() {
+    assert_eq!(
+        run(
+            "var store = 5\nstruct Config {\n  static var limit: Int {\n    return store * 2\n  }\n  static var level: Int {\n    get { return store }\n    set { store = newValue }\n  }\n}\nenum Mode {\n  case a\n  static var count: Int {\n    return 1\n  }\n}\nprint(Config.limit)\nConfig.level = 7\nConfig.level += 1\nprint(Config.level)\nprint(Config.limit + Mode.count)\nprint(Mode.a == Mode.a)"
+        ),
+        "10\n8\n17\ntrue\n"
+    );
+}
+
+#[test]
+fn a_static_computed_property_rejects_assignment_without_a_setter() {
+    assert!(
+        build_error(
+            "struct S {\n  static var n: Int {\n    return 1\n  }\n}\nfunc main() {\n  S.n = 2\n}"
+        )
+        .contains("get-only")
+    );
+}
+
+#[test]
+fn a_static_stored_property_is_one_variable_shared_by_every_use_of_the_type() {
+    assert_eq!(
+        run(
+            "struct Counter {\n  static var total: Int = 0\n  static let step = 2\n  var id: Int\n  init() {\n    Counter.total += Counter.step\n    id = Counter.total\n  }\n}\nextension Counter {\n  static var names: [String] = []\n  func remember() {\n    Counter.names.append(\"c\" + String(id))\n  }\n}\nlet a = Counter()\nlet b = Counter()\nb.remember()\nprint(a.id)\nprint(b.id)\nprint(Counter.total)\nprint(Counter.names.count)\nCounter.total = 100\nprint(Counter.total)"
+        ),
+        "2\n4\n4\n1\n100\n"
+    );
+}
+
+#[test]
+fn a_static_stored_property_works_in_a_program_with_only_a_main_function() {
+    assert_eq!(
+        run(
+            "class Registry {\n  static var count = 10\n  static let label = \"reg\"\n}\nenum Level {\n  static var base = 3\n  case low\n}\nfunc main() {\n  Registry.count += 1\n  print(Registry.label + String(Registry.count))\n  print(Level.base)\n}"
+        ),
+        "reg11\n3\n"
+    );
+}
+
+#[test]
+fn a_static_stored_property_of_a_generic_type_is_rejected() {
+    assert!(
+        build_error("struct Box<T> {\n  static var n: Int = 0\n  var v: T\n}\nfunc main() {\n}")
+            .contains("generic")
+    );
+}
+
+#[test]
 fn a_where_clause_may_follow_the_header_of_a_member() {
     assert_eq!(
         run(

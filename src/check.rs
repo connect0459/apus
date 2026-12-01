@@ -2884,6 +2884,52 @@ impl<'a> FnCx<'a> {
         self.computed_read(line, &base, name)
     }
 
+    fn static_getter(&self, base: &Expr, name: &str) -> Option<String> {
+        let ExprKind::Ident(owner) = base.kind() else {
+            return None;
+        };
+        if self.lookup(owner, base.line()).is_ok() {
+            return None;
+        }
+        let qualified = format!("{owner}.$sget_{name}");
+        self.sigs.func(&qualified).map(|_| qualified)
+    }
+
+    fn static_assign(
+        &mut self,
+        line: u32,
+        target: &Expr,
+        op: Option<BinOp>,
+        value: &Expr,
+    ) -> CResult<Option<TStmt>> {
+        let ExprKind::Member { base, name } = target.kind() else {
+            return Ok(None);
+        };
+        let Some(getter) = self.static_getter(base, name) else {
+            return Ok(None);
+        };
+        let setter = getter.replace(".$sget_", ".$sset_");
+        if self.sigs.func(&setter).is_none() {
+            return Err(CheckError::at(
+                line,
+                format!("cannot assign to '{name}': it is a get-only property"),
+            ));
+        }
+        let new_value = match op {
+            None => value.clone(),
+            Some(op) => Expr::new(
+                line,
+                ExprKind::Binary {
+                    op,
+                    lhs: Box::new(target.clone()),
+                    rhs: Box::new(value.clone()),
+                },
+            ),
+        };
+        let call = self.call(line, &setter, &[Arg::new(None, new_value)], None)?;
+        Ok(Some(TStmt::Eval(call)))
+    }
+
     fn property_target(&mut self, line: u32, target: &Expr) -> Option<(Expr, String)> {
         match target.kind() {
             ExprKind::Member { base, name } => Some(((**base).clone(), name.clone())),
@@ -5265,6 +5311,9 @@ impl<'a> FnCx<'a> {
         op: Option<BinOp>,
         value: &Expr,
     ) -> CResult<TStmt> {
+        if let Some(stmt) = self.static_assign(line, target, op, value)? {
+            return Ok(stmt);
+        }
         if let Some(stmt) = self.observed_assign(line, target, op, value)? {
             return Ok(stmt);
         }
@@ -9976,6 +10025,10 @@ impl<'a> FnCx<'a> {
             )),
             ExprKind::ImplicitMember { name, args } => {
                 self.implicit_member_value(line, name, args.as_deref(), expected)
+            }
+            ExprKind::Member { base, name } if self.static_getter(base, name).is_some() => {
+                let getter = self.static_getter(base, name).unwrap_or_default();
+                self.call(line, &getter, &[], expected)
             }
             ExprKind::Member { base, name } if self.enum_target(base).is_some() => {
                 self.enum_case(line, base, name, expected)
