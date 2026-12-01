@@ -5,6 +5,8 @@ capture_inout.swift
 conditional_conformances_smoke.swift
 conversions.swift
 destructors.swift
+field_offset_generic.swift
+generic_implicit_closure.swift
 generic_tuple.swift
 hello_func.swift
 hello_toplevel.swift
