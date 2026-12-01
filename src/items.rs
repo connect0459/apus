@@ -304,6 +304,11 @@ pub fn split_items(tokens: &[Spanned]) -> Result<Vec<Item>, SplitError> {
             ItemKind::Struct | ItemKind::Enum | ItemKind::Extension => extract_members(&mut slice)?,
             ItemKind::Protocol => Vec::new(),
         };
+        let condition = if kind == ItemKind::Extension {
+            extension_condition(&slice)
+        } else {
+            Vec::new()
+        };
         let hash = hash_tokens(&slice);
         let generic = kind == ItemKind::Func
             && matches!(slice.get(2).map(|t| t.token()), Some(Token::Punct(p)) if p == "<");
@@ -334,7 +339,11 @@ pub fn split_items(tokens: &[Spanned]) -> Result<Vec<Item>, SplitError> {
             top_level: false,
         });
         if kind == ItemKind::Extension {
-            extension_members.extend(members.into_iter().map(|member| (name.clone(), member)));
+            extension_members.extend(
+                members
+                    .into_iter()
+                    .map(|member| (name.clone(), with_condition(member, &condition))),
+            );
         } else {
             for member in members {
                 items.push(member_item(&name, member, owner_generic)?);
@@ -351,7 +360,8 @@ pub fn split_items(tokens: &[Spanned]) -> Result<Vec<Item>, SplitError> {
         .map(|item| item.name.clone())
         .collect();
     for (owner, member) in extension_members {
-        let generic = generic_types.contains(&owner);
+        let generic = generic_types.contains(&owner)
+            || matches!(owner.as_str(), "Array" | "Dictionary" | "Set");
         items.push(member_item(&owner, member, generic)?);
     }
     if !top_level.is_empty() {
@@ -526,6 +536,43 @@ fn member_name(tokens: &[Spanned]) -> Result<String, SplitError> {
             message: "expected 'func' after a modifier".to_string(),
         }),
     }
+}
+
+fn extension_condition(header: &[Spanned]) -> Vec<Spanned> {
+    let end = header
+        .iter()
+        .position(|t| matches!(t.token(), Token::Punct(p) if p == "{"))
+        .unwrap_or(header.len());
+    match header[..end]
+        .iter()
+        .position(|t| matches!(t.token(), Token::Ident(k) if k == "where"))
+    {
+        Some(start) => header[start + 1..end].to_vec(),
+        None => Vec::new(),
+    }
+}
+
+fn with_condition(mut member: Vec<Spanned>, condition: &[Spanned]) -> Vec<Spanned> {
+    if condition.is_empty() {
+        return member;
+    }
+    let open = member
+        .iter()
+        .position(|t| matches!(t.token(), Token::Punct(p) if p == "{"))
+        .unwrap_or(member.len());
+    let line = member[open.min(member.len() - 1)].line();
+    let has_where = member[..open]
+        .iter()
+        .any(|t| matches!(t.token(), Token::Ident(k) if k == "where"));
+    let joiner = if has_where { "," } else { "where" };
+    let mut inserted = vec![if has_where {
+        Spanned::new(Token::Punct(joiner.to_string()), line)
+    } else {
+        Spanned::new(Token::Ident(joiner.to_string()), line)
+    }];
+    inserted.extend(condition.iter().cloned());
+    member.splice(open..open, inserted);
+    member
 }
 
 fn member_item(owner: &str, tokens: Vec<Spanned>, generic: bool) -> Result<Item, SplitError> {

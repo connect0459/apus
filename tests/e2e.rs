@@ -7871,7 +7871,7 @@ fn extensions_are_checked() {
         ),
         (
             "struct S {\n}\nextension S where S: Equatable {\n}\nfunc main() {\n}",
-            "where",
+            "'S' is not a type parameter of 'S'",
         ),
         (
             "struct S {\n  func f() { }\n}\nextension S {\n  func f() { }\n}\nfunc main() {\n}",
@@ -7896,6 +7896,36 @@ fn extensions_are_checked() {
     ] {
         assert!(build_error(source).contains(message), "{source}");
     }
+}
+
+#[test]
+fn a_method_of_a_constrained_extension_is_available_where_the_requirement_holds() {
+    assert_eq!(
+        run(
+            "protocol Describable {\n  func describe() -> String\n}\nextension Int: Describable {\n  func describe() -> String {\n    return \"int \" + String(self)\n  }\n}\nstruct Box<T> {\n  var value: T\n}\nextension Box where T: Describable {\n  func show() -> String {\n    return value.describe()\n  }\n}\nextension Box {\n  func plain() -> Int {\n    return 1\n  }\n}\nprint(Box(value: 5).show())\nprint(Box(value: true).plain())"
+        ),
+        "int 5\n1\n"
+    );
+}
+
+#[test]
+fn a_method_of_a_constrained_extension_is_rejected_where_the_requirement_fails() {
+    assert!(
+        build_error(
+            "protocol Describable {\n  func describe() -> String\n}\nstruct Box<T> {\n  var value: T\n}\nextension Box where T: Describable {\n  func show() -> String {\n    return value.describe()\n  }\n}\nprint(Box(value: true).show())"
+        )
+        .contains("does not conform to the protocol 'Describable'")
+    );
+}
+
+#[test]
+fn a_where_clause_may_follow_the_header_of_a_member() {
+    assert_eq!(
+        run(
+            "protocol Describable {\n  func describe() -> String\n}\nextension String: Describable {\n  func describe() -> String {\n    return \"s \" + self\n  }\n}\nstruct Box<T> {\n  var value: T\n  func show() -> String where T: Describable {\n    return value.describe()\n  }\n}\nprint(Box(value: \"x\").show())"
+        ),
+        "s x\n"
+    );
 }
 
 #[test]

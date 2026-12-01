@@ -3,8 +3,8 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use crate::ast::{
-    Decl, EnumCaseDecl, EnumDecl, Expr, ExtensionDecl, Field, FuncDecl, MAX_TUPLE, ProtocolDecl,
-    StructDecl, TypeRef,
+    Constraint, Decl, EnumCaseDecl, EnumDecl, Expr, ExtensionDecl, Field, FuncDecl, MAX_TUPLE,
+    ProtocolDecl, StructDecl, TypeRef,
 };
 use crate::tir::{TExpr, TFunc, TStruct};
 use crate::types::{EnumId, StructId, Ty};
@@ -33,6 +33,22 @@ impl CheckError {
     pub fn message(&self) -> &str {
         &self.message
     }
+}
+
+fn validate_where(extension: &ExtensionDecl, generics: &[String]) -> CResult<()> {
+    for requirement in extension.requirements() {
+        if !generics.contains(&requirement.name().to_string()) {
+            return Err(CheckError::at(
+                extension.line(),
+                format!(
+                    "'{}' is not a type parameter of '{}'",
+                    requirement.name(),
+                    extension.type_name()
+                ),
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn identity(generics: &[String]) -> Vec<Ty> {
@@ -688,6 +704,7 @@ impl Signatures {
         for decl in decls.iter_mut() {
             match decl {
                 Decl::Struct(target) if target.name() == name => {
+                    validate_where(extension, target.generics())?;
                     let conformances = merged(target.conformances(), extension.conformances());
                     let mut aliases = target.aliases().to_vec();
                     aliases.extend(extension.aliases().iter().cloned());
@@ -698,6 +715,7 @@ impl Signatures {
                     return Ok(());
                 }
                 Decl::Enum(target) if target.name() == name => {
+                    validate_where(extension, target.generics())?;
                     let conformances = merged(target.conformances(), extension.conformances());
                     let mut aliases = target.aliases().to_vec();
                     aliases.extend(extension.aliases().iter().cloned());
@@ -724,6 +742,7 @@ impl Signatures {
             _ => None,
         };
         if let Some(ty) = basic {
+            validate_where(extension, &[])?;
             if !extension.aliases().is_empty() {
                 return Err(CheckError::at(
                     line,
@@ -1640,6 +1659,42 @@ impl Signatures {
                 self.require_protocol(name, func.line())?;
             }
             bounds.push(self.expanded_bound(func.bound(index)));
+        }
+        let owner_count = owner
+            .as_ref()
+            .map_or(0, |(_, owner_generics)| owner_generics.len());
+        for requirement in func.context() {
+            let Some(index) = generics[..owner_count]
+                .iter()
+                .position(|g| g == requirement.name())
+            else {
+                return Err(CheckError::at(
+                    func.line(),
+                    format!(
+                        "'{}' is not a type parameter of this declaration",
+                        requirement.name()
+                    ),
+                ));
+            };
+            match requirement.constraint() {
+                Constraint::Conforms(names) => {
+                    for name in names {
+                        self.require_protocol(name, func.line())?;
+                    }
+                    let more = self.expanded_bound(names);
+                    for name in more {
+                        if !bounds[index].contains(&name) {
+                            bounds[index].push(name);
+                        }
+                    }
+                }
+                Constraint::SameType(_) => {
+                    return Err(CheckError::at(
+                        func.line(),
+                        "a same-type requirement is not supported yet",
+                    ));
+                }
+            }
         }
         let scope = self.member_scope(func.owner(), &generics, &bounds, func.line())?;
         let receiver = owner_ty.filter(|_| !func.is_init());

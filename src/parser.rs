@@ -439,33 +439,64 @@ impl Parser<'_> {
         Ok((names, bounds))
     }
 
-    fn where_clause(&mut self, generics: &[String], bounds: &mut Vec<Vec<String>>) -> PResult<()> {
-        if !self.eat_keyword("where") {
-            return Ok(());
-        }
-        bounds.resize(generics.len(), Vec::new());
+    fn where_requirements(&mut self) -> PResult<Vec<WhereRequirement>> {
+        let mut found = Vec::new();
         loop {
             let name = self.name()?;
             if self.is_punct(".") {
                 return self.fail("a requirement on an associated type is not supported yet");
             }
-            if self.is_punct("==") {
-                return self.fail("a same-type requirement is not supported yet");
+            if self.eat_punct("==") {
+                let ty = self.type_ref()?;
+                found.push(WhereRequirement::new(name, Constraint::SameType(ty)));
+            } else {
+                self.expect_punct(":")?;
+                let mut protocols = vec![self.name()?];
+                while self.eat_punct("&") {
+                    protocols.push(self.name()?);
+                }
+                found.push(WhereRequirement::new(name, Constraint::Conforms(protocols)));
             }
-            self.expect_punct(":")?;
-            let mut protocols = vec![self.name()?];
-            while self.eat_punct("&") {
-                protocols.push(self.name()?);
-            }
-            let Some(index) = generics.iter().position(|g| *g == name) else {
-                return self.fail(&format!(
-                    "'{name}' is not a type parameter of this declaration"
-                ));
-            };
-            bounds[index].extend(protocols);
             if !self.eat_punct(",") {
-                return Ok(());
+                return Ok(found);
             }
+        }
+    }
+
+    fn where_clause(
+        &mut self,
+        generics: &[String],
+        bounds: &mut Vec<Vec<String>>,
+    ) -> PResult<Vec<WhereRequirement>> {
+        if !self.eat_keyword("where") {
+            return Ok(Vec::new());
+        }
+        bounds.resize(generics.len(), Vec::new());
+        let mut context = Vec::new();
+        for requirement in self.where_requirements()? {
+            let own = generics.iter().position(|g| g == requirement.name());
+            match (own, requirement.constraint()) {
+                (Some(index), Constraint::Conforms(protocols)) => {
+                    bounds[index].extend(protocols.iter().cloned());
+                }
+                (Some(_), Constraint::SameType(_)) => {
+                    return self.fail(
+                        "a same-type requirement on a type parameter of the declaration itself is not supported yet",
+                    );
+                }
+                (None, _) => context.push(requirement),
+            }
+        }
+        Ok(context)
+    }
+
+    fn reject_context(&self, context: &[WhereRequirement]) -> PResult<()> {
+        match context.first() {
+            Some(requirement) => self.fail(&format!(
+                "'{}' is not a type parameter of this declaration",
+                requirement.name()
+            )),
+            None => Ok(()),
         }
     }
 
@@ -504,9 +535,11 @@ impl Parser<'_> {
             return self.fail("an extension names its type without type arguments");
         }
         let conformances = self.conformance_list()?;
-        if self.is_keyword("where") {
-            return self.fail("an extension with a where clause is not supported yet");
-        }
+        let requirements = if self.eat_keyword("where") {
+            self.where_requirements()?
+        } else {
+            Vec::new()
+        };
         self.expect_punct("{")?;
         let mut aliases = Vec::new();
         loop {
@@ -522,7 +555,13 @@ impl Parser<'_> {
             return self
                 .fail("an extension cannot declare stored properties; add methods with 'func'");
         }
-        Ok(ExtensionDecl::new(line, name, conformances, aliases))
+        Ok(ExtensionDecl::new(
+            line,
+            name,
+            conformances,
+            aliases,
+            requirements,
+        ))
     }
 
     fn protocol_decl(&mut self, line: u32) -> PResult<ProtocolDecl> {
@@ -643,7 +682,7 @@ impl Parser<'_> {
             None
         };
         let mut bounds = bounds;
-        self.where_clause(&generics, &mut bounds)?;
+        let context = self.where_clause(&generics, &mut bounds)?;
         let body = if self.header_only {
             self.pos = self.tokens.len();
             Vec::new()
@@ -652,7 +691,8 @@ impl Parser<'_> {
         };
         Ok(FuncDecl::new(line, name, params, ret, body)
             .with_generics(generics)
-            .with_bounds(bounds))
+            .with_bounds(bounds)
+            .with_context(context))
     }
 
     fn deinit_decl(&mut self, line: u32) -> PResult<FuncDecl> {
@@ -738,7 +778,8 @@ impl Parser<'_> {
         } else {
             (None, self.conformance_list()?)
         };
-        self.where_clause(&generics, &mut bounds)?;
+        let context = self.where_clause(&generics, &mut bounds)?;
+        self.reject_context(&context)?;
         self.expect_punct("{")?;
         let mut fields = Vec::new();
         let mut aliases = Vec::new();
@@ -836,7 +877,8 @@ impl Parser<'_> {
         let name = self.name()?;
         let (generics, mut bounds) = self.generic_params()?;
         let conformances = self.conformance_list()?;
-        self.where_clause(&generics, &mut bounds)?;
+        let context = self.where_clause(&generics, &mut bounds)?;
+        self.reject_context(&context)?;
         self.expect_punct("{")?;
         let mut cases = Vec::new();
         let mut aliases = Vec::new();

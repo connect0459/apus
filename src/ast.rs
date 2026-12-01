@@ -81,11 +81,38 @@ impl Decl {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+pub enum Constraint {
+    Conforms(Vec<String>),
+    SameType(TypeRef),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct WhereRequirement {
+    name: String,
+    constraint: Constraint,
+}
+
+impl WhereRequirement {
+    pub fn new(name: String, constraint: Constraint) -> Self {
+        Self { name, constraint }
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub fn constraint(&self) -> &Constraint {
+        &self.constraint
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct ExtensionDecl {
     line: u32,
     type_name: String,
     conformances: Vec<String>,
     aliases: Vec<(String, TypeRef)>,
+    requirements: Vec<WhereRequirement>,
 }
 
 impl ExtensionDecl {
@@ -94,13 +121,19 @@ impl ExtensionDecl {
         type_name: String,
         conformances: Vec<String>,
         aliases: Vec<(String, TypeRef)>,
+        requirements: Vec<WhereRequirement>,
     ) -> Self {
         Self {
             line,
             type_name,
             conformances,
             aliases,
+            requirements,
         }
+    }
+
+    pub fn requirements(&self) -> &[WhereRequirement] {
+        &self.requirements
     }
 
     pub fn line(&self) -> u32 {
@@ -126,6 +159,7 @@ pub struct FuncDecl {
     name: String,
     generics: Vec<String>,
     bounds: Vec<Vec<String>>,
+    context: Vec<WhereRequirement>,
     params: Vec<Param>,
     ret: Option<TypeName>,
     body: Vec<Stmt>,
@@ -150,6 +184,7 @@ impl FuncDecl {
             name,
             generics: Vec::new(),
             bounds: Vec::new(),
+            context: Vec::new(),
             params,
             ret,
             body,
@@ -174,6 +209,15 @@ impl FuncDecl {
 
     pub fn bound(&self, index: usize) -> &[String] {
         self.bounds.get(index).map_or(&[], Vec::as_slice)
+    }
+
+    pub fn with_context(mut self, context: Vec<WhereRequirement>) -> Self {
+        self.context = context;
+        self
+    }
+
+    pub fn context(&self) -> &[WhereRequirement] {
+        &self.context
     }
 
     pub fn as_mutating(mut self) -> Self {
