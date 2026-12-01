@@ -8794,3 +8794,9 @@ fn a_type_alias_in_a_function_and_one_for_an_enum_work() {
     let source = "enum Mode {\n  case fast\n  case slow\n}\ntypealias M = Mode\nfunc work() -> Int {\n  typealias Pt = (x: Int, y: Int)\n  let p: Pt = (x: 3, y: 4)\n  return p.x * p.y\n}\nfunc main() {\n  print(work())\n  let m: M = M.slow\n  switch m {\n  case .fast: print(1)\n  case .slow: print(2)\n  }\n}";
     assert_eq!(run(source), "12\n2\n");
 }
+
+#[test]
+fn a_type_alias_may_follow_statements_of_the_program() {
+    let source = "struct B<T> {\n  var v: T\n}\nlet first = B(v: 1)\nprint(first.v)\ntypealias BInt = B<Int>\nlet second = BInt(v: 2)\nprint(second.v)";
+    assert_eq!(run(source), "1\n2\n");
+}

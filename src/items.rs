@@ -861,7 +861,7 @@ pub fn split_items(tokens: &[Spanned]) -> Result<Vec<Item>, SplitError> {
 }
 
 fn is_declaration_start(token: &Token) -> bool {
-    matches!(token, Token::Ident(k) if matches!(k.as_str(), "func" | "struct" | "class" | "enum" | "protocol" | "extension"))
+    matches!(token, Token::Ident(k) if matches!(k.as_str(), "func" | "struct" | "class" | "enum" | "protocol" | "extension" | "typealias"))
 }
 
 fn take_statements(
@@ -1787,6 +1787,14 @@ mod tests {
                 (ItemKind::Func, "main"),
             ]
         );
+    }
+
+    #[test]
+    fn a_type_alias_after_a_top_level_statement_is_still_an_item() {
+        let found = items("let a = 1\ntypealias Count = Int\nprint(a)");
+        let kinds: Vec<ItemKind> = found.iter().map(Item::kind).collect();
+        assert!(kinds.contains(&ItemKind::Alias), "{kinds:?}");
+        assert!(found.iter().any(Item::is_top_level));
     }
 
     #[test]
