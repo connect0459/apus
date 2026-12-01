@@ -115,7 +115,8 @@
     - [x] operator functions: `func +(a: T, b: T)`, `prefix func -`, `static func ==` in a type or an extension, custom `infix operator` and `prefix operator`, `inout` operands and compound assignment operators (see the operator function decision)
     - [x] `any P`, protocol composition `P & Q` and `Any`, with `as?`, `as!` and `is` from an existential to the type it holds (see the composition decision)
     - [x] `throws`, `throw`, `try`, `try?`, `try!`, `do`/`catch` and `defer` (see the throws decision)
-    - [ ] the expensive items of the survey, one at a time: requirements on associated types, generic operator functions, `postfix` operators and `precedencegroup`, stored properties of a nested type in an extension
+    - [x] requirements on associated types: `associatedtype Item: P & Q`, nested `T.Inner.Item`, and `where T.Item == X` and `where T.Item: P` on functions (see the associated type requirement decision)
+    - [ ] the expensive items of the survey, one at a time: generic operator functions, `postfix` operators and `precedencegroup`, stored properties of a nested type in an extension
   - [ ] M12d: diagnostics tests (`-verify`, `expected-error`), after a `check` command exists
 
 ### Plan for M12
@@ -1016,3 +1017,18 @@ After M12b, 57 of the 62 applicable tests fail to build. The line of the first e
 - **defer.** `FnCx::defers` holds the deferred blocks of every open block. They are lowered again, in reverse order, before the end of the block and before each `return`, `break`, `continue`, `throw` and `try` exit that leaves the block (`run_defers`, using the number of frames each break target had when it was opened); a return value is stored in a hidden local before the deferred blocks run.
 
 **Consequences.** The cost of `throws` is one enum value per call. Not supported, each with a message or a parse error: `rethrows`, typed `throws`, a throwing initializer, closure, function type, protocol requirement or mutating method of an enum, `throws` on a local function, `catch .case` without the type name, several patterns in one `catch`, and `catch ... where`. A deferred block that names a variable which a nested scope shadows at the exit sees the inner one, because the block is lowered again at the exit. Evaluation order differs from Swift when a statement has side effects before a `try` that fails: the hoisted calls run first. A `try` that covers a `Void` call gives a `Bool` where a value is needed. The runtime tests of this step could not run on the Linux machine they were written on; their builds succeed there.
+
+### A projection has the constraints of its declaration and of the where clauses of a function (2026-12-01)
+
+**Problem.** `T.Item` was opaque: a value of it could be copied, passed and returned, but it had no requirements, `associatedtype Item: P` and `where T.Item == X` were errors, and `T.Inner.Item` was rejected.
+
+**Options.** Give each projection a constraint list in the signature table and consult it wherever a type parameter's bounds are read; or replace a projection by a known type. For a same-type requirement: remember the equality and compare types by it everywhere, or rewrite the projection in the types that the body sees.
+
+**Decision.**
+
+- **Path.** `Ty::Assoc` packs the type parameter and a path of up to three identifiers into the same word (2 bits of depth, 14 of index, 16 per identifier), so `Ty` stays two words. `subst` follows the path through the bindings (`project`), and the scope of a function or type has an entry for every name on the path (`push_projection`, `T.Inner.Item`).
+- **Declaration.** `associatedtype Item: P & Q` is kept in the protocol (`ProtocolSig::associated_bounds`) and expanded with the inherited protocols. `FnCx::bound_of` returns the bounds of a type parameter or of a projection, and the requirement call, the operators, the property accessors and the extension methods use it. A binding by `typealias` must conform to the constraints of its associated type (`check_requirements`).
+- **where.** The parser reads a dotted name in a `where` clause. For a function, `T.Item: P` is stored in the signature (`projected_bounds`) and extends `bound_of` for that projection; `T.Item == X` becomes a rewrite from the projection to `X` (`rewrites`). The rewrite is applied to the scope before the parameter types are resolved, so a parameter written `T.Item` is `X`, and `subst_with` applies it to the types that come from requirements and from generic calls in the body. A rewrite to another projection (`A.Item == B.Item`) makes both one type, and the bounds of the first move to the second.
+- **Call.** `unsatisfied_projection` checks both kinds against the type arguments of a call, in the same place as the constraints of the type parameters themselves, with the caller's own bounds when the argument is another type parameter.
+
+**Consequences.** `mono` and the backend are unchanged: a witness on a projection is substituted like any other. Not supported: a requirement on an associated type in the `where` clause of a generic type, of a method of a generic type or of an extension (the message says the name is not a type parameter of the declaration), a default for an associated type (`associatedtype A = Int`), a path longer than three, a requirement on `Self.Item` in a protocol and `where` on an `associatedtype`. A rewrite is not applied to a type that a value already had before the call of a requirement, for instance a variable declared from an earlier call with the unrewritten type.
