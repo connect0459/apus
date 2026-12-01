@@ -110,7 +110,8 @@
     - [x] `extension` of a struct, class, enum, `Int`, `Bool`, `String` or `Character`: methods, initializers, conformances and type aliases (see the extension decision)
     - [x] the items behind `expected ','`: a ternary that starts its lines with `?`, `_` in function types, `any P`, default values of parameters and variadic parameters (see the parameter decision)
     - [x] extensions and members with a `where` clause: protocol and same-type requirements, conditional conformances, and extensions of `Array`, `Dictionary` and `Set` (see the constrained extension decision)
-    - [ ] the expensive items of the survey, one at a time: extensions of protocols, computed properties, `any` and protocol composition, `throws`, requirements on associated types, operator functions, stored properties of a nested type in an extension
+    - [x] extensions of protocols: methods and defaults for requirements (see the protocol extension decision)
+    - [ ] the expensive items of the survey, one at a time: computed properties, `any` and protocol composition, `throws`, requirements on associated types, operator functions, stored properties of a nested type in an extension
   - [ ] M12d: diagnostics tests (`-verify`, `expected-error`), after a `check` command exists
 
 ### Plan for M12
@@ -947,3 +948,13 @@ After M12b, 57 of the 62 applicable tests fail to build. The line of the first e
 - **Builtin generic types.** `Array`, `Dictionary` and `Set` may be extended (`Element`, `Key`, `Value`). `method_call` looks for a user method before the built-in members of these types, as it already did for `String` and `Character`; a conformance of such a type is always conditional, possibly with no requirements. `Optional` still cannot be extended.
 
 **Consequences.** A conditional conformance cannot be boxed as a protocol value, as no generic type can. A same-type requirement on an associated type or on a generic type argument (`T == [U]`) is rejected. `Y: P where T: P` checks its requirements once, on the generic instance. The harness goes from 11 to 12 of 62 (`conditional_conformances_smoke`); the other four tests of this kind now stop at another feature (`Any` and `as?`, nested types and stored properties in an extension, `Error`).
+
+### An extension of a protocol is a set of generic functions over an implicit Self (2026-12-01)
+
+**Problem.** `extension P { func m() }` must give every conforming type a method, and may supply a default for a requirement, while a protocol has only a requirement list and no body.
+
+**Options.** Copy each method into every conforming type (small, but one copy per type and a different meaning from Swift for a call through a generic parameter); treat it as a generic function over `Self` and reuse the check-once-and-substitute model.
+
+**Decision.** `member_owner` gives a method of a protocol the receiver type `Param(0)` named `Self` and the bound of the protocol with its ancestors, so `P.m` is `m<Self: P>`; `where Self: Q` adds to the bound as for any other member (`FuncDecl::context`), and `items` treats the members as generic items. In the body, `self.req()` is the existing witness call. `Signatures::extension_method` finds `P.m` for a concrete type (through its declared conformances, ancestors included), for a type parameter (through its bound) and is tried after the methods of the type itself, in `method_call` and in the bare-call fallback to `self`. A requirement that a type does not implement is accepted when an extension supplies it; `resolve_witness` and the dispatch chain of a protocol value call the default as the instance `P.m<Concrete>` (`boxed_requirement` takes the type arguments of the call). A method of the type shadows the extension.
+
+**Consequences.** A method that is not a requirement is called statically, as in Swift. Not supported, each with a message: a `mutating` method, an initializer, a conformance, a type alias or a same-type requirement on `Self` in a protocol extension; a call of an extension method that is not a requirement through a protocol value (the value would have to be `Self`); a constraint on an associated type. The upstream harness stays at 12 of 62: the first error of `archetype_casts` moves on to `Any.Type`.
