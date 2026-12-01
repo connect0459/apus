@@ -465,6 +465,112 @@ fn rename_operator_functions(tokens: &[Spanned]) -> Result<Vec<Spanned>, SplitEr
     Ok(out)
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum FrameKind {
+    Type,
+    Func,
+    Protocol,
+}
+
+struct Frame {
+    kind: FrameKind,
+    name: String,
+    depth: usize,
+}
+
+fn hoist_nested_types(tokens: &[Spanned]) -> Result<Vec<Spanned>, SplitError> {
+    let mut kept: Vec<Spanned> = Vec::with_capacity(tokens.len());
+    let mut hoisted: Vec<Spanned> = Vec::new();
+    let mut frames: Vec<Frame> = Vec::new();
+    let mut pending: Option<(FrameKind, String)> = None;
+    let mut depth = 0usize;
+    let mut i = 0;
+    while i < tokens.len() {
+        let token = tokens[i].token();
+        match token {
+            Token::Ident(k)
+                if matches!(k.as_str(), "struct" | "class" | "enum")
+                    && matches!(tokens.get(i + 1).map(Spanned::token), Some(Token::Ident(_))) =>
+            {
+                let Some(Token::Ident(name)) = tokens.get(i + 1).map(Spanned::token) else {
+                    unreachable!("checked above");
+                };
+                let owner = frames.last().filter(|frame| {
+                    frame.kind == FrameKind::Func
+                        || (frame.kind == FrameKind::Type && frame.depth == depth)
+                });
+                if let Some(owner) = owner {
+                    let qualified = format!("{}${name}", owner.name);
+                    let open = tokens[i..]
+                        .iter()
+                        .position(|t| is_punct(t.token(), "{"))
+                        .map(|offset| i + offset)
+                        .ok_or_else(|| SplitError {
+                            line: tokens[i].line(),
+                            message: "expected a body for this type".to_string(),
+                        })?;
+                    let close = closing_brace(tokens, open)?;
+                    let mut block: Vec<Spanned> = tokens[i..=close].to_vec();
+                    block[1] = Spanned::new(Token::Ident(qualified), block[1].line());
+                    if kept
+                        .last()
+                        .is_some_and(|t| is_word(t.token(), &["indirect"]))
+                    {
+                        let modifier = kept.pop();
+                        hoisted.extend(modifier);
+                    }
+                    hoisted.extend(hoist_nested_types(&block)?);
+                    i = close + 1;
+                    continue;
+                }
+                pending = Some((FrameKind::Type, name.clone()));
+            }
+            Token::Ident(k) if k == "extension" => {
+                if let Some(Token::Ident(name)) = tokens.get(i + 1).map(Spanned::token) {
+                    pending = Some((FrameKind::Type, name.clone()));
+                }
+            }
+            Token::Ident(k) if k == "protocol" => {
+                if let Some(Token::Ident(name)) = tokens.get(i + 1).map(Spanned::token) {
+                    pending = Some((FrameKind::Protocol, name.clone()));
+                }
+            }
+            Token::Ident(k)
+                if matches!(k.as_str(), "func" | "init" | "deinit" | "subscript")
+                    && frames.last().is_none_or(|f| f.kind != FrameKind::Protocol) =>
+            {
+                let member = match (k.as_str(), tokens.get(i + 1).map(Spanned::token)) {
+                    ("func", Some(Token::Ident(name))) => name.clone(),
+                    ("func", _) => String::from("$operator"),
+                    (other, _) => other.to_string(),
+                };
+                let name = match frames.last() {
+                    Some(frame) => format!("{}${member}", frame.name),
+                    None => member,
+                };
+                pending = Some((FrameKind::Func, name));
+            }
+            Token::Punct(p) if p == "{" => {
+                depth += 1;
+                if let Some((kind, name)) = pending.take() {
+                    frames.push(Frame { kind, name, depth });
+                }
+            }
+            Token::Punct(p) if p == "}" => {
+                if frames.last().is_some_and(|f| f.depth == depth) {
+                    frames.pop();
+                }
+                depth = depth.saturating_sub(1);
+            }
+            _ => {}
+        }
+        kept.push(tokens[i].clone());
+        i += 1;
+    }
+    kept.extend(hoisted);
+    Ok(kept)
+}
+
 fn hoist_static_operators(tokens: &[Spanned]) -> Result<Vec<Spanned>, SplitError> {
     let mut kept: Vec<Spanned> = Vec::with_capacity(tokens.len());
     let mut hoisted: Vec<Spanned> = Vec::new();
@@ -552,7 +658,8 @@ fn hoist_static_operators(tokens: &[Spanned]) -> Result<Vec<Spanned>, SplitError
 }
 
 pub fn split_items(tokens: &[Spanned]) -> Result<Vec<Item>, SplitError> {
-    let renamed = rename_operator_functions(&hoist_static_operators(&without_modifiers(tokens))?)?;
+    let nested = hoist_nested_types(&without_modifiers(tokens))?;
+    let renamed = rename_operator_functions(&hoist_static_operators(&nested)?)?;
     let (tokens, hoisted) = hoist_static_properties(&renamed)?;
     let tokens = &tokens[..];
     let mut items = Vec::new();
@@ -1549,6 +1656,74 @@ mod tests {
             "f",
         );
         assert_ne!(a, b);
+    }
+
+    fn names(found: &[Item]) -> Vec<String> {
+        found.iter().map(|i| i.name().to_string()).collect()
+    }
+
+    #[test]
+    fn a_nested_type_becomes_an_item_named_after_its_owner() {
+        let found = items(
+            "struct Outer {\n  struct Inner { var x: Int }\n  var i: Inner\n  func f() -> Int { return i.x }\n}",
+        );
+        let all = names(&found);
+        assert!(all.contains(&"Outer".to_string()), "{all:?}");
+        assert!(all.contains(&"Outer$Inner".to_string()), "{all:?}");
+        assert!(all.contains(&"Outer.f".to_string()), "{all:?}");
+        let outer = found.iter().find(|i| i.name() == "Outer").unwrap();
+        let declares_inner = outer
+            .tokens()
+            .windows(2)
+            .any(|w| is_word(w[0].token(), &["struct"]) && is_word(w[1].token(), &["Inner"]));
+        assert!(!declares_inner);
+    }
+
+    #[test]
+    fn the_methods_of_a_nested_type_belong_to_the_nested_type() {
+        let found = items(
+            "struct Outer {\n  struct Inner {\n    var x: Int\n    func double() -> Int { return x * 2 }\n  }\n}",
+        );
+        let all = names(&found);
+        assert!(all.contains(&"Outer$Inner.double".to_string()), "{all:?}");
+        let method = found
+            .iter()
+            .find(|i| i.name() == "Outer$Inner.double")
+            .unwrap();
+        assert_eq!(method.owner(), Some("Outer$Inner"));
+    }
+
+    #[test]
+    fn a_type_nested_two_deep_is_named_after_the_whole_path() {
+        let found = items("struct A {\n  struct B {\n    enum C { case x }\n  }\n}");
+        assert!(names(&found).contains(&"A$B$C".to_string()));
+    }
+
+    #[test]
+    fn a_type_nested_in_an_extension_is_named_after_the_extended_type() {
+        let found = items(
+            "struct Outer { var a: Int }\nextension Outer {\n  struct Extra { var y: Int }\n}",
+        );
+        assert!(names(&found).contains(&"Outer$Extra".to_string()));
+    }
+
+    #[test]
+    fn a_type_declared_in_a_function_is_named_after_the_function() {
+        let found = items(
+            "func work() -> Int {\n  struct Point { var x: Int }\n  return Point(x: 1).x\n}\nstruct S {\n  func go() {\n    enum Mode { case a }\n  }\n}",
+        );
+        let all = names(&found);
+        assert!(all.contains(&"work$Point".to_string()), "{all:?}");
+        assert!(all.contains(&"S$go$Mode".to_string()), "{all:?}");
+    }
+
+    #[test]
+    fn a_protocol_declares_requirements_and_no_nested_type() {
+        let found = items(
+            "protocol P {\n  func f() -> Int\n}\nstruct S: P {\n  struct Q { }\n  func f() -> Int { return 1 }\n}",
+        );
+        assert!(names(&found).contains(&"S$Q".to_string()));
+        assert!(names(&found).contains(&"S.f".to_string()));
     }
 
     #[test]

@@ -33,6 +33,7 @@ pub fn check_func(func: &FuncDecl, sigs: &Signatures) -> CResult<TFunc> {
         sigs,
         scope: {
             let mut scope = sigs.member_scope(
+                func.name(),
                 func.owner(),
                 sig.generics(),
                 sig.bounds(),
@@ -10717,6 +10718,12 @@ impl<'a> FnCx<'a> {
             ExprKind::MemberCall { base, name, args } if self.enum_target(base).is_some() => {
                 self.enum_construct(line, base, name, args, expected)
             }
+            ExprKind::MemberCall { base, name, args }
+                if self.nested_type_of(base, name).is_some() =>
+            {
+                let qualified = self.nested_type_of(base, name).unwrap_or_default();
+                self.call(line, &qualified, args, expected)
+            }
             ExprKind::MemberCall { base, name, args } => {
                 self.method_call(line, base, name, args, expected, None)
             }
@@ -11140,20 +11147,53 @@ impl<'a> FnCx<'a> {
         }
     }
 
+    fn qualified_type(&self, name: &str) -> Option<String> {
+        if !self.sigs.has_nested_types() || self.lookup(name, 0).is_ok() {
+            return None;
+        }
+        self.sigs.qualify(name, &self.scope)
+    }
+
+    fn type_path(&self, expr: &Expr) -> Option<String> {
+        match expr.kind() {
+            ExprKind::Ident(name) if self.lookup(name, expr.line()).is_err() => Some(name.clone()),
+            ExprKind::Member { base, name } => Some(format!("{}.{name}", self.type_path(base)?)),
+            _ => None,
+        }
+    }
+
+    fn nested_type_of(&self, base: &Expr, name: &str) -> Option<String> {
+        if !self.sigs.has_nested_types() {
+            return None;
+        }
+        let path = self.type_path(base)?;
+        self.sigs.qualify(&format!("{path}.{name}"), &self.scope)
+    }
+
     fn enum_target<'e>(&self, base: &'e Expr) -> Option<EnumTarget<'e>> {
         match base.kind() {
             ExprKind::Ident(name) if self.lookup(name, base.line()).is_err() => {
-                self.sigs.enum_def(name).map(|def| EnumTarget {
+                let name = self.qualified_type(name).unwrap_or_else(|| name.clone());
+                self.sigs.enum_def(&name).map(|def| EnumTarget {
                     def,
                     explicit: None,
-                    name: name.clone(),
+                    name,
                 })
             }
             ExprKind::GenericName { name, type_args } => {
-                self.sigs.enum_def(name).map(|def| EnumTarget {
+                let name = self.qualified_type(name).unwrap_or_else(|| name.clone());
+                self.sigs.enum_def(&name).map(|def| EnumTarget {
                     def,
                     explicit: Some(type_args.as_slice()),
-                    name: name.clone(),
+                    name,
+                })
+            }
+            ExprKind::Member { base: outer, name } => {
+                let qualified = self.nested_type_of(outer, name)?;
+                self.sigs.enum_def(&qualified).map(|def| EnumTarget {
+                    def,
+                    explicit: None,
+                    name: qualified,
                 })
             }
             _ => None,
@@ -11926,6 +11966,8 @@ impl<'a> FnCx<'a> {
             return self.character_conversion(line, args);
         }
         let sigs = self.sigs;
+        let type_callee = self.qualified_type(callee);
+        let callee = type_callee.as_deref().unwrap_or(callee);
         if let Some(receiver) = self.lookup("self", line).ok()
             && (sigs.resolve_method(receiver.ty, callee).is_some()
                 || sigs
@@ -12377,6 +12419,8 @@ impl<'a> FnCx<'a> {
         if matches!(callee, ARRAY | DICTIONARY | SET) {
             return self.collection_init(line, callee, Some(type_args), args, expected);
         }
+        let type_callee = self.qualified_type(callee);
+        let callee = type_callee.as_deref().unwrap_or(callee);
         let is_type =
             self.sigs.struct_def(callee).is_some() || self.sigs.enum_def(callee).is_some();
         if is_type && self.sigs.has_init(callee) {
@@ -13032,6 +13076,75 @@ mod tests {
         )
         .unwrap();
         assert!(funcs.iter().any(|f| f.name() == "main"));
+    }
+
+    #[test]
+    fn a_nested_type_is_named_through_its_owner_and_inside_it() {
+        let funcs = check_all(
+            "struct Outer {\nstruct Inner { var x: Int }\nvar i: Inner\n}\nfunc main() {\nlet o = Outer(i: Outer.Inner(x: 1))\nlet j: Outer.Inner = o.i\nprint(j.x)\n}",
+        )
+        .unwrap();
+        assert!(funcs.iter().any(|f| f.name() == "main"));
+    }
+
+    #[test]
+    fn a_nested_type_is_not_visible_outside_its_owner_by_its_short_name() {
+        let (_, message) = rejected_at(
+            "struct Outer {\nstruct Inner { var x: Int }\nvar i: Inner\n}\nfunc main() {\nlet j = Inner(x: 1)\nprint(j.x)\n}",
+        );
+        assert!(message.contains("Inner"), "{message}");
+    }
+
+    #[test]
+    fn a_nested_enum_has_cases_that_are_named_through_the_owner() {
+        let funcs = check_all(
+            "struct Outer {\nenum Mode { case fast\ncase slow }\nvar m: Mode\n}\nfunc main() {\nlet o = Outer(m: .fast)\nlet p = Outer(m: Outer.Mode.slow)\nswitch o.m {\ncase .fast: print(1)\ncase .slow: print(2)\n}\nprint(p.m == Outer.Mode.slow)\n}",
+        )
+        .unwrap();
+        assert!(funcs.iter().any(|f| f.name() == "main"));
+    }
+
+    #[test]
+    fn types_nested_in_each_other_and_in_an_extension_are_found() {
+        let funcs = check_all(
+            "struct A {\nstruct B {\nstruct C { var n: Int }\nvar c: C\n}\nvar b: B\n}\nextension A {\nstruct D { var d: B }\n}\nfunc main() {\nlet a = A(b: A.B(c: A.B.C(n: 5)))\nlet d = A.D(d: a.b)\nprint(d.d.c.n)\n}",
+        )
+        .unwrap();
+        assert!(funcs.iter().any(|f| f.name() == "main"));
+    }
+
+    #[test]
+    fn a_nested_type_hides_a_top_level_type_of_the_same_name_inside_its_owner() {
+        let funcs = check_all(
+            "struct Item { var top: Int }\nstruct Bag {\nstruct Item { var inner: Int }\nvar item: Item\n}\nfunc main() {\nlet b = Bag(item: Bag.Item(inner: 1))\nlet t = Item(top: 2)\nprint(b.item.inner + t.top)\n}",
+        )
+        .unwrap();
+        assert!(funcs.iter().any(|f| f.name() == "main"));
+    }
+
+    #[test]
+    fn a_type_declared_in_a_function_is_local_to_it() {
+        let funcs = check_all(
+            "func work() -> Int {\nstruct Point { var x: Int }\nenum Axis { case h\ncase v }\nlet p = Point(x: 4)\nlet a = Axis.h\nif a == .h { return p.x }\nreturn 0\n}\nfunc main() {\nprint(work())\n}",
+        )
+        .unwrap();
+        assert!(funcs.iter().any(|f| f.name() == "work"));
+        let (_, message) = rejected_at(
+            "func work() {\nstruct Point { var x: Int }\nprint(Point(x: 1).x)\n}\nfunc main() {\nlet p = Point(x: 1)\nprint(p.x)\n}",
+        );
+        assert!(message.contains("Point"), "{message}");
+    }
+
+    #[test]
+    fn a_type_nested_in_a_generic_type_must_not_use_its_type_parameter() {
+        let funcs = check_all(
+            "struct Box<T> {\nstruct Tag { var n: Int }\nvar v: T\nvar t: Tag\n}\nfunc main() {\nlet b = Box(v: 1, t: Box.Tag(n: 2))\nprint(b.t.n)\n}",
+        )
+        .unwrap();
+        assert!(funcs.iter().any(|f| f.name() == "main"));
+        let (_, message) =
+            rejected_at("struct Box<T> {\nstruct Tag { var n: T }\nvar v: T\n}\nfunc main() { }");
+        assert!(message.contains('T'), "{message}");
     }
 
     #[test]

@@ -8715,3 +8715,33 @@ fn an_operator_in_the_addition_group_mixes_with_plus_and_minus() {
     let source = "infix operator <+>: AdditionPrecedence\nfunc <+>(a: Int, b: Int) -> Int { return a * 10 + b }\nfunc main() {\n  print(1 + 2 <+> 3)\n  print(1 <+> 2 + 3)\n}";
     assert_eq!(run(source), "33\n15\n");
 }
+
+#[test]
+fn a_nested_struct_has_members_and_methods_of_its_own() {
+    let source = "struct Outer {\n  struct Inner {\n    var x: Int\n    func double() -> Int { return x * 2 }\n  }\n  var i: Inner\n  func total() -> Int { return i.double() + 1 }\n}\nfunc main() {\n  let o = Outer(i: Outer.Inner(x: 5))\n  print(o.total())\n  print(o.i.double())\n}";
+    assert_eq!(run(source), "11\n10\n");
+}
+
+#[test]
+fn a_nested_enum_works_in_a_switch_and_through_its_owner() {
+    let source = "struct Machine {\n  enum State {\n    case idle\n    case running(Int)\n  }\n  var state: State\n  func describe() -> Int {\n    switch state {\n    case .idle: return 0\n    case .running(let n): return n\n    }\n  }\n}\nfunc main() {\n  print(Machine(state: .running(7)).describe())\n  print(Machine(state: Machine.State.idle).describe())\n}";
+    assert_eq!(run(source), "7\n0\n");
+}
+
+#[test]
+fn a_nested_class_and_a_nested_protocol_conformance_work() {
+    let source = "protocol Shape {\n  func area() -> Int\n}\nstruct Shapes {\n  struct Square: Shape {\n    var side: Int\n    func area() -> Int { return side * side }\n  }\n  class Counter {\n    var n: Int\n    func bump() -> Int {\n      n += 1\n      return n\n    }\n  }\n}\nfunc total<T: Shape>(_ s: T) -> Int { return s.area() }\nfunc main() {\n  print(total(Shapes.Square(side: 3)))\n  let s: Shape = Shapes.Square(side: 2)\n  print(s.area())\n  let c = Shapes.Counter(n: 0)\n  print(c.bump() + c.bump())\n}";
+    assert_eq!(run(source), "9\n4\n3\n");
+}
+
+#[test]
+fn a_type_nested_in_an_extension_and_a_local_type_work() {
+    let source = "struct Base {\n  var a: Int\n}\nextension Base {\n  struct Extra {\n    var b: Int\n    func sum(_ base: Base) -> Int { return b + base.a }\n  }\n  func extra() -> Extra { return Extra(b: 10) }\n}\nfunc local() -> Int {\n  struct Pair {\n    var l: Int\n    var r: Int\n    func plus() -> Int { return l + r }\n  }\n  return Pair(l: 3, r: 4).plus()\n}\nfunc main() {\n  let b = Base(a: 1)\n  print(b.extra().sum(b))\n  print(local())\n}";
+    assert_eq!(run(source), "11\n7\n");
+}
+
+#[test]
+fn a_local_type_in_a_method_may_use_the_types_around_it() {
+    let source = "struct Outer {\n  struct Inner {\n    var n: Int\n  }\n  func make() -> Int {\n    struct Wrap {\n      var i: Inner\n    }\n    return Wrap(i: Inner(n: 8)).i.n\n  }\n}\nfunc main() {\n  print(Outer().make())\n}";
+    assert_eq!(run(source), "8\n");
+}

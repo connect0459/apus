@@ -223,6 +223,7 @@ fn optional_decl() -> EnumDecl {
     .with_generics(vec!["Wrapped".to_string()])
 }
 
+pub const CONTEXT_MARK: &str = "$owner:";
 pub const ANY: &str = "Any";
 pub const ERROR: &str = "Error";
 pub const RESULT: &str = "$Result";
@@ -345,6 +346,14 @@ fn basic_type(name: &str) -> Option<Ty> {
         "String" => Some(Ty::Str),
         "Character" => Some(Ty::Char),
         _ => None,
+    }
+}
+
+fn shown_name(name: &str) -> String {
+    if name.starts_with('$') {
+        name.to_string()
+    } else {
+        name.replace('$', ".")
     }
 }
 
@@ -656,6 +665,7 @@ struct Conditional {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Signatures {
     funcs: HashMap<String, FuncSig>,
+    nested: bool,
     operators: Vec<(String, Vec<Ty>, String)>,
     struct_defs: Vec<StructDecl>,
     struct_def_ids: HashMap<String, usize>,
@@ -673,6 +683,7 @@ impl Signatures {
     pub fn collect(decls: &[Decl]) -> CResult<Self> {
         let mut sigs = Self {
             funcs: HashMap::new(),
+            nested: false,
             operators: Vec::new(),
             struct_defs: Vec::new(),
             struct_def_ids: HashMap::new(),
@@ -736,6 +747,11 @@ impl Signatures {
                 Decl::Func(_) | Decl::Protocol(_) | Decl::Extension(_) => {}
             }
         }
+        sigs.nested = sigs
+            .struct_def_ids
+            .keys()
+            .chain(sigs.enum_def_ids.keys())
+            .any(|name| name.find('$').is_some_and(|at| at > 0));
         sigs.validate_protocol_names()?;
         for (def, decl) in sigs.enum_defs.clone().iter().enumerate() {
             if decl.generics().is_empty() {
@@ -1293,6 +1309,7 @@ impl Signatures {
 
     fn type_scope(
         &self,
+        owner: &str,
         decl_generics: &[String],
         bounds: &[Vec<String>],
         args: &[Ty],
@@ -1302,6 +1319,7 @@ impl Signatures {
             .cloned()
             .zip(args.iter().copied())
             .collect();
+        scope.push((format!("{CONTEXT_MARK}{owner}"), Ty::Void));
         for (index, name) in decl_generics.iter().enumerate() {
             let Some(arg) = args.get(index) else { continue };
             for protocol in bounds.get(index).map_or(&[][..], Vec::as_slice) {
@@ -1348,6 +1366,7 @@ impl Signatures {
 
     pub fn member_scope(
         &self,
+        context: &str,
         owner: Option<&str>,
         generics: &[String],
         bounds: &[Vec<String>],
@@ -1355,6 +1374,10 @@ impl Signatures {
         line: u32,
     ) -> CResult<Vec<(String, Ty)>> {
         let mut scope = self.scope_for(generics, bounds);
+        scope.push((
+            format!("{CONTEXT_MARK}{}", context.replace('.', "$")),
+            Ty::Void,
+        ));
         for (index, ty) in fixed {
             if let Some(entry) = scope.iter_mut().find(|(name, _)| *name == generics[*index]) {
                 entry.1 = *ty;
@@ -2132,7 +2155,14 @@ impl Signatures {
             owner_ty =
                 Some(self.owner_instance(name, args, &generics[..owner_count], func.line())?);
         }
-        let mut scope = self.member_scope(func.owner(), &generics, &bounds, &fixed, func.line())?;
+        let mut scope = self.member_scope(
+            func.name(),
+            func.owner(),
+            &generics,
+            &bounds,
+            &fixed,
+            func.line(),
+        )?;
         let mut rewrites: Vec<(Ty, Ty)> = Vec::new();
         let mut projected_bounds: Vec<(Ty, Vec<String>)> = Vec::new();
         for requirement in func.context().iter().filter(|r| own_projection(r.name())) {
@@ -2644,6 +2674,39 @@ impl Signatures {
         }
     }
 
+    fn is_declared_type(&self, name: &str) -> bool {
+        self.struct_def_ids.contains_key(name) || self.enum_def_ids.contains_key(name)
+    }
+
+    pub fn has_nested_types(&self) -> bool {
+        self.nested
+    }
+
+    pub fn qualify(&self, name: &str, scope: &Scope) -> Option<String> {
+        if !self.nested {
+            return None;
+        }
+        let normalized = name.replace('.', "$");
+        for context in scope
+            .iter()
+            .rev()
+            .filter_map(|(entry, _)| entry.strip_prefix(CONTEXT_MARK))
+        {
+            let mut prefix = context;
+            loop {
+                let candidate = format!("{prefix}${normalized}");
+                if self.is_declared_type(&candidate) {
+                    return Some(candidate);
+                }
+                match prefix.rfind('$') {
+                    Some(at) if at > 0 => prefix = &prefix[..at],
+                    _ => break,
+                }
+            }
+        }
+        (normalized != name && self.is_declared_type(&normalized)).then_some(normalized)
+    }
+
     pub fn resolve_type(&self, tr: &TypeRef, scope: &Scope, line: u32) -> CResult<Ty> {
         let name = tr.name();
         let args_given = !tr.args().is_empty();
@@ -2684,6 +2747,8 @@ impl Signatures {
         if let Some(ty) = Ty::from_builtin_name(name) {
             return self.reject_args(args_given, name, line).map(|()| ty);
         }
+        let qualified = self.qualify(name, scope);
+        let name = qualified.as_deref().unwrap_or(name);
         if let Some(def) = self.struct_def_ids.get(name).copied() {
             let args =
                 self.resolve_args(tr, self.struct_defs[def].generics().len(), scope, line)?;
@@ -2846,7 +2911,7 @@ impl Signatures {
         let bounds: Vec<Vec<String>> = (0..decl.generics().len())
             .map(|i| self.expanded_bound(decl.bound(i)))
             .collect();
-        let own_scope = self.type_scope(decl.generics(), &bounds, args);
+        let own_scope = self.type_scope(decl.name(), decl.generics(), &bounds, args);
         let at = if line == 0 { decl.line() } else { line };
         let mut fields: Vec<FieldSig> = Vec::new();
         let mut parent = None;
@@ -3166,7 +3231,7 @@ impl Signatures {
         let bounds: Vec<Vec<String>> = (0..decl.generics().len())
             .map(|i| self.expanded_bound(decl.bound(i)))
             .collect();
-        let own_scope = self.type_scope(decl.generics(), &bounds, args);
+        let own_scope = self.type_scope(decl.name(), decl.generics(), &bounds, args);
         let at = if line == 0 { decl.line() } else { line };
         let mut cases: Vec<CaseSig> = Vec::new();
         for case in decl.cases() {
@@ -3426,10 +3491,10 @@ impl Signatures {
             }
             Ty::Struct(id) | Ty::Class(id) => self
                 .struct_sig(id)
-                .map_or_else(String::new, |s| s.name.clone()),
+                .map_or_else(String::new, |s| shown_name(&s.name)),
             Ty::Enum(id) => self
                 .enum_sig(id)
-                .map_or_else(String::new, |e| e.name.clone()),
+                .map_or_else(String::new, |e| shown_name(&e.name)),
             Ty::Func(_) => "function".to_string(),
             Ty::Tag(index) => self
                 .instances
