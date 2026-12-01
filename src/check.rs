@@ -31,13 +31,17 @@ pub fn check_func(func: &FuncDecl, sigs: &Signatures) -> CResult<TFunc> {
     })?;
     let mut cx = FnCx {
         sigs,
-        scope: sigs.member_scope(
-            func.owner(),
-            sig.generics(),
-            sig.bounds(),
-            sig.fixed(),
-            func.line(),
-        )?,
+        scope: {
+            let mut scope = sigs.member_scope(
+                func.owner(),
+                sig.generics(),
+                sig.bounds(),
+                sig.fixed(),
+                func.line(),
+            )?;
+            Signatures::apply_rewrites(&mut scope, sig.rewrites());
+            scope
+        },
         expected: None,
         ret: sig.ret(),
         locals: Vec::new(),
@@ -66,6 +70,8 @@ pub fn check_func(func: &FuncDecl, sigs: &Signatures) -> CResult<TFunc> {
         try_depth: 0,
         prelude: Vec::new(),
         handlers: vec![Handler::Function],
+        rewrites: sig.rewrites().to_vec(),
+        extra_bounds: sig.projected_bounds().to_vec(),
         defers: Vec::new(),
     };
     let receiver = sig.has_receiver();
@@ -490,6 +496,8 @@ fn synthetic_cx<'a>(sigs: &'a Signatures, name: &str, ret: Ty) -> FnCx<'a> {
         try_depth: 0,
         prelude: Vec::new(),
         handlers: Vec::new(),
+        rewrites: Vec::new(),
+        extra_bounds: Vec::new(),
         defers: Vec::new(),
     }
 }
@@ -2783,6 +2791,8 @@ struct FnCx<'a> {
     try_depth: usize,
     prelude: Vec<TStmt>,
     handlers: Vec<Handler>,
+    rewrites: Vec<(Ty, Ty)>,
+    extra_bounds: Vec<(Ty, Vec<String>)>,
     defers: Vec<Vec<Vec<Stmt>>>,
 }
 
@@ -2892,7 +2902,15 @@ impl<'a> FnCx<'a> {
     fn bound_of(&self, ty: Ty) -> Vec<String> {
         match ty {
             Ty::Param(index) => self.bounds.get(index).cloned().unwrap_or_default(),
-            Ty::Assoc(_) => self.sigs.assoc_bounds(ty),
+            Ty::Assoc(_) => {
+                let mut bound = self.sigs.assoc_bounds(ty);
+                for (assoc, more) in &self.extra_bounds {
+                    if *assoc == ty {
+                        bound.extend(more.iter().cloned());
+                    }
+                }
+                bound
+            }
             _ => Vec::new(),
         }
     }
@@ -7556,6 +7574,8 @@ impl<'a> FnCx<'a> {
             try_depth: 0,
             prelude: Vec::new(),
             handlers: Vec::new(),
+            rewrites: self.rewrites.clone(),
+            extra_bounds: self.extra_bounds.clone(),
             defers: Vec::new(),
         }
     }
@@ -8105,7 +8125,8 @@ impl<'a> FnCx<'a> {
                 )?
             }
         };
-        if let Some((ty, protocol)) = sigs.unsatisfied_bound(sig.bounds(), &type_args, &self.bounds)
+        if let Some((ty, protocol)) =
+            sigs.unsatisfied_bound(sig.bounds(), &type_args, &self.bounds, &self.extra_bounds)
         {
             return Err(CheckError::at(
                 line,
@@ -11580,14 +11601,14 @@ impl<'a> FnCx<'a> {
         let mut checked = vec![receiver];
         for (arg, param) in args.iter().zip(params) {
             self.expect_label(line, arg, param.label())?;
-            let wanted = sigs.subst(param.ty(), &[ty], &self.scope, line)?;
+            let wanted = sigs.subst_with(param.ty(), &[ty], &self.scope, &self.rewrites, line)?;
             if !sigs.has_param(wanted) {
                 self.expected = Some(wanted);
             }
             let value = self.value(arg.value())?;
             checked.push(self.coerce(line, wanted, value)?);
         }
-        let ret = sigs.subst(requirement.ret(), &[ty], &self.scope, line)?;
+        let ret = sigs.subst_with(requirement.ret(), &[ty], &self.scope, &self.rewrites, line)?;
         Ok(TExpr::Witness {
             protocol: protocol.name().to_string(),
             method: name.to_string(),
@@ -12305,7 +12326,8 @@ impl<'a> FnCx<'a> {
                 context,
             )?
         };
-        if let Some((ty, protocol)) = sigs.unsatisfied_bound(sig.bounds(), &type_args, &self.bounds)
+        if let Some((ty, protocol)) =
+            sigs.unsatisfied_bound(sig.bounds(), &type_args, &self.bounds, &self.extra_bounds)
         {
             return Err(CheckError::at(
                 line,
@@ -12315,9 +12337,18 @@ impl<'a> FnCx<'a> {
                 ),
             ));
         }
+        if let Some(message) =
+            sigs.unsatisfied_projection(sig, &type_args, &self.bounds, &self.extra_bounds)
+        {
+            return Err(CheckError::at(
+                line,
+                format!("{message}, required by '{callee}'"),
+            ));
+        }
         let mut args = Vec::with_capacity(checked.len());
         for ((pattern, param), value) in patterns.iter().zip(sig.params()).zip(checked) {
-            let wanted = sigs.subst(*pattern, &type_args, &self.scope, line)?;
+            let wanted =
+                sigs.subst_with(*pattern, &type_args, &self.scope, &self.rewrites, line)?;
             if param.is_inout() {
                 let held = sigs.cell_value(value.ty()).unwrap_or(value.ty());
                 self.expect(line, wanted, held)?;
@@ -12326,7 +12357,7 @@ impl<'a> FnCx<'a> {
                 args.push(self.coerce(line, wanted, value)?);
             }
         }
-        let ret = sigs.subst(sig.ret(), &type_args, &self.scope, line)?;
+        let ret = sigs.subst_with(sig.ret(), &type_args, &self.scope, &self.rewrites, line)?;
         Ok(TExpr::Call {
             callee: callee.to_string(),
             type_args,
@@ -12815,6 +12846,76 @@ mod tests {
         .unwrap();
         let body = format!("{:?}", funcs.iter().find(|f| f.name() == "g").unwrap());
         assert_eq!(body.matches("Fatal error: d").count(), 2);
+    }
+
+    const BAGS: &str = "protocol Holder { associatedtype Item }\nstruct IntBag: Holder { typealias Item = Int }\nstruct TextBag: Holder { typealias Item = String }\nstruct NestBag: Holder { typealias Item = IntBag }\n";
+
+    fn bags(rest: &str) -> String {
+        format!("{BAGS}{rest}")
+    }
+
+    #[test]
+    fn a_same_type_requirement_on_an_associated_type_makes_it_that_type() {
+        let funcs = check_all(&bags(
+            "func f<H: Holder>(_ h: H, _ x: H.Item) -> Int where H.Item == Int {\nreturn x + 1\n}\nfunc main() {\nprint(f(IntBag(), 3))\n}",
+        ))
+        .unwrap();
+        assert!(funcs.iter().any(|f| f.name() == "f"));
+    }
+
+    #[test]
+    fn a_same_type_requirement_must_hold_for_the_type_argument() {
+        let (line, message) = rejected_at(&bags(
+            "func f<H: Holder>(_ h: H, _ x: H.Item) -> Int where H.Item == Int {\nreturn x + 1\n}\nfunc main() {\nprint(f(TextBag(), 3))\n}",
+        ));
+        assert_eq!(line, 9);
+        assert!(message.contains("associated type"), "{message}");
+    }
+
+    #[test]
+    fn a_conformance_requirement_on_an_associated_type_enables_its_operators() {
+        let funcs = check_all(&bags(
+            "func same<H: Holder>(_ h: H, _ x: H.Item, _ y: H.Item) -> Bool where H.Item: Equatable {\nreturn x == y\n}\nfunc main() {\nprint(same(IntBag(), 1, 1))\n}",
+        ))
+        .unwrap();
+        assert!(funcs.iter().any(|f| f.name() == "same"));
+    }
+
+    #[test]
+    fn a_conformance_requirement_on_an_associated_type_must_hold_for_the_type_argument() {
+        let (_, message) = rejected_at(&bags(
+            "struct Plain { var n: Int }\nstruct PlainBag: Holder { typealias Item = Plain }\nfunc same<H: Holder>(_ h: H, _ x: H.Item, _ y: H.Item) -> Bool where H.Item: Equatable {\nreturn x == y\n}\nfunc main() {\nprint(same(PlainBag(), Plain(n: 1), Plain(n: 1)))\n}",
+        ));
+        assert!(message.contains("Equatable"), "{message}");
+    }
+
+    #[test]
+    fn without_the_requirement_an_associated_type_has_no_operators() {
+        let (_, message) = rejected_at(&bags(
+            "func same<H: Holder>(_ h: H, _ x: H.Item, _ y: H.Item) -> Bool {\nreturn x == y\n}\nfunc main() { }",
+        ));
+        assert!(
+            message.contains("Equatable") || message.contains("constraint"),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn two_associated_types_may_be_required_to_be_the_same() {
+        let funcs = check_all(&bags(
+            "func both<A: Holder, B: Holder>(_ a: A, _ b: B, _ x: A.Item, _ y: B.Item) -> Bool where A.Item == B.Item, A.Item: Equatable {\nreturn x == y\n}\nfunc main() {\nprint(both(IntBag(), IntBag(), 1, 1))\n}",
+        ))
+        .unwrap();
+        assert!(funcs.iter().any(|f| f.name() == "both"));
+    }
+
+    #[test]
+    fn an_associated_type_of_an_associated_type_may_be_constrained() {
+        let funcs = check_all(&bags(
+            "protocol Wrap { associatedtype Inner: Holder }\nstruct W: Wrap { typealias Inner = IntBag }\nfunc f<T: Wrap>(_ w: T, _ x: T.Inner.Item) -> Int where T.Inner.Item == Int {\nreturn x\n}\nfunc main() {\nprint(f(W(), 2))\n}",
+        ))
+        .unwrap();
+        assert!(funcs.iter().any(|f| f.name() == "f"));
     }
 
     #[test]

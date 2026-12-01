@@ -415,11 +415,21 @@ pub struct FuncSig {
     receiver: bool,
     mutating: bool,
     thrown: Option<Ty>,
+    rewrites: Vec<(Ty, Ty)>,
+    projected_bounds: Vec<(Ty, Vec<String>)>,
 }
 
 impl FuncSig {
     pub fn throws(&self) -> Option<Ty> {
         self.thrown
+    }
+
+    pub fn rewrites(&self) -> &[(Ty, Ty)] {
+        &self.rewrites
+    }
+
+    pub fn projected_bounds(&self) -> &[(Ty, Vec<String>)] {
+        &self.projected_bounds
     }
 
     pub fn new(
@@ -437,6 +447,8 @@ impl FuncSig {
             receiver: false,
             mutating: false,
             thrown: None,
+            rewrites: Vec::new(),
+            projected_bounds: Vec::new(),
         }
     }
 
@@ -1560,6 +1572,7 @@ impl Signatures {
         bounds: &[Vec<String>],
         type_args: &[Ty],
         caller_bounds: &[Vec<String>],
+        extras: &[(Ty, Vec<String>)],
     ) -> Option<(Ty, String)> {
         for (bound, ty) in bounds.iter().zip(type_args) {
             for protocol in bound {
@@ -1567,7 +1580,12 @@ impl Signatures {
                     Ty::Param(index) => caller_bounds
                         .get(*index)
                         .is_some_and(|have| bound_includes(have, protocol)),
-                    Ty::Assoc(_) => bound_includes(&self.assoc_bounds(*ty), protocol),
+                    Ty::Assoc(_) => {
+                        bound_includes(&self.assoc_bounds(*ty), protocol)
+                            || extras
+                                .iter()
+                                .any(|(t, bound)| t == ty && bound_includes(bound, protocol))
+                    }
                     other => self.conforms_in(*other, protocol, caller_bounds),
                 };
                 if !holds {
@@ -1588,7 +1606,7 @@ impl Signatures {
         if args.iter().any(|a| self.has_param(*a)) {
             return Ok(());
         }
-        match self.unsatisfied_bound(bounds, args, &[]) {
+        match self.unsatisfied_bound(bounds, args, &[], &[]) {
             Some((ty, protocol)) => Err(CheckError::at(
                 line,
                 format!(
@@ -2017,7 +2035,11 @@ impl Signatures {
             .as_ref()
             .map_or(0, |(_, owner_generics)| owner_generics.len());
         let mut fixed: Vec<(usize, Ty)> = Vec::new();
-        for requirement in func.context() {
+        let own_projection = |name: &str| {
+            name.split_once('.')
+                .is_some_and(|(base, _)| generics[owner_count..].iter().any(|g| g == base))
+        };
+        for requirement in func.context().iter().filter(|r| !own_projection(r.name())) {
             let Some(index) = generics[..owner_count]
                 .iter()
                 .position(|g| g == requirement.name())
@@ -2074,7 +2096,42 @@ impl Signatures {
             owner_ty =
                 Some(self.owner_instance(name, args, &generics[..owner_count], func.line())?);
         }
-        let scope = self.member_scope(func.owner(), &generics, &bounds, &fixed, func.line())?;
+        let mut scope = self.member_scope(func.owner(), &generics, &bounds, &fixed, func.line())?;
+        let mut rewrites: Vec<(Ty, Ty)> = Vec::new();
+        let mut projected_bounds: Vec<(Ty, Vec<String>)> = Vec::new();
+        for requirement in func.context().iter().filter(|r| own_projection(r.name())) {
+            let Some(target) = scope
+                .iter()
+                .find(|(name, _)| name == requirement.name())
+                .map(|(_, ty)| *ty)
+            else {
+                return Err(CheckError::at(
+                    func.line(),
+                    format!(
+                        "'{}' is not an associated type of a constraint of this function",
+                        requirement.name()
+                    ),
+                ));
+            };
+            match requirement.constraint() {
+                Constraint::Conforms(names) => {
+                    for name in names {
+                        self.require_protocol(name, func.line())?;
+                    }
+                    projected_bounds.push((target, self.expanded_bound(names)));
+                }
+                Constraint::SameType(other) => {
+                    let to = self.resolve_type(other, &scope, func.line())?;
+                    if to != target {
+                        rewrites.push((target, to));
+                    }
+                }
+            }
+        }
+        Self::apply_rewrites(&mut scope, &rewrites);
+        for (ty, _) in &mut projected_bounds {
+            *ty = Self::rewritten(*ty, &rewrites);
+        }
         let receiver = owner_ty.filter(|_| !func.is_init() && !func.is_static());
         let receiver_param = receiver.map(|ty| match ty {
             Ty::Enum(id) if func.is_mutating() => self.enum_cell(id),
@@ -2123,6 +2180,8 @@ impl Signatures {
             ret,
             receiver: receiver.is_some(),
             mutating: func.is_mutating() && !receiver.is_some_and(Ty::is_class),
+            rewrites,
+            projected_bounds,
         };
         if self.funcs.insert(func.name().to_string(), sig).is_some() {
             let kind = if func.is_init() {
@@ -3655,13 +3714,25 @@ impl Signatures {
     }
 
     pub fn subst(&self, ty: Ty, args: &[Ty], scope: &Scope, line: u32) -> CResult<Ty> {
+        self.subst_with(ty, args, scope, &[], line)
+    }
+
+    pub fn subst_with(
+        &self,
+        ty: Ty,
+        args: &[Ty],
+        scope: &Scope,
+        rewrites: &[(Ty, Ty)],
+        line: u32,
+    ) -> CResult<Ty> {
         if let Ty::Assoc(packed) = ty {
             let (index, ids) = Ty::assoc_parts(packed);
             let base = args
                 .get(index)
                 .copied()
                 .ok_or_else(|| CheckError::at(line, "internal error: unbound type parameter"))?;
-            return self.project(base, &ids, line);
+            let projected = self.project(base, &ids, line)?;
+            return Ok(Self::rewritten(projected, rewrites));
         }
         if let Ty::Param(index) = ty {
             return args
@@ -3672,9 +3743,9 @@ impl Signatures {
         if let Some((params, ret)) = self.func_parts(ty) {
             let params = params
                 .iter()
-                .map(|p| self.subst(*p, args, scope, line))
+                .map(|p| self.subst_with(*p, args, scope, rewrites, line))
                 .collect::<CResult<Vec<_>>>()?;
-            let ret = self.subst(ret, args, scope, line)?;
+            let ret = self.subst_with(ret, args, scope, rewrites, line)?;
             return Ok(self.func_ty(params, ret));
         }
         let Some((kind, def, inner)) = self.origin_of(ty) else {
@@ -3685,7 +3756,7 @@ impl Signatures {
         }
         let substituted = inner
             .iter()
-            .map(|a| self.subst(*a, args, scope, line))
+            .map(|a| self.subst_with(*a, args, scope, rewrites, line))
             .collect::<CResult<Vec<_>>>()?;
         match kind {
             Kind::Struct => {
@@ -3697,6 +3768,69 @@ impl Signatures {
                 Ok(self.enum_ty(id))
             }
         }
+    }
+
+    pub fn apply_rewrites(scope: &mut [(String, Ty)], rewrites: &[(Ty, Ty)]) {
+        for entry in scope.iter_mut() {
+            entry.1 = Self::rewritten(entry.1, rewrites);
+        }
+    }
+
+    pub fn unsatisfied_projection(
+        &self,
+        sig: &FuncSig,
+        type_args: &[Ty],
+        caller_bounds: &[Vec<String>],
+        extras: &[(Ty, Vec<String>)],
+    ) -> Option<String> {
+        for (assoc, protocols) in &sig.projected_bounds {
+            let Ok(actual) = self.subst(*assoc, type_args, &[], 0) else {
+                continue;
+            };
+            for protocol in protocols {
+                let holds = match actual {
+                    Ty::Param(index) => caller_bounds
+                        .get(index)
+                        .is_some_and(|have| bound_includes(have, protocol)),
+                    Ty::Assoc(_) => {
+                        bound_includes(&self.assoc_bounds(actual), protocol)
+                            || extras
+                                .iter()
+                                .any(|(ty, bound)| *ty == actual && bound_includes(bound, protocol))
+                    }
+                    other => self.conforms_in(other, protocol, caller_bounds),
+                };
+                if !holds {
+                    return Some(format!(
+                        "type '{}' does not conform to the protocol '{protocol}' required of its associated type",
+                        self.type_name(actual)
+                    ));
+                }
+            }
+        }
+        for (from, to) in &sig.rewrites {
+            let (Ok(left), Ok(right)) = (
+                self.subst(*from, type_args, &[], 0),
+                self.subst(*to, type_args, &[], 0),
+            ) else {
+                continue;
+            };
+            if left != right {
+                return Some(format!(
+                    "the associated type '{}' is not the same type as '{}'",
+                    self.type_name(left),
+                    self.type_name(right)
+                ));
+            }
+        }
+        None
+    }
+
+    fn rewritten(ty: Ty, rewrites: &[(Ty, Ty)]) -> Ty {
+        rewrites
+            .iter()
+            .find(|(from, _)| *from == ty)
+            .map_or(ty, |(_, to)| *to)
     }
 
     pub fn layouts(&self) -> Vec<TStruct> {

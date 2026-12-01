@@ -457,9 +457,9 @@ impl Parser<'_> {
     fn where_requirements(&mut self) -> PResult<Vec<WhereRequirement>> {
         let mut found = Vec::new();
         loop {
-            let name = self.name()?;
-            if self.is_punct(".") {
-                return self.fail("a requirement on an associated type is not supported yet");
+            let mut name = self.name()?;
+            while self.eat_punct(".") {
+                name = format!("{name}.{}", self.name()?);
             }
             if self.eat_punct("==") {
                 let ty = self.type_ref()?;

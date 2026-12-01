@@ -8653,3 +8653,28 @@ fn a_binding_must_satisfy_the_constraints_of_its_associated_type() {
     let message = build_error(&source);
     assert!(message.contains("does not conform"), "{message}");
 }
+
+#[test]
+fn a_conformance_requirement_on_an_associated_type_offers_its_requirements() {
+    let source = holders(
+        "func total<H: Free>(_ h: H, _ x: H.Item, _ y: H.Item) -> Int where H.Item: Shape {\n  return x.area() + y.area()\n}\nfunc main() {\n  print(total(Loose(), Sq(n: 3), Sq(n: 4)))\n}",
+    );
+    assert_eq!(run(&source), "7\n");
+}
+
+#[test]
+fn a_conformance_requirement_on_an_associated_type_must_hold_where_the_function_is_called() {
+    let source = holders(
+        "struct Plain: Free {\n  typealias Item = Other\n}\nfunc total<H: Free>(_ h: H, _ x: H.Item) -> Int where H.Item: Shape {\n  return x.area()\n}\nfunc main() {\n  print(total(Plain(), Other(n: 1)))\n}",
+    );
+    let message = build_error(&source);
+    assert!(message.contains("Shape"), "{message}");
+}
+
+#[test]
+fn a_same_type_requirement_fixes_an_associated_type_in_a_generic_function() {
+    let source = holders(
+        "func doubled<H: Free>(_ h: H, _ x: H.Item) -> Int where H.Item == Sq {\n  return x.area() * 2\n}\nfunc main() {\n  print(doubled(Loose(), Sq(n: 5)))\n}",
+    );
+    assert_eq!(run(&source), "10\n");
+}
