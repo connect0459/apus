@@ -2747,6 +2747,9 @@ impl Signatures {
         if let Some(ty) = Ty::from_builtin_name(name) {
             return self.reject_args(args_given, name, line).map(|()| ty);
         }
+        if name == "Void" {
+            return self.reject_args(args_given, name, line).map(|()| Ty::Void);
+        }
         let qualified = self.qualify(name, scope);
         let name = qualified.as_deref().unwrap_or(name);
         if let Some(def) = self.struct_def_ids.get(name).copied() {

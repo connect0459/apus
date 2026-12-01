@@ -7029,13 +7029,15 @@ impl<'a> FnCx<'a> {
         match (value, self.ret) {
             (None, Ty::Void) => Ok(TStmt::Return(None)),
             (None, _) => Err(CheckError::at(line, "this function must return a value")),
-            (Some(_), Ty::Void) => Err(CheckError::at(
-                line,
-                "this function does not return a value",
-            )),
             (Some(expr), ret) => {
                 self.expected = Some(ret);
                 let value = self.value(expr)?;
+                if ret == Ty::Void && value.ty() != Ty::Void {
+                    return Err(CheckError::at(
+                        line,
+                        "this function does not return a value",
+                    ));
+                }
                 let value = self.coerce(line, ret, value)?;
                 Ok(TStmt::Return(Some(value)))
             }
@@ -9825,6 +9827,10 @@ impl<'a> FnCx<'a> {
                 otherwise: Box::new(TExpr::Str("false".to_string())),
                 ty: Ty::Str,
             }),
+            Ty::Void => Ok(TExpr::Then {
+                value: Box::new(TExpr::Str("()".to_string())),
+                after: vec![TStmt::Eval(value)],
+            }),
             Ty::Enum(_) => Ok(self.enum_name(value)),
             other if self.sigs.tuple_elements(other).is_some() => self.tuple_text(line, value),
             other => Err(CheckError::at(
@@ -10306,7 +10312,7 @@ impl<'a> FnCx<'a> {
             let value = self.value(item.value())?;
             if !matches!(
                 value.ty(),
-                Ty::Int | Ty::Bool | Ty::Str | Ty::Char | Ty::Enum(_)
+                Ty::Int | Ty::Bool | Ty::Str | Ty::Char | Ty::Enum(_) | Ty::Void
             ) && self.sigs.tuple_elements(value.ty()).is_none()
             {
                 return Err(CheckError::at(
@@ -10390,6 +10396,9 @@ impl<'a> FnCx<'a> {
                 args: vec![value],
             }));
         }
+        if value.ty() == Ty::Void {
+            return Ok(TStmt::Print(self.text_of(line, value)?));
+        }
         if self.sigs.tuple_elements(value.ty()).is_some() {
             return Ok(TStmt::Print(self.tuple_text(line, value)?));
         }
@@ -10415,14 +10424,7 @@ impl<'a> FnCx<'a> {
     }
 
     fn value(&mut self, expr: &Expr) -> CResult<TExpr> {
-        let checked = self.expr(expr)?;
-        if checked.ty() == Ty::Void {
-            return Err(CheckError::at(
-                expr.line(),
-                "this call does not produce a value",
-            ));
-        }
-        Ok(checked)
+        self.expr(expr)
     }
 
     fn expr(&mut self, expr: &Expr) -> CResult<TExpr> {
@@ -10769,6 +10771,7 @@ impl<'a> FnCx<'a> {
             )),
             ExprKind::ArrayLiteral(items) => self.array_literal(line, items, expected),
             ExprKind::DictLiteral(pairs) => self.dict_literal(line, pairs, expected),
+            ExprKind::Tuple(items, _) if items.is_empty() => Ok(TExpr::Zero(Ty::Void)),
             ExprKind::Tuple(items, labels) => self.tuple_literal(line, items, labels, expected),
             ExprKind::Apply { func, args } => {
                 let target = self.value(func)?;
@@ -13148,6 +13151,27 @@ mod tests {
     }
 
     #[test]
+    fn the_empty_tuple_is_a_type_and_a_value_everywhere() {
+        let funcs = check_all(
+            "struct S { var d: ()\nvar n: Int }\nclass H<E> { }\nfunc take(_ d: ()) { }\nfunc give() -> () { return () }\nfunc pass() -> Void { return give() }\nfunc main() {\nvar x = ()\nx = ()\nlet u: Void = x\ntake(u)\ntake(())\nlet s = S(d: (), n: 1)\nlet h = H<()>()\nlet h2: H<Void> = h\nlet g: (Int) -> () = { (n: Int) in print(n) }\ng(1)\nprint(s.n)\n}",
+        )
+        .unwrap();
+        assert!(funcs.iter().any(|f| f.name() == "main"));
+    }
+
+    #[test]
+    fn a_function_that_returns_the_empty_tuple_cannot_return_another_value() {
+        let (line, _) = rejected_at("func f() -> () {\nreturn 1\n}\nfunc main() { }");
+        assert_eq!(line, 2);
+    }
+
+    #[test]
+    fn the_empty_tuple_is_not_an_integer() {
+        let (_, message) = rejected_at("func main() {\nlet x: Int = ()\n}");
+        assert!(message.contains("expected Int"), "{message}");
+    }
+
+    #[test]
     fn a_binary_operator_without_an_operator_function_for_the_operands_is_rejected() {
         let (line, _) = rejected_at(
             "struct V { var a: Int }\nstruct W { var a: Int }\nfunc +(l: V, r: V) -> V { return V(a: l.a + r.a) }\nfunc main() {\nlet v = V(a: 1) + W(a: 2)\nprint(v.a)\n}",
@@ -13409,8 +13433,13 @@ mod tests {
     }
 
     #[test]
-    fn a_call_that_returns_nothing_cannot_be_used_as_a_value() {
-        assert!(check_all("func f() { }\nfunc main() { let a = f() }").is_err());
+    fn a_call_that_returns_void_gives_a_value_of_the_empty_tuple_type() {
+        assert!(
+            check_all("func f() { }\nfunc main() { let a = f()\nlet b: Void = a\nlet c: () = b }")
+                .is_ok()
+        );
+        assert!(check_all("func f() { }\nfunc main() { let a: Int = f() }").is_err());
+        assert!(check_all("func f() { }\nfunc main() { let a = f() + 1 }").is_err());
         assert!(check_main("let a = print(1)").is_err());
     }
 

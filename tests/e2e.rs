@@ -824,10 +824,11 @@ fn a_method_with_a_result_cannot_be_used_as_a_statement_value_of_the_wrong_type(
 }
 
 #[test]
-fn a_method_that_returns_nothing_cannot_be_used_as_a_value() {
-    let source =
-        format!("{GAUGE}func main() {{\n  let g = Gauge(level: 1)\n  let x = g.raise(by: 1)\n}}");
-    assert!(build_error(&source).contains("does not produce a value"));
+fn a_method_that_returns_nothing_gives_a_value_of_the_empty_tuple_type() {
+    let source = format!(
+        "{GAUGE}func main() {{\n  let g = Gauge(level: 1)\n  let x = g.raise(by: 1)\n  let y: Int = x\n}}"
+    );
+    assert!(build_error(&source).contains("expected Int"));
 }
 
 #[test]
@@ -8744,4 +8745,34 @@ fn a_type_nested_in_an_extension_and_a_local_type_work() {
 fn a_local_type_in_a_method_may_use_the_types_around_it() {
     let source = "struct Outer {\n  struct Inner {\n    var n: Int\n  }\n  func make() -> Int {\n    struct Wrap {\n      var i: Inner\n    }\n    return Wrap(i: Inner(n: 8)).i.n\n  }\n}\nfunc main() {\n  print(Outer().make())\n}";
     assert_eq!(run(source), "8\n");
+}
+
+#[test]
+fn the_empty_tuple_is_a_value_that_can_be_stored_and_passed() {
+    let source = "func note(_ n: Int) { print(n) }\nfunc take(_ d: (), _ n: Int) { print(n) }\nfunc give() -> () { return () }\nfunc main() {\n  var x = ()\n  x = ()\n  let u: Void = x\n  take(u, 1)\n  take((), 2)\n  let r = note(3)\n  take(r, 4)\n  take(give(), 5)\n}";
+    assert_eq!(run(source), "1\n2\n3\n4\n5\n");
+}
+
+#[test]
+fn the_empty_tuple_may_be_a_member_and_a_type_argument() {
+    let source = "class Holder<E> {\n  var n: Int\n}\nstruct Wrap {\n  var unit: ()\n  var holder: Holder<()>\n  var n: Int\n}\nfunc main() {\n  let w = Wrap(unit: (), holder: Holder<()>(n: 6), n: 7)\n  let copy = w\n  print(copy.holder.n)\n  print(copy.n)\n}";
+    assert_eq!(run(source), "6\n7\n");
+}
+
+#[test]
+fn a_generic_function_may_take_and_return_the_empty_tuple() {
+    let source = "func same<T>(_ x: T) -> T { return x }\nfunc apply<T>(_ x: T, _ f: (T) -> ()) { f(x) }\nfunc main() {\n  let u = same(())\n  let v: () = u\n  apply(v, { (_: ()) in print(8) })\n  apply(9, { (n: Int) in print(n) })\n  print(same(10))\n}";
+    assert_eq!(run(source), "8\n9\n10\n");
+}
+
+#[test]
+fn a_function_type_may_return_a_function_type_that_returns_the_empty_tuple() {
+    let source = "func printer<T>(_ sub: @escaping (T) -> ()) -> (T?) -> () {\n  return { (v: T?) in\n    if let x = v { sub(x) }\n  }\n}\nfunc main() {\n  let p = printer({ (n: Int) in print(n) })\n  p(11)\n  p(nil)\n  p(12)\n}";
+    assert_eq!(run(source), "11\n12\n");
+}
+
+#[test]
+fn the_empty_tuple_prints_as_two_parentheses_and_runs_its_call() {
+    let source = "func note() { print(1) }\nfunc main() {\n  print(())\n  print(note())\n  print(String(()))\n  print(\"\\(())\")\n}";
+    assert_eq!(run(source), "()\n1\n()\n()\n()\n");
 }

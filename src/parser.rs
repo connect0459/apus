@@ -437,6 +437,9 @@ impl Parser<'_> {
         }
         self.leave();
         self.expect_punct(")")?;
+        if !self.is_punct("->") && parts.is_empty() {
+            return Ok(TypeRef::from("Void"));
+        }
         if !self.is_punct("->") && parts.len() == 1 && labels[0].is_none() {
             return Ok(parts.remove(0));
         }
@@ -2547,6 +2550,13 @@ impl Parser<'_> {
                 self.expect_punct("]")?;
                 return Ok(literal);
             }
+            Some(Token::Punct(p))
+                if p == "("
+                    && matches!(self.peek_at(1), Some(Token::Punct(close)) if close == ")") =>
+            {
+                self.pos += 2;
+                return Ok(Expr::new(line, ExprKind::Tuple(Vec::new(), Vec::new())));
+            }
             Some(Token::Punct(p)) if p == "(" => {
                 self.pos += 1;
                 self.enter()?;
@@ -3455,6 +3465,45 @@ mod tests {
                 Vec::<String>::new(),
                 vec!["Shape".to_string()],
             ]
+        );
+    }
+
+    #[test]
+    fn the_empty_parentheses_are_the_void_type_and_the_unit_value() {
+        assert_eq!(
+            func("func f(_ d: ()) -> () { }").params()[0].ty(),
+            &TypeRef::from("Void")
+        );
+        assert_eq!(
+            func("func f() -> () { }").ret(),
+            Some(&TypeRef::from("Void"))
+        );
+        assert_eq!(expr("()"), ex(ExprKind::Tuple(Vec::new(), Vec::new())));
+    }
+
+    #[test]
+    fn a_function_type_may_take_or_return_the_empty_tuple() {
+        let found = func("func f(_ g: (Int) -> (), _ h: () -> ()) { }");
+        let params = found.params();
+        assert_eq!(
+            params[0].ty(),
+            &TypeRef::new(
+                "->".to_string(),
+                vec![TypeRef::from("Int"), TypeRef::from("Void")]
+            )
+        );
+        assert_eq!(
+            params[1].ty(),
+            &TypeRef::new("->".to_string(), vec![TypeRef::from("Void")])
+        );
+    }
+
+    #[test]
+    fn the_empty_tuple_may_be_a_type_argument() {
+        let found = func("func f(_ h: Holder<()>) { }");
+        assert_eq!(
+            found.params()[0].ty(),
+            &TypeRef::new("Holder".to_string(), vec![TypeRef::from("Void")])
         );
     }
 

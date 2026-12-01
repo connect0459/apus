@@ -347,6 +347,14 @@ fn clif_type(ty: Ty) -> Option<Type> {
     }
 }
 
+fn slot_type(ty: Ty) -> Option<Type> {
+    if ty == Ty::Void {
+        Some(types::I64)
+    } else {
+        clif_type(ty)
+    }
+}
+
 fn return_type(ret: Ty) -> Option<Type> {
     if ret.is_struct() {
         None
@@ -363,7 +371,7 @@ fn signature(call_conv: cranelift_codegen::isa::CallConv, params: &[Ty], ret: Ty
     sig.params.extend(
         params
             .iter()
-            .filter_map(|t| clif_type(*t))
+            .filter_map(|t| slot_type(*t))
             .map(AbiParam::new),
     );
     sig.returns.extend(return_type(ret).map(AbiParam::new));
@@ -401,7 +409,7 @@ fn emit_function(
     let vars: Vec<Variable> = func
         .locals()
         .iter()
-        .map(|ty| clif_type(*ty).map(|t| builder.declare_var(t)))
+        .map(|ty| slot_type(*ty).map(|t| builder.declare_var(t)))
         .collect::<Option<_>>()
         .ok_or_else(|| CodegenError::from("a local variable has no representable type"))?;
     let mut params = builder.block_params(entry).to_vec();
@@ -415,7 +423,10 @@ fn emit_function(
         builder.def_var(*var, value);
     }
     for (var, ty) in vars.iter().zip(func.locals()).skip(param_count) {
-        if matches!(ty, Ty::Class(_) | Ty::Struct(_) | Ty::Str | Ty::Func(_)) {
+        if matches!(
+            ty,
+            Ty::Class(_) | Ty::Struct(_) | Ty::Str | Ty::Func(_) | Ty::Void
+        ) {
             let zero = builder.ins().iconst(types::I64, 0);
             builder.def_var(*var, zero);
         }
@@ -619,7 +630,7 @@ impl Emitter<'_, '_> {
         let fields = self.struct_fields(ty)?.to_vec();
         let flags = MemFlagsData::trusted();
         for (index, field) in fields.iter().enumerate() {
-            let clif = clif_type(*field)
+            let clif = slot_type(*field)
                 .ok_or_else(|| CodegenError::from("a field has no representable type"))?;
             let offset = field_offset(index);
             let value = self.builder.ins().load(clif, flags, src, offset);
@@ -953,7 +964,7 @@ impl Emitter<'_, '_> {
     }
 
     fn element_type(&self, elem: Ty) -> GResult<Type> {
-        clif_type(elem)
+        slot_type(elem)
             .ok_or_else(|| CodegenError::from("an array element has no representable type"))
     }
 
@@ -2433,6 +2444,10 @@ impl Emitter<'_, '_> {
                 self.copy_struct(sret, src, self.ret)?;
                 self.builder.ins().return_(&[]);
             }
+            (Some(expr), None) if self.ret == Ty::Void => {
+                self.expr(expr)?;
+                self.builder.ins().return_(&[]);
+            }
             (Some(expr), None) => {
                 let value = self.value(expr)?;
                 self.builder.ins().return_(&[value]);
@@ -2657,8 +2672,13 @@ impl Emitter<'_, '_> {
     }
 
     fn value(&mut self, expr: &TExpr) -> GResult<Value> {
-        self.expr(expr)?
-            .ok_or_else(|| CodegenError::from("an expression without a value was used as a value"))
+        match self.expr(expr)? {
+            Some(value) => Ok(value),
+            None if expr.ty() == Ty::Void => Ok(self.builder.ins().iconst(types::I64, 0)),
+            None => Err(CodegenError::from(
+                "an expression without a value was used as a value",
+            )),
+        }
     }
 
     fn expr(&mut self, expr: &TExpr) -> GResult<Option<Value>> {
@@ -2831,7 +2851,7 @@ impl Emitter<'_, '_> {
                 dest
             }
             TExpr::Zero(ty) => {
-                let clif = clif_type(*ty)
+                let clif = slot_type(*ty)
                     .ok_or_else(|| CodegenError::from("a zero value has no representable type"))?;
                 self.builder.ins().iconst(clif, 0)
             }
@@ -2909,7 +2929,7 @@ impl Emitter<'_, '_> {
                 otherwise,
                 ty,
             } => {
-                let clif = clif_type(*ty).ok_or_else(|| {
+                let clif = slot_type(*ty).ok_or_else(|| {
                     CodegenError::from("a selected value has no representable type")
                 })?;
                 let condition = self.value(cond)?;
@@ -2939,7 +2959,7 @@ impl Emitter<'_, '_> {
                 if ty.is_struct() {
                     self.builder.ins().iadd_imm_s(base, i64::from(offset))
                 } else {
-                    let clif = clif_type(*ty)
+                    let clif = slot_type(*ty)
                         .ok_or_else(|| CodegenError::from("a payload has no representable type"))?;
                     self.builder.ins().load(clif, flags, base, offset)
                 }
@@ -3053,7 +3073,7 @@ impl Emitter<'_, '_> {
                 if ty.is_struct() {
                     self.builder.ins().iadd_imm_s(base, i64::from(offset))
                 } else {
-                    let clif = clif_type(*ty)
+                    let clif = slot_type(*ty)
                         .ok_or_else(|| CodegenError::from("a field has no representable type"))?;
                     let flags = MemFlagsData::trusted();
                     self.builder.ins().load(clif, flags, base, offset)
