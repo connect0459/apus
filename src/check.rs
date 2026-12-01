@@ -5824,14 +5824,13 @@ impl<'a> FnCx<'a> {
                 )
             })?;
             covered[index] = true;
-            if let Some(bindings) = pattern.bindings() {
+            if pattern.bindings().is_some() {
                 self.bind_payload(
                     case.line(),
                     sig,
                     index,
                     (temporary, subject_ty),
-                    (bindings, pattern.labels()),
-                    &|position| pattern.is_mutable(position),
+                    pattern,
                     &mut prelude,
                 )?;
             }
@@ -5886,11 +5885,12 @@ impl<'a> FnCx<'a> {
         sig: &EnumSig,
         index: usize,
         subject: (LocalId, Ty),
-        pattern: (&[Option<String>], &[Option<String>]),
-        mutable: &dyn Fn(usize) -> bool,
+        pattern: &Pattern,
         prelude: &mut Vec<TStmt>,
     ) -> CResult<()> {
-        let (bindings, given) = pattern;
+        let bindings = pattern.bindings().unwrap_or_default();
+        let given = pattern.labels();
+        let mutable = |position: usize| pattern.is_mutable(position);
         let case = &sig.cases()[index];
         for (position, label) in given.iter().enumerate() {
             let declared = case.labels().get(position).and_then(|l| l.as_deref());
