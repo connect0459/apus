@@ -7800,8 +7800,8 @@ fn where_clauses_are_checked() {
             "same-type",
         ),
         (
-            "func f<T: Sequence>(_ t: T) where T.Element: Equatable {\n}\nfunc main() {\n}",
-            "not supported",
+            "protocol Holder {\n  associatedtype Item\n}\nstruct S<T: Holder> where T.Item: Equatable {\n  var x: Int\n}\nfunc main() {\n}",
+            "not a type parameter",
         ),
     ] {
         assert!(build_error(source).contains(message), "{source}");
