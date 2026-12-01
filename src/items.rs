@@ -353,8 +353,94 @@ fn rename_operator_functions(tokens: &[Spanned]) -> Result<Vec<Spanned>, SplitEr
     Ok(out)
 }
 
+fn hoist_static_operators(tokens: &[Spanned]) -> Result<Vec<Spanned>, SplitError> {
+    let mut kept: Vec<Spanned> = Vec::with_capacity(tokens.len());
+    let mut hoisted: Vec<Spanned> = Vec::new();
+    let mut bodies: Vec<(String, usize)> = Vec::new();
+    let mut pending: Option<String> = None;
+    let mut depth = 0usize;
+    let mut i = 0;
+    while i < tokens.len() {
+        let token = tokens[i].token();
+        match token {
+            Token::Ident(k) if matches!(k.as_str(), "struct" | "class" | "enum" | "extension") => {
+                if let Some(Token::Ident(name)) = tokens.get(i + 1).map(Spanned::token) {
+                    let generic = k != "extension"
+                        && tokens.get(i + 2).is_some_and(|t| is_punct(t.token(), "<"));
+                    pending = Some(if generic {
+                        format!("<{name}")
+                    } else {
+                        name.clone()
+                    });
+                }
+            }
+            Token::Punct(p) if p == "{" => {
+                depth += 1;
+                if let Some(name) = pending.take() {
+                    bodies.push((name, depth));
+                }
+            }
+            Token::Punct(p) if p == "}" => {
+                if bodies.last().is_some_and(|(_, d)| *d == depth) {
+                    bodies.pop();
+                }
+                depth = depth.saturating_sub(1);
+            }
+            Token::Ident(k) if k == "static" => {
+                let direct = bodies.last().is_some_and(|(_, d)| *d == depth);
+                let at = i
+                    + 1
+                    + usize::from(
+                        tokens
+                            .get(i + 1)
+                            .is_some_and(|t| is_word(t.token(), &["prefix", "infix"])),
+                    );
+                let is_operator = tokens
+                    .get(at)
+                    .is_some_and(|t| is_word(t.token(), &["func"]))
+                    && matches!(
+                        tokens.get(at + 1).map(Spanned::token),
+                        Some(Token::Punct(_))
+                    );
+                if direct && is_operator {
+                    let owner = bodies.last().map(|(n, _)| n.clone()).unwrap_or_default();
+                    if owner.starts_with('<') {
+                        return Err(SplitError {
+                            line: tokens[i].line(),
+                            message: "an operator function of a generic type is not supported yet"
+                                .to_string(),
+                        });
+                    }
+                    let open = tokens[at..]
+                        .iter()
+                        .position(|t| is_punct(t.token(), "{"))
+                        .map(|offset| at + offset)
+                        .ok_or_else(|| SplitError {
+                            line: tokens[at].line(),
+                            message: "expected a body for this operator function".to_string(),
+                        })?;
+                    let close = closing_brace(tokens, open)?;
+                    hoisted.extend(tokens[i + 1..=close].iter().map(|t| match t.token() {
+                        Token::Ident(w) if w == "Self" => {
+                            Spanned::new(Token::Ident(owner.clone()), t.line())
+                        }
+                        _ => t.clone(),
+                    }));
+                    i = close + 1;
+                    continue;
+                }
+            }
+            _ => {}
+        }
+        kept.push(tokens[i].clone());
+        i += 1;
+    }
+    hoisted.extend(kept);
+    Ok(hoisted)
+}
+
 pub fn split_items(tokens: &[Spanned]) -> Result<Vec<Item>, SplitError> {
-    let renamed = rename_operator_functions(&without_modifiers(tokens))?;
+    let renamed = rename_operator_functions(&hoist_static_operators(&without_modifiers(tokens))?)?;
     let (tokens, hoisted) = hoist_static_properties(&renamed)?;
     let tokens = &tokens[..];
     let mut items = Vec::new();
@@ -1220,6 +1306,23 @@ mod tests {
         );
         assert_eq!(operator_of_function(names[0]).as_deref(), Some("+"));
         assert_eq!(operator_of_function(names[2]).as_deref(), Some("-"));
+    }
+
+    #[test]
+    fn a_static_operator_function_in_a_type_becomes_a_top_level_function() {
+        let found = items(
+            "struct V { var a: Int\n static func ==(l: Self, r: Self) -> Bool { return l.a == r.a } }\nfunc main() { }",
+        );
+        let functions: Vec<&Item> = found
+            .iter()
+            .filter(|i| i.kind() == ItemKind::Func && operator_of_function(i.name()).is_some())
+            .collect();
+        assert_eq!(functions.len(), 1);
+        assert_eq!(
+            operator_of_function(functions[0].name()).as_deref(),
+            Some("==")
+        );
+        assert!(functions[0].name().contains('V'));
     }
 
     #[test]

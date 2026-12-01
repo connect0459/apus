@@ -8403,3 +8403,13 @@ fn a_prefix_operator_function_negates_a_struct() {
         "-4\n"
     );
 }
+
+#[test]
+fn a_static_operator_function_in_a_struct_compares_two_values() {
+    assert_eq!(
+        run(
+            "struct V {\nvar a: Int\nstatic func ==(l: Self, r: Self) -> Bool { return l.a % 10 == r.a % 10 }\n}\nfunc main() {\nprint(V(a: 3) == V(a: 13))\nprint(V(a: 3) != V(a: 14))\n}"
+        ),
+        "true\ntrue\n"
+    );
+}

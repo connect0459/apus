@@ -9956,6 +9956,16 @@ impl<'a> FnCx<'a> {
                     let function = function.to_string();
                     return self.operator_call(line, &function, vec![lhs, rhs], expected);
                 }
+                if *op == BinOp::Ne
+                    && let Some(function) = self.sigs.operator_function("==", &[lhs.ty(), rhs.ty()])
+                {
+                    let function = function.to_string();
+                    let equal = self.operator_call(line, &function, vec![lhs, rhs], None)?;
+                    return Ok(TExpr::Unary {
+                        op: UnaryOp::Not,
+                        expr: Box::new(equal),
+                    });
+                }
                 if matches!(op, BinOp::Eq | BinOp::Ne)
                     && (self.sigs.unwrapped(lhs.ty()).is_some()
                         || self.sigs.unwrapped(rhs.ty()).is_some())
@@ -11843,6 +11853,33 @@ mod tests {
             "struct V { var a: Int }\nprefix func -(v: V) -> V { return V(a: -v.a) }\nfunc main() {\nlet v = V(a: 1) - V(a: 2)\nprint(v.a)\n}",
         );
         assert_eq!(line, 4);
+    }
+
+    #[test]
+    fn a_static_operator_function_in_a_struct_defines_the_operator_for_it() {
+        let funcs = check_all(
+            "struct V {\nvar a: Int\nstatic func +(l: V, r: V) -> V { return V(a: l.a + r.a) }\nstatic func ==(l: Self, r: Self) -> Bool { return l.a == r.a }\n}\nfunc main() {\nlet v = V(a: 1) + V(a: 2)\nprint(v == V(a: 3))\n}",
+        )
+        .unwrap();
+        assert!(funcs.iter().any(|f| f.name() == "main"));
+    }
+
+    #[test]
+    fn a_static_operator_function_in_an_extension_defines_the_operator() {
+        let funcs = check_all(
+            "struct V { var a: Int }\nextension V {\nstatic func -(l: V, r: V) -> V { return V(a: l.a - r.a) }\n}\nfunc main() {\nlet v = V(a: 5) - V(a: 2)\nprint(v.a)\n}",
+        )
+        .unwrap();
+        assert!(funcs.iter().any(|f| f.name() == "main"));
+    }
+
+    #[test]
+    fn not_equal_follows_from_an_equal_operator_function() {
+        let funcs = check_all(
+            "struct V { var a: Int }\nfunc ==(l: V, r: V) -> Bool { return l.a % 10 == r.a % 10 }\nfunc main() {\nprint(V(a: 1) != V(a: 11))\n}",
+        )
+        .unwrap();
+        assert!(funcs.iter().any(|f| f.name() == "main"));
     }
 
     #[test]
