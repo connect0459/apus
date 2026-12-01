@@ -1,6 +1,6 @@
 use crate::ast::*;
-use crate::items::operator_call_name;
-use crate::lexer::{Piece, Spanned, TERNARY, Token};
+use crate::items::{POSTFIX_KEY, operator_call_name};
+use crate::lexer::{Assoc, OperatorToken, Piece, Spanned, TERNARY, Token};
 use crate::limits::{MAX_DEPTH, MAX_NESTING};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -66,13 +66,104 @@ fn is_name(token: &Token) -> bool {
     matches!(token, Token::Ident(s) if !KEYWORDS.contains(&s.as_str()))
 }
 
-const LEVEL_OR: usize = 0;
-const LEVEL_COALESCE: usize = 3;
-const LEVEL_CAST: usize = 4;
-const LEVEL_RANGE: usize = 5;
-const LEVEL_UNARY: usize = 8;
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum LevelKind {
+    Ops(usize),
+    Coalesce,
+    Cast,
+    Range,
+    Custom,
+}
 
-const BINARY_LEVELS: [&[(&str, BinOp)]; 8] = [
+#[derive(Debug, Clone, Copy)]
+struct Level {
+    rank: i32,
+    kind: LevelKind,
+}
+
+const BUILTIN_LEVELS: [Level; 8] = [
+    Level {
+        rank: 1000,
+        kind: LevelKind::Ops(0),
+    },
+    Level {
+        rank: 2000,
+        kind: LevelKind::Ops(1),
+    },
+    Level {
+        rank: 3000,
+        kind: LevelKind::Ops(2),
+    },
+    Level {
+        rank: 4000,
+        kind: LevelKind::Coalesce,
+    },
+    Level {
+        rank: 5000,
+        kind: LevelKind::Cast,
+    },
+    Level {
+        rank: 6000,
+        kind: LevelKind::Range,
+    },
+    Level {
+        rank: 7000,
+        kind: LevelKind::Ops(3),
+    },
+    Level {
+        rank: 8000,
+        kind: LevelKind::Ops(4),
+    },
+];
+
+fn collect_ranks(tokens: &[Spanned], ranks: &mut Vec<i32>) {
+    for spanned in tokens {
+        match spanned.token() {
+            Token::Operator(op) if op.is_infix() => {
+                if !ranks.contains(&op.rank()) {
+                    ranks.push(op.rank());
+                }
+            }
+            Token::Interp(pieces) => {
+                for piece in pieces {
+                    if let Piece::Code(code) = piece {
+                        collect_ranks(code, ranks);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn levels_for(tokens: &[Spanned]) -> Vec<Level> {
+    let mut ranks = Vec::new();
+    collect_ranks(tokens, &mut ranks);
+    let mut levels = BUILTIN_LEVELS.to_vec();
+    ranks.sort_unstable();
+    for rank in ranks {
+        let joins = levels
+            .iter()
+            .any(|l| l.rank == rank && matches!(l.kind, LevelKind::Ops(_)));
+        if joins {
+            continue;
+        }
+        let at = levels
+            .iter()
+            .position(|l| l.rank > rank)
+            .unwrap_or(levels.len());
+        levels.insert(
+            at,
+            Level {
+                rank,
+                kind: LevelKind::Custom,
+            },
+        );
+    }
+    levels
+}
+
+const BINARY_LEVELS: [&[(&str, BinOp)]; 5] = [
     &[("||", BinOp::Or)],
     &[("&&", BinOp::And)],
     &[
@@ -85,9 +176,6 @@ const BINARY_LEVELS: [&[(&str, BinOp)]; 8] = [
         ("<", BinOp::Lt),
         (">", BinOp::Gt),
     ],
-    &[],
-    &[],
-    &[],
     &[("+", BinOp::Add), ("-", BinOp::Sub)],
     &[("*", BinOp::Mul), ("/", BinOp::Div), ("%", BinOp::Rem)],
 ];
@@ -164,6 +252,7 @@ fn parse_with(tokens: &[Spanned], header_only: bool) -> PResult<Decl> {
         nesting: 0,
         depth: 0,
         no_trailing: false,
+        levels: levels_for(tokens),
     };
     let decl = parser.decl()?;
     match parser.tokens.get(parser.pos) {
@@ -182,6 +271,7 @@ struct Parser<'a> {
     nesting: usize,
     depth: usize,
     no_trailing: bool,
+    levels: Vec<Level>,
 }
 
 impl Parser<'_> {
@@ -1080,7 +1170,7 @@ impl Parser<'_> {
             } else if self.at_enum_pattern() {
                 parts.push(TuplePart::Enum(self.pattern(false)?));
             } else {
-                parts.push(TuplePart::Value(self.range()?));
+                parts.push(TuplePart::Value(self.range_expr()?));
             }
         }
         self.expect_punct(")")?;
@@ -1488,9 +1578,9 @@ impl Parser<'_> {
             }
             CaseLabel::Tuples(alternatives)
         } else if self.at_value_pattern() {
-            let mut values = vec![self.range()?];
+            let mut values = vec![self.range_expr()?];
             while self.eat_punct(",") {
-                values.push(self.range()?);
+                values.push(self.range_expr()?);
             }
             CaseLabel::Values(values)
         } else {
@@ -1630,7 +1720,7 @@ impl Parser<'_> {
     }
 
     fn ternary(&mut self) -> PResult<Expr> {
-        let cond = self.custom_infix()?;
+        let cond = self.binary(0)?;
         if !self.is_punct(TERNARY) {
             return Ok(cond);
         }
@@ -1657,20 +1747,6 @@ impl Parser<'_> {
         Ok((then, otherwise))
     }
 
-    fn custom_infix(&mut self) -> PResult<Expr> {
-        let mut lhs = self.binary(LEVEL_OR)?;
-        while self.on_same_line()
-            && let Some(Token::Operator(op)) = self.peek()
-        {
-            let op = op.clone();
-            self.pos += 1;
-            let rhs = self.binary(LEVEL_OR)?;
-            lhs = Self::operator_call(&op, vec![lhs, rhs]);
-            self.check_depth(lhs.depth())?;
-        }
-        Ok(lhs)
-    }
-
     fn operator_call(op: &str, operands: Vec<Expr>) -> Expr {
         let line = operands.first().map_or(0, Expr::line);
         Expr::new(
@@ -1683,52 +1759,100 @@ impl Parser<'_> {
     }
 
     fn binary(&mut self, level: usize) -> PResult<Expr> {
-        if level == LEVEL_UNARY {
+        let Some(&Level { rank, kind }) = self.levels.get(level) else {
             return self.unary();
-        }
-        if level == LEVEL_COALESCE {
-            return self.coalesce();
-        }
-        if level == LEVEL_CAST {
-            return self.cast();
-        }
-        if level == LEVEL_RANGE {
-            return self.range();
+        };
+        match kind {
+            LevelKind::Coalesce => return self.coalesce(level),
+            LevelKind::Cast => return self.cast(level),
+            LevelKind::Range => return self.range(level),
+            LevelKind::Ops(_) | LevelKind::Custom => {}
         }
         let mut lhs = self.binary(level + 1)?;
-        while let Some(op) = self.binary_op_at(level) {
+        loop {
+            if let LevelKind::Ops(table) = kind
+                && let Some(op) = self.binary_op_at(table)
+            {
+                self.pos += 1;
+                let rhs = self.binary(level + 1)?;
+                let line = lhs.line();
+                lhs = Expr::new(
+                    line,
+                    ExprKind::Binary {
+                        op,
+                        lhs: Box::new(lhs),
+                        rhs: Box::new(rhs),
+                    },
+                );
+                self.check_depth(lhs.depth())?;
+                continue;
+            }
+            let Some(op) = self.custom_infix_at(rank) else {
+                break;
+            };
             self.pos += 1;
-            let rhs = self.binary(level + 1)?;
-            let line = lhs.line();
-            lhs = Expr::new(
-                line,
-                ExprKind::Binary {
-                    op,
-                    lhs: Box::new(lhs),
-                    rhs: Box::new(rhs),
-                },
-            );
+            let rhs = match op.assoc() {
+                Assoc::Right => {
+                    self.enter()?;
+                    let rhs = self.binary(level);
+                    self.leave();
+                    rhs?
+                }
+                _ => self.binary(level + 1)?,
+            };
+            lhs = Self::operator_call(op.text(), vec![lhs, rhs]);
             self.check_depth(lhs.depth())?;
+            if op.assoc() == Assoc::None && self.custom_infix_at(rank).is_some() {
+                return self.fail(&format!(
+                    "'{}' is non-associative: use parentheses to group the operators",
+                    op.text()
+                ));
+            }
         }
         Ok(lhs)
     }
 
-    fn binary_op_at(&self, level: usize) -> Option<BinOp> {
+    fn starts_operand(token: Option<&Token>) -> bool {
+        match token {
+            Some(Token::Ident(word)) => {
+                !KEYWORDS.contains(&word.as_str())
+                    || matches!(word.as_str(), "nil" | "true" | "false")
+            }
+            Some(Token::Int(_) | Token::Str(_) | Token::Interp(_) | Token::Operator(_)) => true,
+            Some(Token::Punct(p)) => p == "(" || p == "[" || p == "-" || p == "!",
+            None => false,
+        }
+    }
+
+    fn custom_infix_at(&self, rank: i32) -> Option<OperatorToken> {
         if !self.on_same_line() {
             return None;
         }
-        BINARY_LEVELS[level]
+        let Some(Token::Operator(op)) = self.peek() else {
+            return None;
+        };
+        let infix = op.is_infix()
+            && op.rank() == rank
+            && (!op.is_postfix() || Self::starts_operand(self.peek_at(1)));
+        infix.then(|| op.clone())
+    }
+
+    fn binary_op_at(&self, table: usize) -> Option<BinOp> {
+        if !self.on_same_line() {
+            return None;
+        }
+        BINARY_LEVELS[table]
             .iter()
             .find(|(p, _)| self.is_punct(p))
             .map(|(_, op)| *op)
     }
 
-    fn coalesce(&mut self) -> PResult<Expr> {
-        let lhs = self.binary(LEVEL_COALESCE + 1)?;
+    fn coalesce(&mut self, level: usize) -> PResult<Expr> {
+        let lhs = self.binary(level + 1)?;
         if self.on_same_line() && self.is_punct("??") {
             self.pos += 1;
             self.enter()?;
-            let rhs = self.coalesce();
+            let rhs = self.coalesce(level);
             self.leave();
             let rhs = rhs?;
             let line = lhs.line();
@@ -1743,8 +1867,8 @@ impl Parser<'_> {
         Ok(lhs)
     }
 
-    fn cast(&mut self) -> PResult<Expr> {
-        let mut lhs = self.binary(LEVEL_CAST + 1)?;
+    fn cast(&mut self, level: usize) -> PResult<Expr> {
+        let mut lhs = self.binary(level + 1)?;
         while self.on_same_line() {
             let line = lhs.line();
             let (forced, checked) = if self.eat_keyword("is") {
@@ -1780,8 +1904,17 @@ impl Parser<'_> {
         Ok(lhs)
     }
 
-    fn range(&mut self) -> PResult<Expr> {
-        let lo = self.binary(LEVEL_RANGE + 1)?;
+    fn range_expr(&mut self) -> PResult<Expr> {
+        let level = self
+            .levels
+            .iter()
+            .position(|l| l.kind == LevelKind::Range)
+            .unwrap_or(0);
+        self.range(level)
+    }
+
+    fn range(&mut self, level: usize) -> PResult<Expr> {
+        let lo = self.binary(level + 1)?;
         let inclusive = if !self.on_same_line() {
             return Ok(lo);
         } else if self.is_punct("..<") {
@@ -1792,7 +1925,7 @@ impl Parser<'_> {
             return Ok(lo);
         };
         self.pos += 1;
-        let hi = self.binary(LEVEL_RANGE + 1)?;
+        let hi = self.binary(level + 1)?;
         let line = lo.line();
         Ok(Expr::new(
             line,
@@ -1834,11 +1967,17 @@ impl Parser<'_> {
         }
         if let Some(Token::Operator(op)) = self.peek() {
             let op = op.clone();
+            if !op.is_prefix() {
+                return self.fail(&format!(
+                    "'{}' is not declared as a prefix operator",
+                    op.text()
+                ));
+            }
             self.pos += 1;
             self.enter()?;
             let operand = self.unary();
             self.leave();
-            let mut call = Self::operator_call(&op, vec![operand?]);
+            let mut call = Self::operator_call(op.text(), vec![operand?]);
             call = Expr::new(line, call.kind().clone());
             return Ok(call);
         }
@@ -1889,7 +2028,15 @@ impl Parser<'_> {
                     continue;
                 }
             }
-            if self.is_punct("!") {
+            if let Some(Token::Operator(op)) = self.peek()
+                && op.is_postfix()
+                && !(op.is_infix() && Self::starts_operand(self.peek_at(1)))
+            {
+                let key = format!("{POSTFIX_KEY}{}", op.text());
+                self.pos += 1;
+                expr = Self::operator_call(&key, vec![expr]);
+                self.check_depth(expr.depth())?;
+            } else if self.is_punct("!") {
                 self.pos += 1;
                 expr = Expr::new(line, ExprKind::Unwrap(Box::new(expr)));
             } else if self.is_punct("?")
@@ -2273,6 +2420,7 @@ impl Parser<'_> {
                         nesting: self.nesting,
                         depth: self.depth,
                         no_trailing: false,
+                        levels: levels_for(code),
                     };
                     let value = inner.expr();
                     self.leave();
@@ -3048,6 +3196,130 @@ mod tests {
     #[test]
     fn init_cannot_follow_a_dot_on_other_values() {
         assert!(try_parse("func f() { a.init() }").is_err());
+    }
+
+    fn declared(declarations: &str, src: &str) -> Result<Expr, ParseError> {
+        let tokens = lex(&format!("{declarations}\nfunc f() {{\nlet x = {src}\n}}")).unwrap();
+        let items = crate::items::split_items(&tokens).unwrap();
+        let item = items
+            .iter()
+            .find(|i| i.kind() == crate::items::ItemKind::Func)
+            .unwrap();
+        match parse_item(item.tokens())? {
+            Decl::Func(f) => match f.body()[0].kind() {
+                StmtKind::Let { init: Some(e), .. } => Ok(e.clone()),
+                other => panic!("expected a let with initializer, got {other:?}"),
+            },
+            other => panic!("expected a func, got {other:?}"),
+        }
+    }
+
+    const BETWEEN: &str = "precedencegroup Between {\n  associativity: right\n  higherThan: AdditionPrecedence\n  lowerThan: MultiplicationPrecedence\n}\ninfix operator ^^: Between";
+
+    #[test]
+    fn a_custom_group_between_two_standard_groups_binds_between_them() {
+        assert_eq!(
+            declared(BETWEEN, "a + b ^^ c * d").unwrap(),
+            bin(
+                BinOp::Add,
+                id("a"),
+                operator_call("^^", vec![id("b"), bin(BinOp::Mul, id("c"), id("d"))])
+            )
+        );
+    }
+
+    #[test]
+    fn a_right_associative_group_groups_to_the_right() {
+        assert_eq!(
+            declared(BETWEEN, "a ^^ b ^^ c").unwrap(),
+            operator_call(
+                "^^",
+                vec![id("a"), operator_call("^^", vec![id("b"), id("c")])]
+            )
+        );
+    }
+
+    #[test]
+    fn an_operator_in_the_addition_group_shares_its_level_with_plus() {
+        let decl = "infix operator <+>: AdditionPrecedence";
+        assert_eq!(
+            declared(decl, "a + b <+> c").unwrap(),
+            operator_call("<+>", vec![bin(BinOp::Add, id("a"), id("b")), id("c")])
+        );
+        assert_eq!(
+            declared(decl, "a <+> b * c").unwrap(),
+            operator_call("<+>", vec![id("a"), bin(BinOp::Mul, id("b"), id("c"))])
+        );
+    }
+
+    #[test]
+    fn an_operator_of_a_group_without_associativity_cannot_be_chained() {
+        let decl =
+            "precedencegroup Flat {\n  higherThan: AdditionPrecedence\n}\ninfix operator <=>: Flat";
+        assert!(declared(decl, "a <=> b <=> c").is_err());
+        assert!(declared(decl, "(a <=> b) <=> c").is_ok());
+    }
+
+    #[test]
+    fn a_group_that_binds_tighter_than_every_standard_group_still_parses() {
+        let decl = "precedencegroup Top {\n  associativity: left\n  higherThan: BitwiseShiftPrecedence\n}\ninfix operator **: Top";
+        assert_eq!(
+            declared(decl, "a * b ** c").unwrap(),
+            bin(
+                BinOp::Mul,
+                id("a"),
+                operator_call("**", vec![id("b"), id("c")])
+            )
+        );
+    }
+
+    #[test]
+    fn a_group_below_the_default_precedence_still_parses() {
+        let decl = "precedencegroup Low {\n  associativity: left\n  lowerThan: DefaultPrecedence\n}\ninfix operator <<<: Low\ninfix operator <+>";
+        assert_eq!(
+            declared(decl, "a <+> b <<< c").unwrap(),
+            operator_call(
+                "<<<",
+                vec![operator_call("<+>", vec![id("a"), id("b")]), id("c")]
+            )
+        );
+    }
+
+    fn postfix_call(op: &str, operand: Expr) -> Expr {
+        operator_call(&format!("{}{op}", crate::items::POSTFIX_KEY), vec![operand])
+    }
+
+    #[test]
+    fn a_postfix_operator_applies_to_the_operand_before_it() {
+        let decl = "postfix operator ++";
+        assert_eq!(
+            declared(decl, "a++ + 1").unwrap(),
+            bin(BinOp::Add, postfix_call("++", id("a")), int(1))
+        );
+        assert_eq!(
+            declared(decl, "a.b++").unwrap(),
+            postfix_call("++", member(id("a"), "b"))
+        );
+        assert_eq!(
+            declared(decl, "a++++").unwrap(),
+            postfix_call("++", postfix_call("++", id("a")))
+        );
+    }
+
+    #[test]
+    fn a_prefix_operator_must_be_declared_as_prefix() {
+        assert!(declared("postfix operator ++", "++a").is_err());
+        assert!(declared("prefix operator ++", "++a").is_ok());
+    }
+
+    #[test]
+    fn a_symbol_that_is_both_infix_and_postfix_is_told_apart_by_the_next_token() {
+        let decl = "infix operator ++\npostfix operator ++";
+        assert_eq!(
+            declared(decl, "a ++ b").unwrap(),
+            operator_call("++", vec![id("a"), id("b")])
+        );
+        assert_eq!(declared(decl, "a++").unwrap(), postfix_call("++", id("a")));
     }
 
     #[test]

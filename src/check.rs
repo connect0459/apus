@@ -12991,6 +12991,50 @@ mod tests {
     }
 
     #[test]
+    fn a_postfix_operator_function_may_change_its_operand() {
+        let funcs = check_all(
+            "struct V { var a: Int }\npostfix operator ++\npostfix func ++(v: inout V) { v = V(a: v.a + 1) }\nfunc main() {\nvar v = V(a: 1)\nv++\nprint(v.a)\n}",
+        )
+        .unwrap();
+        assert!(funcs.iter().any(|f| f.name() == "main"));
+    }
+
+    #[test]
+    fn a_postfix_operator_function_may_produce_a_value() {
+        let funcs = check_all(
+            "struct V { var a: Int }\npostfix operator !!\npostfix func !!(v: V) -> Int { return v.a }\nfunc main() {\nprint(V(a: 3)!! + 1)\n}",
+        )
+        .unwrap();
+        assert!(funcs.iter().any(|f| f.name() == "main"));
+    }
+
+    #[test]
+    fn a_prefix_and_a_postfix_operator_of_one_symbol_are_different_functions() {
+        let funcs = check_all(
+            "struct V { var a: Int }\nprefix operator ~~\npostfix operator ~~\nprefix func ~~(v: V) -> Int { return 1 }\npostfix func ~~(v: V) -> Bool { return true }\nfunc main() {\nlet n: Int = ~~V(a: 0)\nlet b: Bool = V(a: 0)~~\nprint(n)\nprint(b)\n}",
+        )
+        .unwrap();
+        assert!(funcs.iter().any(|f| f.name() == "main"));
+    }
+
+    #[test]
+    fn a_postfix_operator_without_a_function_for_the_operand_is_rejected() {
+        let (_, message) = rejected_at(
+            "struct V { var a: Int }\npostfix operator !!\npostfix func !!(v: V) -> Int { return v.a }\nfunc main() {\nprint(5!!)\n}",
+        );
+        assert!(message.contains("!!"), "{message}");
+    }
+
+    #[test]
+    fn an_operator_of_a_custom_group_calls_its_function() {
+        let funcs = check_all(
+            "struct V { var a: Int }\nprecedencegroup Pow {\n  associativity: right\n  higherThan: MultiplicationPrecedence\n}\ninfix operator **: Pow\nfunc **(l: V, r: V) -> V { return V(a: l.a * r.a) }\nfunc main() {\nlet v = V(a: 2) ** V(a: 3) ** V(a: 2)\nprint(v.a)\n}",
+        )
+        .unwrap();
+        assert!(funcs.iter().any(|f| f.name() == "main"));
+    }
+
+    #[test]
     fn a_binary_operator_without_an_operator_function_for_the_operands_is_rejected() {
         let (line, _) = rejected_at(
             "struct V { var a: Int }\nstruct W { var a: Int }\nfunc +(l: V, r: V) -> V { return V(a: l.a + r.a) }\nfunc main() {\nlet v = V(a: 1) + W(a: 2)\nprint(v.a)\n}",

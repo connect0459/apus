@@ -255,6 +255,7 @@ pub fn operator_function_name(op: &str, types: &[String]) -> String {
     format!("{OPERATOR_PREFIX}{hex}${}", types.join("_"))
 }
 
+pub const POSTFIX_KEY: &str = "postfix ";
 pub const OPERATOR_CALL_PREFIX: &str = "$opcall";
 
 pub fn operator_call_name(op: &str) -> String {
@@ -283,7 +284,8 @@ pub fn operator_of_function(name: &str) -> Option<String> {
 
 fn token_text(token: &Token) -> String {
     match token {
-        Token::Ident(s) | Token::Punct(s) | Token::Operator(s) => s.clone(),
+        Token::Ident(s) | Token::Punct(s) => s.clone(),
+        Token::Operator(op) => op.text().to_string(),
         Token::Int(n) => n.to_string(),
         Token::Str(s) => s.clone(),
         Token::Interp(_) => String::new(),
@@ -368,13 +370,22 @@ fn unlabeled_parameters(list: &[Spanned]) -> Vec<Spanned> {
 
 fn rename_operator_functions(tokens: &[Spanned]) -> Result<Vec<Spanned>, SplitError> {
     let mut out: Vec<Spanned> = Vec::with_capacity(tokens.len());
+    let mut postfix = false;
     let mut i = 0;
     while i < tokens.len() {
-        if is_word(tokens[i].token(), &["prefix", "infix"])
+        if is_word(tokens[i].token(), &["precedencegroup"])
+            && matches!(tokens.get(i + 1).map(Spanned::token), Some(Token::Ident(_)))
+            && tokens.get(i + 2).is_some_and(|t| is_punct(t.token(), "{"))
+        {
+            i = closing_brace(tokens, i + 2)? + 1;
+            continue;
+        }
+        if is_word(tokens[i].token(), &["prefix", "infix", "postfix"])
             && tokens
                 .get(i + 1)
                 .is_some_and(|t| is_word(t.token(), &["func"]))
         {
+            postfix = is_word(tokens[i].token(), &["postfix"]);
             i += 1;
             continue;
         }
@@ -394,9 +405,18 @@ fn rename_operator_functions(tokens: &[Spanned]) -> Result<Vec<Spanned>, SplitEr
             continue;
         }
         if is_word(tokens[i].token(), &["func"])
-            && let Some(Token::Punct(op) | Token::Operator(op)) =
-                tokens.get(i + 1).map(Spanned::token)
+            && let Some(operator) = match tokens.get(i + 1).map(Spanned::token) {
+                Some(Token::Punct(op)) => Some(op.clone()),
+                Some(Token::Operator(op)) => Some(op.text().to_string()),
+                _ => None,
+            }
         {
+            let op = &if postfix {
+                format!("{POSTFIX_KEY}{operator}")
+            } else {
+                operator
+            };
+            postfix = false;
             let line = tokens[i + 1].line();
             let mut open = i + 2;
             if tokens.get(open).is_some_and(|t| is_punct(t.token(), "<")) {
@@ -485,14 +505,14 @@ fn hoist_static_operators(tokens: &[Spanned]) -> Result<Vec<Spanned>, SplitError
                     + usize::from(
                         tokens
                             .get(i + 1)
-                            .is_some_and(|t| is_word(t.token(), &["prefix", "infix"])),
+                            .is_some_and(|t| is_word(t.token(), &["prefix", "infix", "postfix"])),
                     );
                 let is_operator = tokens
                     .get(at)
                     .is_some_and(|t| is_word(t.token(), &["func"]))
                     && matches!(
                         tokens.get(at + 1).map(Spanned::token),
-                        Some(Token::Punct(_))
+                        Some(Token::Punct(_) | Token::Operator(_))
                     );
                 if direct && is_operator {
                     let owner = bodies.last().map(|(n, _)| n.clone()).unwrap_or_default();
@@ -1345,9 +1365,14 @@ pub fn hash_tokens(tokens: &[Spanned]) -> u64 {
                 hasher.write(&[4]);
                 hasher.write(s.as_bytes());
             }
-            Token::Operator(s) => {
+            Token::Operator(op) => {
                 hasher.write(&[6]);
-                hasher.write(s.as_bytes());
+                hasher.write(op.text().as_bytes());
+                hasher.write(&op.rank().to_le_bytes());
+                hasher.write(&[op.assoc() as u8]);
+                hasher.write(&[u8::from(op.is_infix())
+                    | (u8::from(op.is_prefix()) << 1)
+                    | (u8::from(op.is_postfix()) << 2)]);
             }
             Token::Interp(pieces) => {
                 hasher.write(&[5]);
@@ -1479,6 +1504,51 @@ mod tests {
                 .iter()
                 .any(|i| operator_of_function(i.name()).as_deref() == Some("-"))
         );
+    }
+
+    #[test]
+    fn a_precedence_group_declaration_is_dropped() {
+        let found = items(
+            "precedencegroup Pow {\n  associativity: right\n  higherThan: MultiplicationPrecedence\n}\ninfix operator **: Pow\nfunc **(a: P, b: P) -> P { return a }",
+        );
+        assert_eq!(found.len(), 1);
+        assert_eq!(operator_of_function(found[0].name()).as_deref(), Some("**"));
+    }
+
+    #[test]
+    fn a_postfix_operator_function_is_named_apart_from_the_prefix_one() {
+        let found = items(
+            "prefix operator ~~\npostfix operator ~~\nprefix func ~~(a: P) -> P { return a }\npostfix func ~~(a: P) -> P { return a }",
+        );
+        let keys: Vec<String> = found
+            .iter()
+            .filter_map(|i| operator_of_function(i.name()))
+            .collect();
+        assert_eq!(keys, vec!["~~".to_string(), format!("{POSTFIX_KEY}~~")]);
+        assert_ne!(found[0].name(), found[1].name());
+    }
+
+    #[test]
+    fn a_static_postfix_operator_function_becomes_a_top_level_function() {
+        let found = items(
+            "postfix operator ++\nstruct V { var a: Int\n static postfix func ++(v: inout V) { v.a += 1 } }",
+        );
+        assert!(found.iter().any(|i| {
+            operator_of_function(i.name()).is_some_and(|op| op == format!("{POSTFIX_KEY}++"))
+        }));
+    }
+
+    #[test]
+    fn changing_the_precedence_of_an_operator_changes_the_hash_of_the_items_that_use_it() {
+        let a = hash_of(
+            "infix operator <+>: AdditionPrecedence\nfunc f() { let x = a <+> b }",
+            "f",
+        );
+        let b = hash_of(
+            "infix operator <+>: MultiplicationPrecedence\nfunc f() { let x = a <+> b }",
+            "f",
+        );
+        assert_ne!(a, b);
     }
 
     #[test]

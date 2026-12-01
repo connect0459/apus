@@ -8697,3 +8697,21 @@ fn a_generic_operator_function_rejects_an_operand_that_does_not_conform() {
     let message = build_error(source);
     assert!(message.contains("Named"), "{message}");
 }
+
+#[test]
+fn a_postfix_operator_changes_its_operand() {
+    let source = "struct Counter {\n  var n: Int\n}\npostfix operator ++\npostfix func ++(c: inout Counter) {\n  c = Counter(n: c.n + 1)\n}\nfunc main() {\n  var c = Counter(n: 1)\n  c++\n  c++\n  print(c.n)\n}";
+    assert_eq!(run(source), "3\n");
+}
+
+#[test]
+fn a_custom_precedence_group_orders_the_operators_that_use_it() {
+    let source = "precedencegroup Power {\n  associativity: right\n  higherThan: MultiplicationPrecedence\n}\ninfix operator **: Power\nfunc **(base: Int, exponent: Int) -> Int {\n  var result = 1\n  var i = 0\n  while i < exponent {\n    result *= base\n    i += 1\n  }\n  return result\n}\nfunc main() {\n  print(2 * 3 ** 2)\n  print(2 ** 3 ** 2)\n}";
+    assert_eq!(run(source), "18\n512\n");
+}
+
+#[test]
+fn an_operator_in_the_addition_group_mixes_with_plus_and_minus() {
+    let source = "infix operator <+>: AdditionPrecedence\nfunc <+>(a: Int, b: Int) -> Int { return a * 10 + b }\nfunc main() {\n  print(1 + 2 <+> 3)\n  print(1 <+> 2 + 3)\n}";
+    assert_eq!(run(source), "33\n15\n");
+}

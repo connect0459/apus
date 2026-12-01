@@ -5,7 +5,62 @@ pub enum Token {
     Str(String),
     Interp(Vec<Piece>),
     Punct(String),
-    Operator(String),
+    Operator(OperatorToken),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Assoc {
+    Left,
+    Right,
+    None,
+}
+
+pub const INFIX: u8 = 1;
+pub const PREFIX: u8 = 2;
+pub const POSTFIX: u8 = 4;
+pub const DEFAULT_RANK: i32 = 200;
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct OperatorToken {
+    text: String,
+    rank: i32,
+    assoc: Assoc,
+    fixity: u8,
+}
+
+impl OperatorToken {
+    pub fn new(text: &str, rank: i32, assoc: Assoc, fixity: u8) -> Self {
+        Self {
+            text: text.to_string(),
+            rank,
+            assoc,
+            fixity,
+        }
+    }
+
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    pub fn rank(&self) -> i32 {
+        self.rank
+    }
+
+    pub fn assoc(&self) -> Assoc {
+        self.assoc
+    }
+
+    pub fn is_infix(&self) -> bool {
+        self.fixity & INFIX != 0
+    }
+
+    pub fn is_prefix(&self) -> bool {
+        self.fixity & PREFIX != 0
+    }
+
+    pub fn is_postfix(&self) -> bool {
+        self.fixity & POSTFIX != 0
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -117,26 +172,228 @@ fn skip_string(chars: &[char], mut at: usize) -> Option<usize> {
 
 const OPERATOR_CHARS: &str = "/=-+!*%<>&|^~?.";
 
-fn declared_operators(src: &str) -> Result<Vec<String>, LexError> {
-    let mut found: Vec<String> = Vec::new();
-    for (index, text) in src.lines().enumerate() {
-        let words: Vec<&str> = text.split_whitespace().collect();
-        if let [kind, "operator", op, ..] = words.as_slice()
-            && matches!(*kind, "infix" | "prefix" | "postfix")
-        {
-            let op = op.split(':').next().unwrap_or_default();
-            if op.is_empty() || !op.chars().all(|c| OPERATOR_CHARS.contains(c)) {
-                return Err(LexError {
-                    line: u32::try_from(index + 1).unwrap_or(u32::MAX),
-                    message: format!("'{op}' is not a valid operator"),
-                });
+const STANDARD_GROUPS: [(&str, i32, Assoc); 12] = [
+    ("AssignmentPrecedence", 0, Assoc::Right),
+    ("TernaryPrecedence", 100, Assoc::Right),
+    ("DefaultPrecedence", DEFAULT_RANK, Assoc::Left),
+    ("LogicalDisjunctionPrecedence", 1000, Assoc::Left),
+    ("LogicalConjunctionPrecedence", 2000, Assoc::Left),
+    ("ComparisonPrecedence", 3000, Assoc::None),
+    ("NilCoalescingPrecedence", 4000, Assoc::Right),
+    ("CastingPrecedence", 5000, Assoc::None),
+    ("RangeFormationPrecedence", 6000, Assoc::None),
+    ("AdditionPrecedence", 7000, Assoc::Left),
+    ("MultiplicationPrecedence", 8000, Assoc::Left),
+    ("BitwiseShiftPrecedence", 9000, Assoc::None),
+];
+
+struct Group {
+    name: String,
+    assoc: Assoc,
+    higher: Vec<String>,
+    lower: Vec<String>,
+    line: u32,
+}
+
+fn error_at(line: usize, message: String) -> LexError {
+    LexError {
+        line: u32::try_from(line).unwrap_or(u32::MAX),
+        message,
+    }
+}
+
+fn precedence_groups(src: &str) -> Result<Vec<Group>, LexError> {
+    let lines: Vec<&str> = src.lines().collect();
+    let mut groups = Vec::new();
+    let mut at = 0;
+    while at < lines.len() {
+        let trimmed = lines[at].trim_start();
+        let Some(rest) = trimmed.strip_prefix("precedencegroup") else {
+            at += 1;
+            continue;
+        };
+        if !rest.starts_with(char::is_whitespace) {
+            at += 1;
+            continue;
+        }
+        let start = at;
+        let mut body = String::new();
+        loop {
+            body.push_str(lines[at]);
+            body.push('\n');
+            if lines[at].contains('}') || at + 1 >= lines.len() {
+                break;
             }
-            if !found.iter().any(|known| known == op) {
-                found.push(op.to_string());
+            at += 1;
+        }
+        at += 1;
+        let name = rest
+            .split(|c: char| c.is_whitespace() || c == '{')
+            .find(|w| !w.is_empty())
+            .unwrap_or_default()
+            .to_string();
+        let open = body.find('{').ok_or_else(|| {
+            error_at(
+                start + 1,
+                format!("the precedence group '{name}' needs a body"),
+            )
+        })?;
+        let close = body.rfind('}').ok_or_else(|| {
+            error_at(
+                start + 1,
+                format!("the precedence group '{name}' needs a closing '}}'"),
+            )
+        })?;
+        let mut group = Group {
+            name,
+            assoc: Assoc::None,
+            higher: Vec::new(),
+            lower: Vec::new(),
+            line: u32::try_from(start + 1).unwrap_or(u32::MAX),
+        };
+        for entry in body[open + 1..close].split(['\n', ';']) {
+            let entry = entry.trim();
+            if entry.is_empty() {
+                continue;
+            }
+            let Some((key, value)) = entry.split_once(':') else {
+                return Err(error_at(
+                    start + 1,
+                    format!(
+                        "cannot read '{entry}' in the precedence group '{}'",
+                        group.name
+                    ),
+                ));
+            };
+            let names = || -> Vec<String> {
+                value
+                    .split(',')
+                    .map(|n| n.trim().to_string())
+                    .filter(|n| !n.is_empty())
+                    .collect()
+            };
+            match key.trim() {
+                "associativity" => {
+                    group.assoc = match value.trim() {
+                        "left" => Assoc::Left,
+                        "right" => Assoc::Right,
+                        "none" => Assoc::None,
+                        other => {
+                            return Err(error_at(
+                                start + 1,
+                                format!(
+                                    "'{other}' is not an associativity: write left, right or none"
+                                ),
+                            ));
+                        }
+                    };
+                }
+                "higherThan" => group.higher.extend(names()),
+                "lowerThan" => group.lower.extend(names()),
+                "assignment" => {}
+                other => {
+                    return Err(error_at(
+                        start + 1,
+                        format!("'{other}' is not a property of a precedence group"),
+                    ));
+                }
             }
         }
+        groups.push(group);
     }
-    found.sort_by_key(|op| std::cmp::Reverse(op.chars().count()));
+    Ok(groups)
+}
+
+fn group_rank(
+    name: &str,
+    groups: &[Group],
+    visiting: &mut Vec<String>,
+    line: u32,
+) -> Result<(i32, Assoc), LexError> {
+    if let Some((_, rank, assoc)) = STANDARD_GROUPS.iter().find(|(n, _, _)| *n == name) {
+        return Ok((*rank, *assoc));
+    }
+    let Some(group) = groups.iter().find(|g| g.name == name) else {
+        return Err(LexError {
+            line,
+            message: format!("unknown precedence group '{name}'"),
+        });
+    };
+    if visiting.iter().any(|seen| seen == name) {
+        return Err(LexError {
+            line: group.line,
+            message: format!("the precedence group '{name}' is defined in terms of itself"),
+        });
+    }
+    visiting.push(name.to_string());
+    let mut higher: Option<i32> = None;
+    for other in &group.higher {
+        let rank = group_rank(other, groups, visiting, group.line)?.0;
+        higher = Some(higher.map_or(rank, |h| h.max(rank)));
+    }
+    let mut lower: Option<i32> = None;
+    for other in &group.lower {
+        let rank = group_rank(other, groups, visiting, group.line)?.0;
+        lower = Some(lower.map_or(rank, |l| l.min(rank)));
+    }
+    visiting.pop();
+    let rank = match (higher, lower) {
+        (Some(h), Some(l)) if h + 1 < l => (h + l) / 2,
+        (Some(_), Some(_)) => {
+            return Err(LexError {
+                line: group.line,
+                message: format!("the precedence group '{name}' has no room between its neighbors"),
+            });
+        }
+        (Some(h), None) => h + 1,
+        (None, Some(l)) => l - 1,
+        (None, None) => DEFAULT_RANK,
+    };
+    Ok((rank, group.assoc))
+}
+
+fn declared_operators(src: &str) -> Result<Vec<OperatorToken>, LexError> {
+    let groups = precedence_groups(src)?;
+    let mut found: Vec<OperatorToken> = Vec::new();
+    for (index, text) in src.lines().enumerate() {
+        let words: Vec<&str> = text.split_whitespace().collect();
+        let [kind, "operator", rest @ ..] = words.as_slice() else {
+            continue;
+        };
+        let fixity = match *kind {
+            "infix" => INFIX,
+            "prefix" => PREFIX,
+            "postfix" => POSTFIX,
+            _ => continue,
+        };
+        let line = u32::try_from(index + 1).unwrap_or(u32::MAX);
+        let joined = rest.join(" ");
+        let (op, group) = match joined.split_once(':') {
+            Some((op, group)) => (op.trim(), group.split_whitespace().next()),
+            None => (joined.trim(), None),
+        };
+        if op.is_empty() || !op.chars().all(|c| OPERATOR_CHARS.contains(c)) {
+            return Err(error_at(
+                index + 1,
+                format!("'{op}' is not a valid operator"),
+            ));
+        }
+        let (rank, assoc) = match (fixity, group) {
+            (INFIX, Some(name)) => group_rank(name, &groups, &mut Vec::new(), line)?,
+            _ => (DEFAULT_RANK, Assoc::Left),
+        };
+        match found.iter_mut().find(|known| known.text == op) {
+            Some(known) => {
+                known.fixity |= fixity;
+                if fixity == INFIX {
+                    known.rank = rank;
+                    known.assoc = assoc;
+                }
+            }
+            None => found.push(OperatorToken::new(op, rank, assoc, fixity)),
+        }
+    }
+    found.sort_by_key(|op| std::cmp::Reverse(op.text.chars().count()));
     Ok(found)
 }
 
@@ -144,7 +401,11 @@ pub fn lex(src: &str) -> Result<Vec<Spanned>, LexError> {
     lex_from(src, 1, &declared_operators(src)?)
 }
 
-fn lex_from(src: &str, first_line: u32, custom: &[String]) -> Result<Vec<Spanned>, LexError> {
+fn lex_from(
+    src: &str,
+    first_line: u32,
+    custom: &[OperatorToken],
+) -> Result<Vec<Spanned>, LexError> {
     let chars: Vec<char> = src.chars().collect();
     let mut out = Vec::new();
     let mut i = 0;
@@ -309,11 +570,12 @@ fn lex_from(src: &str, first_line: u32, custom: &[String]) -> Result<Vec<Spanned
                 line,
             });
         } else if let Some(op) = custom.iter().find(|op| {
-            op.chars()
+            op.text
+                .chars()
                 .enumerate()
                 .all(|(offset, c)| chars.get(i + offset) == Some(&c))
         }) {
-            i += op.chars().count();
+            i += op.text.chars().count();
             out.push(Spanned {
                 token: Token::Operator(op.clone()),
                 line,
@@ -358,6 +620,21 @@ mod tests {
         Token::Ident(s.to_string())
     }
 
+    fn infix_token(text: &str) -> Token {
+        Token::Operator(OperatorToken::new(text, DEFAULT_RANK, Assoc::Left, INFIX))
+    }
+
+    fn operator(src: &str, text: &str) -> OperatorToken {
+        lex(src)
+            .unwrap()
+            .into_iter()
+            .find_map(|s| match s.token() {
+                Token::Operator(op) if op.text() == text => Some(op.clone()),
+                _ => None,
+            })
+            .unwrap()
+    }
+
     fn punct(s: &str) -> Token {
         Token::Punct(s.to_string())
     }
@@ -369,12 +646,12 @@ mod tests {
             vec![
                 ident("infix"),
                 ident("operator"),
-                Token::Operator("<+>".to_string()),
+                infix_token("<+>"),
                 ident("let"),
                 ident("z"),
                 punct("="),
                 ident("a"),
-                Token::Operator("<+>".to_string()),
+                infix_token("<+>"),
                 ident("b"),
             ]
         );
@@ -387,17 +664,71 @@ mod tests {
             vec![
                 ident("infix"),
                 ident("operator"),
-                Token::Operator("<+".to_string()),
+                infix_token("<+"),
                 ident("infix"),
                 ident("operator"),
-                Token::Operator("<+>".to_string()),
+                infix_token("<+>"),
                 ident("a"),
-                Token::Operator("<+>".to_string()),
+                infix_token("<+>"),
                 ident("b"),
-                Token::Operator("<+".to_string()),
+                infix_token("<+"),
                 ident("c"),
             ]
         );
+    }
+
+    #[test]
+    fn an_operator_declared_without_a_group_has_the_default_precedence() {
+        let op = operator("infix operator <+>\na <+> b", "<+>");
+        assert_eq!(op.rank(), DEFAULT_RANK);
+        assert!(op.is_infix() && !op.is_prefix() && !op.is_postfix());
+    }
+
+    #[test]
+    fn an_operator_takes_the_rank_and_associativity_of_a_standard_group() {
+        let op = operator("infix operator <+>: AdditionPrecedence\na <+> b", "<+>");
+        assert_eq!(op.rank(), 7000);
+        assert_eq!(op.assoc(), Assoc::Left);
+    }
+
+    #[test]
+    fn a_precedence_group_may_sit_between_two_standard_groups() {
+        let src = "precedencegroup Between {\n  associativity: right\n  higherThan: AdditionPrecedence\n  lowerThan: MultiplicationPrecedence\n}\ninfix operator ^^: Between\na ^^ b";
+        let op = operator(src, "^^");
+        assert!(op.rank() > 7000 && op.rank() < 8000);
+        assert_eq!(op.assoc(), Assoc::Right);
+    }
+
+    #[test]
+    fn a_precedence_group_may_be_defined_in_terms_of_another() {
+        let src = "precedencegroup A { higherThan: AdditionPrecedence }\nprecedencegroup B { higherThan: A }\ninfix operator <+>: A\ninfix operator <->: B\na <+> b <-> c";
+        let low = operator(src, "<+>");
+        let high = operator(src, "<->");
+        assert!(low.rank() > 7000);
+        assert!(high.rank() > low.rank());
+    }
+
+    #[test]
+    fn a_precedence_group_in_a_cycle_or_with_an_unknown_name_is_an_error() {
+        assert!(
+            lex("precedencegroup A { higherThan: B }\nprecedencegroup B { higherThan: A }\ninfix operator <+>: A")
+                .is_err()
+        );
+        assert!(lex("infix operator <+>: Nowhere").is_err());
+        assert!(lex("precedencegroup A { associativity: sideways }").is_err());
+    }
+
+    #[test]
+    fn an_operator_may_be_declared_with_several_fixities() {
+        let src = "prefix operator ++\npostfix operator ++\nlet a = ++b";
+        let op = operator(src, "++");
+        assert!(op.is_prefix() && op.is_postfix() && !op.is_infix());
+    }
+
+    #[test]
+    fn the_longest_declared_operator_wins_over_a_shorter_one_with_other_fixity() {
+        let src = "postfix operator +\nprefix operator +++\nx +++ y";
+        assert_eq!(operator(src, "+++").text(), "+++");
     }
 
     #[test]
