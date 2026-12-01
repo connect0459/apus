@@ -3612,7 +3612,7 @@ impl Signatures {
         let mut current = base;
         for (position, id) in ids.iter().enumerate() {
             match current {
-                Ty::Param(p) => return Ok(self.projected_path(p, &[], &ids[position..], line)?),
+                Ty::Param(p) => return self.projected_path(p, &[], &ids[position..], line),
                 Ty::Assoc(packed) => {
                     let (index, held) = Ty::assoc_parts(packed);
                     return self.projected_path(index, &held, &ids[position..], line);
