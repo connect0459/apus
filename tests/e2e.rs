@@ -8546,3 +8546,52 @@ fn a_throwing_function_returns_its_value_when_nothing_is_thrown() {
     );
     assert_eq!(run(&source), "1\n");
 }
+
+fn risky_program(main_body: &str) -> String {
+    format!(
+        "{FAILURES}func half(_ n: Int) throws -> Int {{\n  if n % 2 != 0 {{ throw Oops.worse(n) }}\n  return n / 2\n}}\nfunc main() {{\n{main_body}\n}}"
+    )
+}
+
+#[test]
+fn catch_runs_for_the_error_that_a_call_threw() {
+    let source = risky_program(
+        "  do {\n    print(try half(8))\n    print(try half(7))\n    print(0)\n  } catch Oops.worse(let n) {\n    print(n * 10)\n  } catch {\n    print(-1)\n  }",
+    );
+    assert_eq!(run(&source), "4\n70\n");
+}
+
+#[test]
+fn a_catch_may_cast_the_error_or_take_any_error() {
+    let source = risky_program(
+        "  do {\n    try half(3)\n  } catch let e as Oops {\n    print(1)\n  } catch {\n    print(2)\n  }\n  do {\n    try half(5)\n  } catch is Oops {\n    print(3)\n  }\n",
+    );
+    let message = build_error(&source);
+    assert!(message.contains("throw"), "{message}");
+}
+
+#[test]
+fn try_question_mark_gives_nil_for_a_thrown_error() {
+    let source = risky_program(
+        "  let a = try? half(8)\n  let b = try? half(7)\n  print(a ?? -1)\n  print(b ?? -1)",
+    );
+    assert_eq!(run(&source), "4\n-1\n");
+}
+
+#[test]
+fn try_bang_stops_the_program_when_an_error_is_thrown() {
+    let source = risky_program("  print(try! half(8))\n  print(try! half(7))\n  print(0)");
+    let dir = tempfile::tempdir().unwrap();
+    let exe = dir.path().join("prog");
+    build(&source, &exe).unwrap();
+    let output = Command::new(&exe).output().unwrap();
+    assert!(!output.status.success());
+}
+
+#[test]
+fn an_error_that_a_catch_does_not_match_goes_to_the_caller() {
+    let source = format!(
+        "{FAILURES}func half(_ n: Int) throws -> Int {{\n  if n % 2 != 0 {{ throw Oops.worse(n) }}\n  return n / 2\n}}\nfunc outer(_ n: Int) throws -> Int {{\n  do {{\n    return try half(n)\n  }} catch Oops.bad {{\n    return -1\n  }}\n}}\nfunc main() {{\n  do {{\n    print(try outer(8))\n    print(try outer(7))\n  }} catch Oops.worse(let n) {{\n    print(n)\n  }} catch {{\n    print(-2)\n  }}\n}}"
+    );
+    assert_eq!(run(&source), "4\n7\n");
+}
