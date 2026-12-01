@@ -42,11 +42,32 @@ pub enum Ty {
 
 impl Ty {
     pub fn assoc(index: usize, id: usize) -> Ty {
-        Ty::Assoc((index << 32) | (id & 0xffff_ffff))
+        Ty::assoc_path(index, &[id])
+    }
+
+    pub const MAX_ASSOC_DEPTH: usize = 3;
+
+    pub fn assoc_path(index: usize, ids: &[usize]) -> Ty {
+        let depth = ids.len().clamp(1, Self::MAX_ASSOC_DEPTH);
+        let mut packed = ((depth - 1) << 62) | ((index & 0x3fff) << 48);
+        for (position, id) in ids.iter().take(depth).enumerate() {
+            packed |= (id & 0xffff) << (32 - 16 * position);
+        }
+        Ty::Assoc(packed)
+    }
+
+    pub fn assoc_parts(packed: usize) -> (usize, Vec<usize>) {
+        let depth = (packed >> 62) + 1;
+        let index = (packed >> 48) & 0x3fff;
+        let ids = (0..depth)
+            .map(|position| (packed >> (32 - 16 * position)) & 0xffff)
+            .collect();
+        (index, ids)
     }
 
     pub fn split_assoc(packed: usize) -> (usize, usize) {
-        (packed >> 32, packed & 0xffff_ffff)
+        let (index, ids) = Ty::assoc_parts(packed);
+        (index, ids[ids.len() - 1])
     }
 
     pub fn from_builtin_name(name: &str) -> Option<Ty> {
@@ -79,6 +100,19 @@ mod tests {
     #[test]
     fn a_type_handle_stays_two_words_so_that_deep_expressions_fit_the_default_stack() {
         assert!(std::mem::size_of::<Ty>() <= 16);
+    }
+
+    #[test]
+    fn a_projection_of_a_projection_keeps_the_whole_path() {
+        let Ty::Assoc(packed) = Ty::assoc_path(5, &[7, 0, 300]) else {
+            panic!("expected an associated type");
+        };
+        assert_eq!(Ty::assoc_parts(packed), (5, vec![7, 0, 300]));
+        let Ty::Assoc(single) = Ty::assoc_path(5, &[0]) else {
+            panic!("expected an associated type");
+        };
+        assert_ne!(single, packed);
+        assert_eq!(Ty::assoc_parts(single), (5, vec![0]));
     }
 
     #[test]

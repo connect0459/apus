@@ -265,6 +265,7 @@ pub struct ProtocolSig {
     name: String,
     requirements: Vec<Requirement>,
     associated: Vec<String>,
+    associated_bounds: Vec<Vec<String>>,
     inherits: Vec<String>,
     class_only: bool,
 }
@@ -308,6 +309,7 @@ fn standard_protocols() -> HashMap<String, ProtocolSig> {
         name: EQUATABLE.to_string(),
         requirements: vec![operator_requirement("==")],
         associated: Vec::new(),
+        associated_bounds: Vec::new(),
         inherits: Vec::new(),
         class_only: false,
     };
@@ -318,6 +320,7 @@ fn standard_protocols() -> HashMap<String, ProtocolSig> {
             .map(|op| operator_requirement(op))
             .collect(),
         associated: Vec::new(),
+        associated_bounds: Vec::new(),
         inherits: Vec::new(),
         class_only: false,
     };
@@ -325,6 +328,7 @@ fn standard_protocols() -> HashMap<String, ProtocolSig> {
         name: ERROR.to_string(),
         requirements: Vec::new(),
         associated: Vec::new(),
+        associated_bounds: Vec::new(),
         inherits: Vec::new(),
         class_only: false,
     };
@@ -956,6 +960,7 @@ impl Signatures {
             name: decl.name().to_string(),
             requirements: Vec::new(),
             associated: decl.associated().to_vec(),
+            associated_bounds: decl.associated_bounds().to_vec(),
             inherits: decl.inherited().to_vec(),
             class_only: decl.is_class_only(),
         };
@@ -1154,6 +1159,7 @@ impl Signatures {
                 name: decl.name().to_string(),
                 requirements,
                 associated: decl.associated().to_vec(),
+                associated_bounds: decl.associated_bounds().to_vec(),
                 inherits: decl.inherited().to_vec(),
                 class_only: decl.is_class_only(),
             },
@@ -1176,12 +1182,65 @@ impl Signatures {
                 };
                 for item in sig.associated() {
                     if let Some(id) = self.assoc_id(protocol, item) {
-                        scope.push((format!("{name}.{item}"), Ty::assoc(index, id)));
+                        let path = format!("{name}.{item}");
+                        self.push_projection(&mut scope, &path, Ty::Param(index), &[id]);
                     }
                 }
             }
         }
         scope
+    }
+
+    fn push_projection(&self, scope: &mut Vec<(String, Ty)>, path: &str, base: Ty, ids: &[usize]) {
+        let projected = match base {
+            Ty::Param(p) => Some(Ty::assoc_path(p, ids)),
+            other => self.project(other, ids, 0).ok(),
+        };
+        let Some(projected) = projected else { return };
+        scope.push((path.to_string(), projected));
+        if ids.len() >= Ty::MAX_ASSOC_DEPTH {
+            return;
+        }
+        let Some(last) = ids.last() else { return };
+        for protocol in self.declared_bound_of(*last) {
+            let Some(sig) = self.protocols.get(&protocol) else {
+                continue;
+            };
+            for item in sig.associated() {
+                if let Some(id) = self.assoc_id(&protocol, item) {
+                    let mut deeper = ids.to_vec();
+                    deeper.push(id);
+                    self.push_projection(scope, &format!("{path}.{item}"), base, &deeper);
+                }
+            }
+        }
+    }
+
+    fn declared_bound_of(&self, id: usize) -> Vec<String> {
+        let Some((protocol, name)) = self.assoc_types.get(id) else {
+            return Vec::new();
+        };
+        let Some(sig) = self.protocols.get(protocol) else {
+            return Vec::new();
+        };
+        let Some(position) = sig.associated.iter().position(|n| n == name) else {
+            return Vec::new();
+        };
+        let own = sig
+            .associated_bounds
+            .get(position)
+            .cloned()
+            .unwrap_or_default();
+        self.expanded_bound(&own)
+    }
+
+    pub fn assoc_bounds(&self, ty: Ty) -> Vec<String> {
+        let Ty::Assoc(packed) = ty else {
+            return Vec::new();
+        };
+        let (_, ids) = Ty::assoc_parts(packed);
+        ids.last()
+            .map_or_else(Vec::new, |id| self.declared_bound_of(*id))
     }
 
     fn type_scope(
@@ -1205,13 +1264,8 @@ impl Signatures {
                     let Some(id) = self.assoc_id(protocol, item) else {
                         continue;
                     };
-                    let projected = match arg {
-                        Ty::Param(p) => Some(Ty::assoc(*p, id)),
-                        other => self.assoc_binding(*other, id),
-                    };
-                    if let Some(projected) = projected {
-                        scope.push((format!("{name}.{item}"), projected));
-                    }
+                    let path = format!("{name}.{item}");
+                    self.push_projection(&mut scope, &path, *arg, &[id]);
                 }
             }
         }
@@ -1513,6 +1567,7 @@ impl Signatures {
                     Ty::Param(index) => caller_bounds
                         .get(*index)
                         .is_some_and(|have| bound_includes(have, protocol)),
+                    Ty::Assoc(_) => bound_includes(&self.assoc_bounds(*ty), protocol),
                     other => self.conforms_in(*other, protocol, caller_bounds),
                 };
                 if !holds {
@@ -1753,6 +1808,21 @@ impl Signatures {
                         "'{name}' does not define the associated type '{item}' of '{protocol}': add 'typealias {item} = ...'"
                     ),
                 ));
+            }
+            if let (Some(id), Some(held)) = (self.assoc_id(protocol, item), bound)
+                && !self.has_param(held)
+            {
+                for required in self.declared_bound_of(id) {
+                    if !self.conforms(held, &required) {
+                        return Err(CheckError::at(
+                            line,
+                            format!(
+                                "'{name}' binds '{item}' to '{}', which does not conform to '{required}'",
+                                self.type_name(held)
+                            ),
+                        ));
+                    }
+                }
             }
         }
         for requirement in sig.requirements() {
@@ -2175,12 +2245,25 @@ impl Signatures {
         Some((index, field.clone()))
     }
 
+    fn assoc_extension_method(&self, ty: Ty, name: &str) -> Option<String> {
+        self.assoc_bounds(ty).into_iter().find_map(|protocol| {
+            let qualified = format!("{protocol}.{name}");
+            self.funcs
+                .get(&qualified)
+                .is_some_and(FuncSig::has_receiver)
+                .then_some(qualified)
+        })
+    }
+
     pub fn extension_method(&self, ty: Ty, name: &str, caller: &[Vec<String>]) -> Option<String> {
         let protocols: Vec<&str> = match ty {
             Ty::Param(index) => caller
                 .get(index)
                 .map(|bound| bound.iter().map(String::as_str).collect())
                 .unwrap_or_default(),
+            Ty::Assoc(_) => {
+                return self.assoc_extension_method(ty, name);
+            }
             other => self.declared_conformances(other, caller),
         };
         protocols.into_iter().find_map(|protocol| {
@@ -3234,11 +3317,14 @@ impl Signatures {
                 .find(|(_, t)| *t == Ty::Param(index))
                 .map_or_else(|| format!("T{index}"), |(name, _)| name.clone()),
             Ty::Assoc(packed) => {
-                let (index, id) = Ty::split_assoc(packed);
+                let (index, ids) = Ty::assoc_parts(packed);
                 scope.iter().find(|(_, t)| *t == ty).map_or_else(
                     || {
-                        let name = self.assoc_types.get(id).map_or("?", |(_, n)| n.as_str());
-                        format!("T{index}.{name}")
+                        let names: Vec<&str> = ids
+                            .iter()
+                            .map(|id| self.assoc_types.get(*id).map_or("?", |(_, n)| n.as_str()))
+                            .collect();
+                        format!("T{index}.{}", names.join("."))
                     },
                     |(name, _)| name.clone(),
                 )
@@ -3435,7 +3521,7 @@ impl Signatures {
         }
         match ty {
             Ty::Param(index) => out.push(index),
-            Ty::Assoc(packed) => out.push(Ty::split_assoc(packed).0),
+            Ty::Assoc(packed) => out.push(Ty::assoc_parts(packed).0),
             _ => {
                 if let Some((_, _, args)) = self.origin_of(ty) {
                     for arg in args {
@@ -3522,33 +3608,60 @@ impl Signatures {
         }
     }
 
+    fn project(&self, base: Ty, ids: &[usize], line: u32) -> CResult<Ty> {
+        let mut current = base;
+        for (position, id) in ids.iter().enumerate() {
+            match current {
+                Ty::Param(p) => return Ok(self.projected_path(p, &[], &ids[position..], line)?),
+                Ty::Assoc(packed) => {
+                    let (index, held) = Ty::assoc_parts(packed);
+                    return self.projected_path(index, &held, &ids[position..], line);
+                }
+                concrete => {
+                    current = self.assoc_binding(concrete, *id).ok_or_else(|| {
+                        let (protocol, name) = self
+                            .assoc_types
+                            .get(*id)
+                            .map_or(("?", "?"), |(p, n)| (p.as_str(), n.as_str()));
+                        CheckError::at(
+                            line,
+                            format!(
+                                "'{}' does not define the associated type '{name}' of '{protocol}'",
+                                self.type_name(concrete)
+                            ),
+                        )
+                    })?;
+                }
+            }
+        }
+        Ok(current)
+    }
+
+    fn projected_path(
+        &self,
+        index: usize,
+        held: &[usize],
+        more: &[usize],
+        line: u32,
+    ) -> CResult<Ty> {
+        let path: Vec<usize> = held.iter().chain(more).copied().collect();
+        if path.len() > Ty::MAX_ASSOC_DEPTH {
+            return Err(CheckError::at(
+                line,
+                "an associated type of an associated type is nested too deeply",
+            ));
+        }
+        Ok(Ty::assoc_path(index, &path))
+    }
+
     pub fn subst(&self, ty: Ty, args: &[Ty], scope: &Scope, line: u32) -> CResult<Ty> {
         if let Ty::Assoc(packed) = ty {
-            let (index, id) = Ty::split_assoc(packed);
+            let (index, ids) = Ty::assoc_parts(packed);
             let base = args
                 .get(index)
                 .copied()
                 .ok_or_else(|| CheckError::at(line, "internal error: unbound type parameter"))?;
-            return match base {
-                Ty::Param(p) => Ok(Ty::assoc(p, id)),
-                Ty::Assoc(_) => Err(CheckError::at(
-                    line,
-                    "an associated type of an associated type is not supported yet",
-                )),
-                concrete => self.assoc_binding(concrete, id).ok_or_else(|| {
-                    let (protocol, name) = self
-                        .assoc_types
-                        .get(id)
-                        .map_or(("?", "?"), |(p, n)| (p.as_str(), n.as_str()));
-                    CheckError::at(
-                        line,
-                        format!(
-                            "'{}' does not define the associated type '{name}' of '{protocol}'",
-                            self.type_name(concrete)
-                        ),
-                    )
-                }),
-            };
+            return self.project(base, &ids, line);
         }
         if let Ty::Param(index) = ty {
             return args

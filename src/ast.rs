@@ -403,6 +403,7 @@ pub struct ProtocolDecl {
     name: String,
     requirements: Vec<FuncDecl>,
     associated: Vec<String>,
+    associated_bounds: Vec<Vec<String>>,
     inherited: Vec<String>,
     class_only: bool,
 }
@@ -414,9 +415,19 @@ impl ProtocolDecl {
             name,
             requirements,
             associated: Vec::new(),
+            associated_bounds: Vec::new(),
             inherited: Vec::new(),
             class_only: false,
         }
+    }
+
+    pub fn with_associated_bounds(mut self, bounds: Vec<Vec<String>>) -> Self {
+        self.associated_bounds = bounds;
+        self
+    }
+
+    pub fn associated_bounds(&self) -> &[Vec<String>] {
+        &self.associated_bounds
     }
 
     pub fn with_inherited(mut self, inherited: Vec<String>, class_only: bool) -> Self {

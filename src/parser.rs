@@ -380,7 +380,7 @@ impl Parser<'_> {
             }
         } else {
             let mut name = self.name()?;
-            if self.is_punct(".") && !self.on_new_line_before_dot() {
+            while self.is_punct(".") && !self.on_new_line_before_dot() {
                 self.pos += 1;
                 name = format!("{name}.{}", self.name()?);
             }
@@ -598,6 +598,7 @@ impl Parser<'_> {
         self.expect_punct("{")?;
         let mut requirements = Vec::new();
         let mut associated: Vec<String> = Vec::new();
+        let mut associated_bounds: Vec<Vec<String>> = Vec::new();
         loop {
             while self.eat_punct(";") {}
             if self.eat_punct("}") {
@@ -609,6 +610,14 @@ impl Parser<'_> {
                     return self.fail(&format!("duplicate associated type '{item}'"));
                 }
                 associated.push(item);
+                let mut bound = Vec::new();
+                if self.eat_punct(":") {
+                    bound.push(self.name()?);
+                    while self.eat_punct("&") {
+                        bound.push(self.name()?);
+                    }
+                }
+                associated_bounds.push(bound);
                 self.end_of_statement()?;
                 continue;
             }
@@ -630,6 +639,7 @@ impl Parser<'_> {
         }
         Ok(ProtocolDecl::new(line, name, requirements)
             .with_associated(associated)
+            .with_associated_bounds(associated_bounds)
             .with_inherited(inherited, class_only))
     }
 
@@ -3158,6 +3168,22 @@ mod tests {
     fn a_do_statement_may_have_no_catch_clause() {
         let found = body("do { f() }");
         assert!(matches!(found[0].kind(), StmtKind::Do { catches, .. } if catches.is_empty()));
+    }
+
+    #[test]
+    fn an_associated_type_may_have_requirements() {
+        let p = protocol(
+            "protocol Box {\n  associatedtype Item: Equatable & Shape\n  associatedtype Plain\n  associatedtype Other: Shape\n}",
+        );
+        assert_eq!(p.associated(), ["Item", "Plain", "Other"]);
+        assert_eq!(
+            p.associated_bounds(),
+            [
+                vec!["Equatable".to_string(), "Shape".to_string()],
+                Vec::<String>::new(),
+                vec!["Shape".to_string()],
+            ]
+        );
     }
 
     #[test]

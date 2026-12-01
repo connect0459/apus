@@ -58,10 +58,12 @@ impl Encoder<'_> {
                 self.usize(index);
             }
             Ty::Assoc(packed) => {
-                let (index, id) = Ty::split_assoc(packed);
+                let (index, ids) = Ty::assoc_parts(packed);
                 self.tag(9);
                 self.usize(index);
-                self.usize(id);
+                for id in ids {
+                    self.usize(id);
+                }
             }
             Ty::Struct(id) | Ty::Class(id) => {
                 self.tag(if ty.is_class() { 8 } else { 5 });

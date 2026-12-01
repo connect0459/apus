@@ -8615,3 +8615,41 @@ fn a_deferred_block_runs_when_an_error_leaves_the_function() {
     );
     assert_eq!(run(&source), "9\n1\n9\n-1\n");
 }
+
+const HOLDERS: &str = "protocol Shape {\n  func area() -> Int\n}\nstruct Sq: Shape, Equatable {\n  var n: Int\n  func area() -> Int { return n }\n}\nstruct Other {\n  var n: Int\n}\nprotocol Holder {\n  associatedtype Item: Shape & Equatable\n}\nprotocol Free {\n  associatedtype Item\n}\nprotocol Outer {\n  associatedtype Inner: Holder\n}\nstruct Bag: Holder {\n  typealias Item = Sq\n}\nstruct Nest: Outer {\n  typealias Inner = Bag\n}\nstruct Loose: Free {\n  typealias Item = Sq\n}\n";
+
+fn holders(rest: &str) -> String {
+    format!("{HOLDERS}{rest}")
+}
+
+#[test]
+fn a_value_of_an_associated_type_offers_the_requirements_of_its_constraints() {
+    let source = holders(
+        "func f<H: Holder>(_ h: H, _ x: H.Item, _ y: H.Item) -> Int {\n  if x == y { return x.area() }\n  return y.area() + 100\n}\nfunc main() {\n  print(f(Bag(), Sq(n: 1), Sq(n: 1)))\n  print(f(Bag(), Sq(n: 1), Sq(n: 2)))\n}",
+    );
+    assert_eq!(run(&source), "1\n102\n");
+}
+
+#[test]
+fn a_value_of_an_unconstrained_associated_type_has_no_requirements() {
+    let source = holders(
+        "func f<H: Free>(_ h: H, _ x: H.Item) -> Int {\n  return x.area()\n}\nfunc main() { }",
+    );
+    let message = build_error(&source);
+    assert!(message.contains("area"), "{message}");
+}
+
+#[test]
+fn an_associated_type_of_an_associated_type_may_be_named() {
+    let source = holders(
+        "func g<O: Outer>(_ o: O, _ x: O.Inner.Item) -> Int {\n  return x.area()\n}\nfunc main() {\n  print(g(Nest(), Sq(n: 4)))\n}",
+    );
+    assert_eq!(run(&source), "4\n");
+}
+
+#[test]
+fn a_binding_must_satisfy_the_constraints_of_its_associated_type() {
+    let source = holders("struct Bad: Holder {\n  typealias Item = Other\n}\nfunc main() { }");
+    let message = build_error(&source);
+    assert!(message.contains("does not conform"), "{message}");
+}

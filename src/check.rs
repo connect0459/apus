@@ -2870,8 +2870,8 @@ impl<'a> FnCx<'a> {
             }
             let placeholder = Expr::new(line, ExprKind::Ident("$property".to_string()));
             let read = match base.ty() {
-                Ty::Param(index) => {
-                    self.witness_call(line, &placeholder, base.clone(), index, &getter, &[])?
+                ty @ (Ty::Param(_) | Ty::Assoc(_)) => {
+                    self.witness_call(line, &placeholder, base.clone(), ty, &getter, &[])?
                 }
                 other => {
                     let protocol = sigs.existential_protocol(other).unwrap_or_default();
@@ -2889,14 +2889,19 @@ impl<'a> FnCx<'a> {
         ))
     }
 
+    fn bound_of(&self, ty: Ty) -> Vec<String> {
+        match ty {
+            Ty::Param(index) => self.bounds.get(index).cloned().unwrap_or_default(),
+            Ty::Assoc(_) => self.sigs.assoc_bounds(ty),
+            _ => Vec::new(),
+        }
+    }
+
     fn property_requirement(&self, ty: Ty, accessor: &str) -> bool {
         let sigs = self.sigs;
         match ty {
-            Ty::Param(index) => sigs
-                .find_requirement(
-                    self.bounds.get(index).map_or(&[][..], Vec::as_slice),
-                    accessor,
-                )
+            Ty::Param(_) | Ty::Assoc(_) => sigs
+                .find_requirement(&self.bound_of(ty), accessor)
                 .is_some(),
             other => sigs.existential_protocol(other).is_some_and(|protocol| {
                 let own = [protocol];
@@ -10608,14 +10613,14 @@ impl<'a> FnCx<'a> {
                     let rhs = self.coerce(line, target, rhs)?;
                     return self.optional_equality(line, *op, lhs, rhs);
                 }
-                if let (Ty::Param(index), true) = (
-                    lhs.ty(),
-                    matches!(
+                if lhs.ty().is_param_like()
+                    && matches!(
                         op,
                         BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Gt | BinOp::Le | BinOp::Ge
-                    ),
-                ) {
-                    return self.parameter_operator(line, *op, index, lhs, rhs);
+                    )
+                {
+                    let ty = lhs.ty();
+                    return self.parameter_operator(line, *op, ty, lhs, rhs);
                 }
                 if *op == BinOp::Add
                     && let Some(elem) = self.sigs.array_element(lhs.ty())
@@ -10820,18 +10825,18 @@ impl<'a> FnCx<'a> {
             if let Some(parts) = sigs.table_parts(ty).filter(|_| !extended) {
                 return self.table_method(line, base, receiver, parts, name, args);
             }
-            let requirement_call =
-                matches!(ty, Ty::Param(_)) || sigs.existential_protocol(ty).is_some();
+            let requirement_call = matches!(ty, Ty::Param(_) | Ty::Assoc(_))
+                || sigs.existential_protocol(ty).is_some();
             if requirement_call && explicit.is_some() {
                 return Err(CheckError::at(
                     line,
                     "a protocol requirement takes no explicit type arguments",
                 ));
             }
-            if let Ty::Param(index) = ty {
-                let bound = self.bounds.get(index).cloned().unwrap_or_default();
+            if matches!(ty, Ty::Param(_) | Ty::Assoc(_)) {
+                let bound = self.bound_of(ty);
                 if sigs.find_requirement(&bound, name).is_some() {
-                    return self.witness_call(line, base, receiver, index, name, args);
+                    return self.witness_call(line, base, receiver, ty, name, args);
                 }
             }
             if let Some(protocol) = sigs.existential_protocol(ty) {
@@ -10859,12 +10864,12 @@ impl<'a> FnCx<'a> {
         let qualified = own_method
             .or_else(|| sigs.extension_method(lookup_ty, name, &self.bounds))
             .ok_or_else(|| {
-                if sigs.owner_name(lookup_ty).is_none() && !matches!(lookup_ty, Ty::Param(_)) {
+                if sigs.owner_name(lookup_ty).is_none() && !lookup_ty.is_param_like() {
                     CheckError::at(
                         line,
                         format!("a value of type {} has no methods", self.name_of(lookup_ty)),
                     )
-                } else if matches!(lookup_ty, Ty::Param(_)) {
+                } else if lookup_ty.is_param_like() {
                     CheckError::at(
                         line,
                         format!(
@@ -11538,13 +11543,12 @@ impl<'a> FnCx<'a> {
         line: u32,
         base: &Expr,
         receiver: TExpr,
-        index: usize,
+        ty: Ty,
         name: &str,
         args: &[Arg],
     ) -> CResult<TExpr> {
         let sigs = self.sigs;
-        let ty = Ty::Param(index);
-        let bound = self.bounds.get(index).cloned().unwrap_or_default();
+        let bound = self.bound_of(ty);
         let (protocol, requirement) = sigs.find_requirement(&bound, name).ok_or_else(|| {
             CheckError::at(
                 line,
@@ -11597,12 +11601,11 @@ impl<'a> FnCx<'a> {
         &mut self,
         line: u32,
         op: BinOp,
-        index: usize,
+        ty: Ty,
         lhs: TExpr,
         rhs: TExpr,
     ) -> CResult<TExpr> {
-        let ty = Ty::Param(index);
-        let bound = self.bounds.get(index).cloned().unwrap_or_default();
+        let bound = self.bound_of(ty);
         let (protocol, method) = match op {
             BinOp::Eq | BinOp::Ne => (EQUATABLE, "=="),
             BinOp::Lt => (COMPARABLE, "<"),
@@ -11700,7 +11703,7 @@ impl<'a> FnCx<'a> {
                 lhs: Box::new(lhs),
                 rhs: Box::new(rhs),
             }),
-            Ty::Param(index) => self.parameter_operator(line, BinOp::Eq, index, lhs, rhs),
+            Ty::Param(_) | Ty::Assoc(_) => self.parameter_operator(line, BinOp::Eq, ty, lhs, rhs),
             _ if self.sigs.array_element(ty).is_some() || self.sigs.table_parts(ty).is_some() => {
                 self.array_equality(line, BinOp::Eq, lhs, rhs)
             }
@@ -11907,12 +11910,9 @@ impl<'a> FnCx<'a> {
                 || sigs
                     .extension_method(receiver.ty, callee, &self.bounds)
                     .is_some()
-                || matches!(receiver.ty, Ty::Param(index)
-                    if sigs
-                        .find_requirement(
-                            self.bounds.get(index).map_or(&[][..], Vec::as_slice),
-                            callee,
-                        )
+                || (receiver.ty.is_param_like()
+                    && sigs
+                        .find_requirement(&self.bound_of(receiver.ty), callee)
                         .is_some()))
         {
             let base = Expr::new(line, ExprKind::Ident("self".to_string()));
