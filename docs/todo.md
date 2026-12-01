@@ -112,7 +112,8 @@
     - [x] extensions and members with a `where` clause: protocol and same-type requirements, conditional conformances, and extensions of `Array`, `Dictionary` and `Set` (see the constrained extension decision)
     - [x] extensions of protocols: methods and defaults for requirements (see the protocol extension decision)
     - [x] computed properties, protocol property requirements, `willSet`/`didSet` and static properties (see the property decision)
-    - [ ] the expensive items of the survey, one at a time: `any` and protocol composition, `throws`, requirements on associated types, operator functions, stored properties of a nested type in an extension
+    - [x] operator functions: `func +(a: T, b: T)`, `prefix func -`, `static func ==` in a type or an extension, custom `infix operator` and `prefix operator`, `inout` operands and compound assignment operators (see the operator function decision)
+    - [ ] the expensive items of the survey, one at a time: `any` and protocol composition, `throws`, requirements on associated types, generic operator functions, `postfix` operators and `precedencegroup`, stored properties of a nested type in an extension
   - [ ] M12d: diagnostics tests (`-verify`, `expected-error`), after a `check` command exists
 
 ### Plan for M12
@@ -973,3 +974,18 @@ After M12b, 57 of the 62 applicable tests fail to build. The line of the first e
 - **Static.** `static var x: T { ... }` is the receiver-less function `Type.$sget_x` (and `$sset_x`), read and assigned as `Type.x`. A static stored property is moved by `hoist_static_properties` to a top-level variable named `Type$x` at the start of the synthesized main (which also calls the user's `func main()` when there are no other top-level statements), and every `Type.x` in the token stream becomes that name, so reads, assignments and nested updates use the machinery of top-level globals.
 
 **Consequences.** Statics are initialized once, in source order before the other top-level statements, not lazily. A static stored property of a generic type, a static method, `static` in a protocol, `Self.x` and a bare static name inside the type are rejected or not found. A computed property cannot be mutated in place through its getter (`a.items.append(x)` where `items` is computed). `override var` and observers on an inherited property are not supported, observers do not run for an `inout` argument or an in-place mutation such as `append`, and a `lazy var` is still unsupported. The upstream harness stays at 12 of 62; `properties.swift` now stops at `static func`.
+
+### An operator function is a top-level function named after its operator and operand types (2026-12-01)
+
+**Problem.** `func +(a: Interval, b: Interval)`, `static func ==`, `prefix func -` and custom operators such as `infix operator <+>` were parse errors, and the signature table holds one function per name, so one operator could not be defined for several operand types.
+
+**Options.** Make the signature table overload-aware (a change in every lookup of a function); rename each operator function to a name that carries the operator and its operand types, and resolve a use from the operand types. Resolve through `Equatable` and `Comparable` witnesses instead (needed for generic bodies, but those protocols are built in and a change there is large).
+
+**Decision.**
+
+- **Names.** `items::rename_operator_functions` turns `func <op>(a: A, b: B)` into `func $op<hex of op>$A_B`, drops `prefix` and `infix`, and gives each parameter the label `_`, as in Swift. `Signatures::collect_operators` builds a table of (operator, operand types, function) after the functions are registered.
+- **Static operators.** `hoist_static_operators` moves `static func <op>` out of a struct, class, enum or extension body to the top level and replaces `Self` by the type name. A generic type is rejected with a message.
+- **Built-in operators.** A binary or prefix operator whose operand types match an operator function exactly is a call of it; this is tried before the built-in meaning, except for `===`, `!==`, `&&` and `||`. `!=` follows from a user `==`. A compound assignment (`+=`) calls an `inout` operator function of that name when one exists for the type of the target, through the same path as any call with an `inout` argument.
+- **Custom operators.** `infix`, `prefix` and `postfix` `operator` lines are read from the source before lexing (`lexer::declared_operators`), so the lexer emits each declared operator, longest first, as one `Token::Operator`; the declaration is dropped by `items`. The parser reads a custom infix operator at a level looser than `||`, left associative (Swift's `DefaultPrecedence`), and a custom prefix operator like `-`. Both become `Call { callee: "$opcall<hex>" }`, which the checker resolves from the operand types (`custom_operator`), so no new syntax tree node exists.
+
+**Consequences.** The operands must match an operator function exactly: no coercion, no literal conversion and no generic operator function (`func <+><T>`). `precedencegroup` and a precedence after the operator name are not supported (the group is ignored), and `postfix` operators are not read. A declared operator is also a token inside string interpolation only when it is declared in the same file (the interpolation is lexed with the same list). `<`, `>`, `<=` and `>=` are not derived from a user `<`. An operator function is not yet usable as a function value (`reduce(x, <+>)`) or through a generic bound (`T: Equatable` uses the built-in comparison). The tests that run the compiler (`tests/e2e.rs`) were written on a machine that cannot run them (Linux x86_64), so they have not been run; the unit tests of the lexer, items, parser and checker cover each step.
