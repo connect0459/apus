@@ -105,9 +105,9 @@ pub fn compile(funcs: &[TFunc], structs: &[TStruct]) -> GResult<Vec<u8>> {
     backend.assemble(&entries)
 }
 
-pub const LIBC_IMPORTS: [&str; 12] = [
+pub const LIBC_IMPORTS: [&str; 13] = [
     "printf", "puts", "malloc", "realloc", "memmove", "free", "fflush", "write", "memcpy",
-    "memcmp", "memmem", "snprintf",
+    "memcmp", "memmem", "snprintf", "strlen",
 ];
 
 pub struct Backend {
@@ -740,6 +740,11 @@ impl Emitter<'_, '_> {
             }
             TStmt::Fatal(text) => {
                 self.fatal(text);
+                Ok(true)
+            }
+            TStmt::FatalText(expr) => {
+                let text = self.value(expr)?;
+                self.fatal_text(text);
                 Ok(true)
             }
             TStmt::Eval(expr) => {
@@ -2660,6 +2665,46 @@ impl Emitter<'_, '_> {
         self.builder
             .ins()
             .call(write, &[standard_error, address, length]);
+        self.builder.ins().trap(UNREACHABLE);
+    }
+
+    fn write_stderr(&mut self, address: Value, length: Value) {
+        let mut write = Signature::new(self.call_conv);
+        write.params.push(AbiParam::new(types::I32));
+        write.params.push(AbiParam::new(types::I64));
+        write.params.push(AbiParam::new(types::I64));
+        write.returns.push(AbiParam::new(types::I64));
+        let write = self.import_func("write", write, false);
+        let standard_error = self.builder.ins().iconst(types::I32, 2);
+        self.builder
+            .ins()
+            .call(write, &[standard_error, address, length]);
+    }
+
+    fn fatal_text(&mut self, text: Value) {
+        let mut flush = Signature::new(self.call_conv);
+        flush.params.push(AbiParam::new(types::I64));
+        flush.returns.push(AbiParam::new(types::I32));
+        let flush = self.import_func("fflush", flush, false);
+        let everything = self.builder.ins().iconst(types::I64, 0);
+        self.builder.ins().call(flush, &[everything]);
+        let prefix = "Assertion failed: ";
+        let address = self.string_address(prefix);
+        let length = self
+            .builder
+            .ins()
+            .iconst(types::I64, i64::try_from(prefix.len()).unwrap_or(0));
+        self.write_stderr(address, length);
+        let mut measure = Signature::new(self.call_conv);
+        measure.params.push(AbiParam::new(types::I64));
+        measure.returns.push(AbiParam::new(types::I64));
+        let measure = self.import_func("strlen", measure, false);
+        let call = self.builder.ins().call(measure, &[text]);
+        let size = self.builder.inst_results(call)[0];
+        self.write_stderr(text, size);
+        let newline = self.string_address("\n");
+        let one = self.builder.ins().iconst(types::I64, 1);
+        self.write_stderr(newline, one);
         self.builder.ins().trap(UNREACHABLE);
     }
 

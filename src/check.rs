@@ -9767,8 +9767,43 @@ impl<'a> FnCx<'a> {
         if callee == FATAL_ERROR {
             return Self::fatal_error(expr.line(), args);
         }
+        if matches!(callee.as_str(), "assert" | "precondition") && self.sigs.func(callee).is_none()
+        {
+            return self.assertion(expr.line(), callee, args);
+        }
         let call = self.with_inout_writes(|cx| cx.call(expr.line(), callee, args, None))?;
         Ok(TStmt::Eval(self.unwrap_thrown(expr.line(), call)?))
+    }
+
+    fn assertion(&mut self, line: u32, name: &str, args: &[Arg]) -> CResult<TStmt> {
+        let usage = format!("{name} takes a condition and an optional message");
+        let (condition, message) = match args {
+            [condition] if condition.label().is_none() => (condition, None),
+            [condition, message] if condition.label().is_none() && message.label().is_none() => {
+                (condition, Some(message))
+            }
+            _ => return Err(CheckError::at(line, usage)),
+        };
+        self.expected = Some(Ty::Bool);
+        let holds = self.value(condition.value())?;
+        self.expect(line, Ty::Bool, holds.ty())?;
+        let failure = match message {
+            Some(message) => {
+                self.expected = Some(Ty::Str);
+                let text = self.value(message.value())?;
+                self.expect(line, Ty::Str, text.ty())?;
+                TStmt::FatalText(text)
+            }
+            None => TStmt::Fatal("Assertion failed\n".to_string()),
+        };
+        Ok(TStmt::If {
+            cond: TExpr::Unary {
+                op: UnaryOp::Not,
+                expr: Box::new(holds),
+            },
+            then_body: vec![failure],
+            else_body: Vec::new(),
+        })
     }
 
     fn fatal_error(line: u32, args: &[Arg]) -> CResult<TStmt> {
@@ -10697,6 +10732,15 @@ impl<'a> FnCx<'a> {
                 line,
                 "fatalError does not produce a value: write it as a statement",
             )),
+            ExprKind::Call { callee, .. }
+                if matches!(callee.as_str(), "assert" | "precondition")
+                    && self.sigs.func(callee).is_none() =>
+            {
+                Err(CheckError::at(
+                    line,
+                    format!("{callee} does not produce a value: write it as a statement"),
+                ))
+            }
             ExprKind::Call { callee, args } => self.call(line, callee, args, expected),
             ExprKind::GenericCall {
                 callee,
@@ -13272,6 +13316,44 @@ mod tests {
         )
         .unwrap();
         assert!(funcs.iter().any(|f| f.name() == "work"));
+    }
+
+    #[test]
+    fn assert_and_precondition_take_a_condition_and_an_optional_message() {
+        let funcs = check_all(
+            "func main() {\nlet n = 3\nassert(n > 0)\nassert(n == 3, \"n was \\(n)\")\nprecondition(n < 10, \"too big\")\nprecondition(true)\n}",
+        )
+        .unwrap();
+        assert!(funcs.iter().any(|f| f.name() == "main"));
+    }
+
+    #[test]
+    fn assert_checks_its_condition_and_stops_with_the_message() {
+        let funcs = check_all("func main() {\nassert(1 > 2, \"nope\")\n}").unwrap();
+        let text = format!("{funcs:?}");
+        assert!(text.contains("FatalText"), "{text}");
+    }
+
+    #[test]
+    fn the_condition_of_assert_must_be_a_boolean_and_its_message_a_string() {
+        let (line, message) = rejected_at("func main() {\nassert(1)\n}");
+        assert_eq!(line, 2);
+        assert!(message.contains("Bool"), "{message}");
+        let (_, message) = rejected_at("func main() {\nassert(true, 5)\n}");
+        assert!(message.contains("String"), "{message}");
+        assert!(check_all("func main() {\nassert()\n}").is_err());
+        assert!(check_all("func main() {\nassert(true, \"a\", \"b\")\n}").is_err());
+    }
+
+    #[test]
+    fn assert_is_a_statement_and_a_user_function_of_that_name_wins() {
+        let (_, message) = rejected_at("func main() {\nlet a = assert(true)\n}");
+        assert!(message.contains("statement"), "{message}");
+        let funcs = check_all(
+            "func assert(_ ok: Bool, _ code: Int) { print(code) }\nfunc main() {\nassert(true, 4)\n}",
+        )
+        .unwrap();
+        assert!(!format!("{funcs:?}").contains("FatalText"));
     }
 
     #[test]

@@ -8800,3 +8800,37 @@ fn a_type_alias_may_follow_statements_of_the_program() {
     let source = "struct B<T> {\n  var v: T\n}\nlet first = B(v: 1)\nprint(first.v)\ntypealias BInt = B<Int>\nlet second = BInt(v: 2)\nprint(second.v)";
     assert_eq!(run(source), "1\n2\n");
 }
+
+#[test]
+fn assertions_that_hold_let_the_program_go_on_and_do_not_evaluate_the_message() {
+    let source = "func note() -> String {\n  print(\"evaluated\")\n  return \"message\"\n}\nfunc main() {\n  let n = 3\n  assert(n > 0)\n  assert(n == 3, note())\n  precondition(n < 10, \"too big\")\n  print(\"ok\")\n}";
+    assert_eq!(run(source), "ok\n");
+}
+
+#[test]
+fn a_failed_assertion_stops_the_program_and_writes_its_message_to_standard_error() {
+    let source = "func main() {\n  let n = 7\n  print(\"before\")\n  assert(n < 5, \"n is \\(n)\")\n  print(\"after\")\n}";
+    let dir = tempfile::tempdir().unwrap();
+    let exe = dir.path().join("prog");
+    build(source, &exe).unwrap();
+    let output = Command::new(&exe).output().unwrap();
+    assert!(!output.status.success());
+    assert_eq!(String::from_utf8(output.stdout).unwrap(), "before\n");
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(stderr.contains("Assertion failed: n is 7"), "{stderr}");
+}
+
+#[test]
+fn a_failed_assertion_without_a_message_stops_the_program() {
+    let source = "func main() {\n  precondition(1 > 2)\n  print(\"after\")\n}";
+    let dir = tempfile::tempdir().unwrap();
+    let exe = dir.path().join("prog");
+    build(source, &exe).unwrap();
+    let output = Command::new(&exe).output().unwrap();
+    assert!(!output.status.success());
+    assert!(
+        String::from_utf8(output.stderr)
+            .unwrap()
+            .contains("Assertion failed")
+    );
+}

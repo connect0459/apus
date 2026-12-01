@@ -264,7 +264,13 @@ impl Pass<'_> {
         let scope = self.scopes.pop().unwrap_or_default();
         if !matches!(
             out.last(),
-            Some(TStmt::Return(_) | TStmt::Break(_) | TStmt::Continue(_) | TStmt::Fatal(_))
+            Some(
+                TStmt::Return(_)
+                    | TStmt::Break(_)
+                    | TStmt::Continue(_)
+                    | TStmt::Fatal(_)
+                    | TStmt::FatalText(_)
+            )
         ) {
             out.extend(self.release_all(scope.into_iter().rev()));
         }
@@ -374,6 +380,11 @@ impl Pass<'_> {
             TStmt::Print(expr) => {
                 let (expr, temps) = self.scoped(|p| p.borrowed(expr));
                 out.push(TStmt::Print(expr));
+                out.extend(self.release_temps(&temps));
+            }
+            TStmt::FatalText(expr) => {
+                let (expr, temps) = self.scoped(|p| p.borrowed(expr));
+                out.push(TStmt::FatalText(expr));
                 out.extend(self.release_temps(&temps));
             }
             TStmt::PrintPart(expr) => {

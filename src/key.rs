@@ -178,6 +178,10 @@ impl Encoder<'_> {
                 self.tag(17);
                 self.expr(expr);
             }
+            TStmt::FatalText(expr) => {
+                self.tag(71);
+                self.expr(expr);
+            }
             TStmt::PrintPart(expr) => {
                 self.tag(29);
                 self.expr(expr);
