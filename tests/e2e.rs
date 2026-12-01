@@ -8834,3 +8834,25 @@ fn a_failed_assertion_without_a_message_stops_the_program() {
             .contains("Assertion failed")
     );
 }
+
+const ZOO_SOURCE: &str = "class Animal {\n  var legs: Int\n  func sound() -> Int { return 0 }\n}\nclass Dog: Animal {\n  override func sound() -> Int { return 1 }\n}\nclass Cat: Animal {\n  var lives: Int\n  override func sound() -> Int { return 2 }\n}\n";
+
+#[test]
+fn a_switch_tells_classes_apart_with_is_and_as() {
+    let source = format!(
+        "{ZOO_SOURCE}func kind(_ a: Animal) -> Int {{\n  switch a {{\n  case is Dog: return 10\n  case let c as Cat where c.lives > 5: return 20 + c.lives\n  case is Cat: return 30\n  default: return 40\n  }}\n}}\nfunc main() {{\n  print(kind(Dog(legs: 4)))\n  print(kind(Cat(legs: 4, lives: 9)))\n  print(kind(Cat(legs: 4, lives: 1)))\n  print(kind(Animal(legs: 2)))\n}}"
+    );
+    assert_eq!(run(&source), "10\n29\n30\n40\n");
+}
+
+#[test]
+fn a_switch_over_any_takes_the_value_out_by_its_type() {
+    let source = "func describe(_ a: Any) -> String {\n  switch a {\n  case let n as Int: return \"int \" + String(n)\n  case let s as String: return \"string \" + s\n  case is Bool: return \"bool\"\n  default: return \"other\"\n  }\n}\nfunc main() {\n  print(describe(7))\n  print(describe(\"hi\"))\n  print(describe(true))\n  print(describe(Character(\"c\")))\n}";
+    assert_eq!(run(source), "int 7\nstring hi\nbool\nother\n");
+}
+
+#[test]
+fn a_payload_pattern_may_bind_a_variable_that_the_body_changes() {
+    let source = "func bump(_ x: Int?) -> Int {\n  switch x {\n  case .some(var v):\n    v += 10\n    return v\n  case .none:\n    return -1\n  }\n}\nfunc main() {\n  print(bump(5))\n  print(bump(nil))\n}";
+    assert_eq!(run(source), "15\n-1\n");
+}

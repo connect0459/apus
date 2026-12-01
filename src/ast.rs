@@ -1019,8 +1019,31 @@ impl TuplePart {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+pub struct TypeCase {
+    ty: TypeName,
+    binding: Option<(String, bool)>,
+}
+
+impl TypeCase {
+    pub fn new(ty: TypeName, binding: Option<(String, bool)>) -> Self {
+        Self { ty, binding }
+    }
+
+    pub fn ty(&self) -> &TypeName {
+        &self.ty
+    }
+
+    pub fn binding(&self) -> Option<(&str, bool)> {
+        self.binding
+            .as_ref()
+            .map(|(name, mutable)| (name.as_str(), *mutable))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub enum CaseLabel {
     Patterns(Vec<Pattern>),
+    Types(Vec<TypeCase>),
     Values(Vec<Expr>),
     Tuples(Vec<Vec<TuplePart>>),
     Default,
@@ -1032,6 +1055,7 @@ pub struct Pattern {
     case: String,
     bindings: Option<Vec<Option<String>>>,
     labels: Vec<Option<String>>,
+    mutable: Vec<bool>,
 }
 
 impl Pattern {
@@ -1046,7 +1070,17 @@ impl Pattern {
             case,
             bindings,
             labels,
+            mutable: Vec::new(),
         }
+    }
+
+    pub fn with_mutable(mut self, mutable: Vec<bool>) -> Self {
+        self.mutable = mutable;
+        self
+    }
+
+    pub fn is_mutable(&self, position: usize) -> bool {
+        self.mutable.get(position).copied().unwrap_or(false)
     }
 
     pub fn with_labels(mut self, labels: Vec<Option<String>>) -> Self {

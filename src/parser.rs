@@ -1186,7 +1186,7 @@ impl Parser<'_> {
                 self.leave();
                 parts.push(TuplePart::Tuple(nested?));
             } else if self.at_enum_pattern() {
-                parts.push(TuplePart::Enum(self.pattern(false)?));
+                parts.push(TuplePart::Enum(self.pattern(None)?));
             } else {
                 parts.push(TuplePart::Value(self.range_expr()?));
             }
@@ -1227,7 +1227,7 @@ impl Parser<'_> {
         }
     }
 
-    fn pattern(&mut self, shared_let: bool) -> PResult<Pattern> {
+    fn pattern(&mut self, shared: Option<bool>) -> PResult<Pattern> {
         let type_name = if self.is_punct(".") {
             None
         } else {
@@ -1236,11 +1236,14 @@ impl Parser<'_> {
         self.expect_punct(".")?;
         let case = self.name()?;
         let mut labels = Vec::new();
+        let mut mutable = Vec::new();
         let bindings = if self.eat_punct("(") {
             let mut bindings = Vec::new();
             loop {
                 labels.push(self.payload_label()?);
-                bindings.push(self.binding(shared_let)?);
+                let (name, is_mutable) = self.binding(shared)?;
+                bindings.push(name);
+                mutable.push(is_mutable);
                 if !self.eat_punct(",") {
                     break;
                 }
@@ -1250,18 +1253,23 @@ impl Parser<'_> {
         } else {
             None
         };
-        Ok(Pattern::new(type_name, case, bindings).with_labels(labels))
+        Ok(Pattern::new(type_name, case, bindings)
+            .with_labels(labels)
+            .with_mutable(mutable))
     }
 
-    fn binding(&mut self, shared_let: bool) -> PResult<Option<String>> {
+    fn binding(&mut self, shared: Option<bool>) -> PResult<(Option<String>, bool)> {
         if matches!(self.peek(), Some(Token::Ident(s)) if s == "_") {
             self.pos += 1;
-            return Ok(None);
+            return Ok((None, false));
         }
-        if !shared_let {
-            self.expect_keyword("let")?;
-        }
-        self.name().map(Some)
+        let mutable = match shared {
+            Some(mutable) => mutable,
+            None if self.eat_keyword("let") => false,
+            None if self.eat_keyword("var") => true,
+            None => return self.fail("expected 'let' or 'var'"),
+        };
+        Ok((Some(self.name()?), mutable))
     }
 
     fn block(&mut self) -> PResult<Vec<Stmt>> {
@@ -1378,7 +1386,7 @@ impl Parser<'_> {
                     CatchKind::All(Some(name))
                 }
             } else {
-                CatchKind::Case(self.pattern(false)?)
+                CatchKind::Case(self.pattern(None)?)
             };
             catches.push(Catch::new(kind, self.block()?));
         }
@@ -1588,7 +1596,39 @@ impl Parser<'_> {
         })
     }
 
+    fn type_case_label(&mut self) -> PResult<Option<CaseLabel>> {
+        if self.is_keyword("is") {
+            let mut cases = Vec::new();
+            loop {
+                self.expect_keyword("is")?;
+                cases.push(TypeCase::new(self.type_ref()?, None));
+                if !self.eat_punct(",") {
+                    break;
+                }
+            }
+            return Ok(Some(CaseLabel::Types(cases)));
+        }
+        let binds = (self.is_keyword("let") || self.is_keyword("var"))
+            && self.peek_at(1).is_some_and(is_name)
+            && matches!(self.peek_at(2), Some(Token::Ident(w)) if w == "as");
+        if !binds {
+            return Ok(None);
+        }
+        let mutable = self.is_keyword("var");
+        self.pos += 1;
+        let name = self.name()?;
+        self.expect_keyword("as")?;
+        let ty = self.type_ref()?;
+        Ok(Some(CaseLabel::Types(vec![TypeCase::new(
+            ty,
+            Some((name, mutable)),
+        )])))
+    }
+
     fn case_label(&mut self) -> PResult<CaseLabel> {
+        if let Some(label) = self.type_case_label()? {
+            return Ok(label);
+        }
         Ok(if self.is_punct("(") {
             let mut alternatives = vec![self.tuple_pattern()?];
             while self.eat_punct(",") {
@@ -1602,10 +1642,16 @@ impl Parser<'_> {
             }
             CaseLabel::Values(values)
         } else {
-            let shared_let = self.eat_keyword("let");
-            let mut patterns = vec![self.pattern(shared_let)?];
+            let shared = if self.eat_keyword("let") {
+                Some(false)
+            } else if self.eat_keyword("var") {
+                Some(true)
+            } else {
+                None
+            };
+            let mut patterns = vec![self.pattern(shared)?];
             while self.eat_punct(",") {
-                patterns.push(self.pattern(false)?);
+                patterns.push(self.pattern(None)?);
             }
             CaseLabel::Patterns(patterns)
         })
@@ -3556,6 +3602,53 @@ mod tests {
     fn a_type_alias_cannot_constrain_its_type_parameters() {
         assert!(try_parse("typealias Pair<T: Shape> = (T, T)").is_err());
         assert!(try_parse("typealias Broken").is_err());
+    }
+
+    #[test]
+    fn a_case_may_test_a_type_or_bind_a_value_cast_to_a_type() {
+        let found = body(
+            "switch x {\ncase is A, is B: f()\ncase let a as C: f()\ncase var d as D: f()\ndefault: f()\n}",
+        );
+        let StmtKind::Switch { cases, .. } = found[0].kind() else {
+            panic!("expected a switch");
+        };
+        let types = |at: usize| match cases[at].label() {
+            CaseLabel::Types(found) => found.clone(),
+            other => panic!("expected types, got {other:?}"),
+        };
+        assert_eq!(types(0).len(), 2);
+        assert_eq!(types(0)[1].ty(), &TypeRef::from("B"));
+        assert_eq!(types(1)[0].binding(), Some(("a", false)));
+        assert_eq!(types(2)[0].binding(), Some(("d", true)));
+    }
+
+    #[test]
+    fn a_pattern_may_bind_a_payload_with_var() {
+        let found = body(
+            "switch x {\ncase .some(var v): f()\ncase .pair(let a, var b): f()\ncase var .triple(a, b, c): f()\ndefault: f()\n}",
+        );
+        let StmtKind::Switch { cases, .. } = found[0].kind() else {
+            panic!("expected a switch");
+        };
+        let pattern = |at: usize| match cases[at].label() {
+            CaseLabel::Patterns(found) => found[0].clone(),
+            other => panic!("expected patterns, got {other:?}"),
+        };
+        assert!(pattern(0).is_mutable(0));
+        assert!(!pattern(1).is_mutable(0) && pattern(1).is_mutable(1));
+        assert!((0..3).all(|i| pattern(2).is_mutable(i)));
+    }
+
+    #[test]
+    fn if_case_may_test_a_type() {
+        let found = body("if case is A = x { f() }\nif case let a as B = x { f() }");
+        assert!(matches!(
+            found[0].kind(),
+            StmtKind::IfCase {
+                label: CaseLabel::Types(_),
+                ..
+            } | StmtKind::IfConds { .. }
+        ));
     }
 
     #[test]

@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use crate::ast::{
     Arg, BinOp, CaptureKind, CaseLabel, Catch, CatchKind, ClosureExpr, Condition, Expr, ExprKind,
-    FuncDecl, Pattern, Stmt, StmtKind, SwitchCase, TryKind, TuplePart, TypeRef, UnaryOp,
+    FuncDecl, Pattern, Stmt, StmtKind, SwitchCase, TryKind, TuplePart, TypeCase, TypeRef, UnaryOp,
 };
 use crate::capture::EnvKind;
 use crate::init_check::{InitScope, check_enum_initialization, check_initialization};
@@ -4806,6 +4806,12 @@ impl<'a> FnCx<'a> {
     ) -> CResult<()> {
         let subject_value = self.value(subject)?;
         let subject_ty = subject_value.ty();
+        if cases
+            .iter()
+            .any(|case| matches!(case.label(), CaseLabel::Types(_)))
+        {
+            return self.type_switch(line, subject_value, cases, out);
+        }
         if matches!(subject_ty, Ty::Int | Ty::Bool | Ty::Str | Ty::Char) {
             return self.value_switch(line, subject_value, cases, out);
         }
@@ -4856,7 +4862,7 @@ impl<'a> FnCx<'a> {
                     }
                     default_body = Some(self.block(case.body())?);
                 }
-                CaseLabel::Values(_) | CaseLabel::Tuples(_) => {
+                CaseLabel::Values(_) | CaseLabel::Tuples(_) | CaseLabel::Types(_) => {
                     return Err(CheckError::at(
                         case.line(),
                         format!("a case of '{}' cannot be a value", sig.base_name()),
@@ -4968,7 +4974,7 @@ impl<'a> FnCx<'a> {
                     }
                     default_body = Some(self.block(case.body())?);
                 }
-                CaseLabel::Patterns(_) | CaseLabel::Tuples(_) => {
+                CaseLabel::Patterns(_) | CaseLabel::Tuples(_) | CaseLabel::Types(_) => {
                     return Err(CheckError::at(
                         case.line(),
                         format!("an enum case cannot match a {}", self.name_of(ty)),
@@ -5284,6 +5290,148 @@ impl<'a> FnCx<'a> {
         Ok(())
     }
 
+    fn type_condition(
+        &mut self,
+        line: u32,
+        alternatives: &[TypeCase],
+        subject: TExpr,
+        out: &mut Vec<TStmt>,
+    ) -> CResult<(TExpr, Vec<TStmt>)> {
+        let ty = subject.ty();
+        let name = self.fresh_name("$subject");
+        let held = self.declare(line, &name, ty, false)?;
+        out.push(TStmt::Let {
+            local: held,
+            init: subject,
+        });
+        let base = Expr::new(line, ExprKind::Ident(name));
+        if let [only] = alternatives
+            && let Some((bound, mutable)) = only.binding()
+        {
+            let cast = self.cast(line, &base, only.ty(), false, true)?;
+            let optional = cast.ty();
+            let payload = self.sigs.unwrapped(optional).ok_or_else(|| {
+                CheckError::at(line, "internal error: a cast does not give an optional")
+            })?;
+            let found = self.temp(optional);
+            out.push(TStmt::Let {
+                local: found,
+                init: cast,
+            });
+            let test = compare(
+                BinOp::Ne,
+                TExpr::Field {
+                    base: Box::new(TExpr::Local(found, optional)),
+                    index: 0,
+                    ty: Ty::Int,
+                },
+                TExpr::Int(NONE_CASE as i64),
+            );
+            let local = self.declare(line, bound, payload, mutable)?;
+            let binds = vec![TStmt::Let {
+                local,
+                init: TExpr::Field {
+                    base: Box::new(TExpr::Local(found, optional)),
+                    index: 1,
+                    ty: payload,
+                },
+            }];
+            return Ok((test, binds));
+        }
+        let mut combined: Option<TExpr> = None;
+        for alternative in alternatives {
+            if alternative.binding().is_some() {
+                return Err(CheckError::at(
+                    line,
+                    "a pattern that binds a name must be the only pattern",
+                ));
+            }
+            let test = self.cast(line, &base, alternative.ty(), false, false)?;
+            combined = Some(match combined {
+                None => test,
+                Some(before) => compare(BinOp::Or, before, test),
+            });
+        }
+        Ok((combined.unwrap_or(TExpr::Bool(false)), Vec::new()))
+    }
+
+    fn type_switch(
+        &mut self,
+        line: u32,
+        subject: TExpr,
+        cases: &[SwitchCase],
+        out: &mut Vec<TStmt>,
+    ) -> CResult<()> {
+        if !matches!(
+            cases.last().map(SwitchCase::label),
+            Some(CaseLabel::Default)
+        ) {
+            return Err(CheckError::at(
+                line,
+                "a switch over types needs a default case",
+            ));
+        }
+        let ty = subject.ty();
+        let temporary = self.temp(ty);
+        out.push(TStmt::Let {
+            local: temporary,
+            init: subject,
+        });
+        let flag = cases
+            .iter()
+            .any(|case| case.guard().is_some())
+            .then(|| self.temp(Ty::Bool));
+        if let Some(flag) = flag {
+            out.push(TStmt::Let {
+                local: flag,
+                init: TExpr::Bool(false),
+            });
+        }
+        let mut default_body: Option<Vec<TStmt>> = None;
+        let mut branches: Vec<(TExpr, Vec<TStmt>)> = Vec::new();
+        for (position, case) in cases.iter().enumerate() {
+            match case.label() {
+                CaseLabel::Default => {
+                    if position + 1 != cases.len() {
+                        return Err(CheckError::at(
+                            case.line(),
+                            "'default' must be the last case of a switch",
+                        ));
+                    }
+                    default_body = Some(self.block(case.body())?);
+                }
+                CaseLabel::Types(alternatives) => {
+                    self.scopes.push(HashMap::new());
+                    let checked = self
+                        .type_condition(case.line(), alternatives, TExpr::Local(temporary, ty), out)
+                        .and_then(|(test, binds)| {
+                            let guard = case.guard().map(|g| self.condition(g)).transpose()?;
+                            let body = self.block(case.body())?;
+                            Ok((test, binds, guard, body))
+                        });
+                    self.scopes.pop();
+                    let (test, mut binds, guard, body) = checked?;
+                    match (guard, flag) {
+                        (Some(guard), Some(flag)) => binds.push(guarded(guard, flag, body)),
+                        _ => binds.extend(body),
+                    }
+                    branches.push((test, binds));
+                }
+                CaseLabel::Patterns(_) | CaseLabel::Values(_) | CaseLabel::Tuples(_) => {
+                    return Err(CheckError::at(
+                        case.line(),
+                        "a switch that tests types cannot also have value or enum cases",
+                    ));
+                }
+            }
+        }
+        out.extend(match flag {
+            Some(flag) => flag_branches(branches, default_body, flag),
+            None => chain_branches(branches, default_body),
+        });
+        Ok(())
+    }
+
     fn case_condition(
         &mut self,
         line: u32,
@@ -5293,6 +5441,7 @@ impl<'a> FnCx<'a> {
     ) -> CResult<(TExpr, Vec<TStmt>)> {
         let ty = subject.ty();
         match label {
+            CaseLabel::Types(alternatives) => self.type_condition(line, alternatives, subject, out),
             CaseLabel::Patterns(patterns) => {
                 let Some(sig) = self.sigs.enum_of(ty) else {
                     return Err(CheckError::at(
@@ -5682,6 +5831,7 @@ impl<'a> FnCx<'a> {
                     index,
                     (temporary, subject_ty),
                     (bindings, pattern.labels()),
+                    &|position| pattern.is_mutable(position),
                     &mut prelude,
                 )?;
             }
@@ -5737,6 +5887,7 @@ impl<'a> FnCx<'a> {
         index: usize,
         subject: (LocalId, Ty),
         pattern: (&[Option<String>], &[Option<String>]),
+        mutable: &dyn Fn(usize) -> bool,
         prelude: &mut Vec<TStmt>,
     ) -> CResult<()> {
         let (bindings, given) = pattern;
@@ -5796,7 +5947,7 @@ impl<'a> FnCx<'a> {
                         ),
                     ));
                 }
-                None => self.declare(line, name, *ty, false)?,
+                None => self.declare(line, name, *ty, mutable(position))?,
             };
             prelude.push(TStmt::Let {
                 local,
@@ -13354,6 +13505,80 @@ mod tests {
         )
         .unwrap();
         assert!(!format!("{funcs:?}").contains("FatalText"));
+    }
+
+    const ZOO: &str = "class Animal { var legs: Int }\nclass Dog: Animal { var name: Int }\nclass Cat: Animal { var lives: Int }\n";
+
+    fn zoo(rest: &str) -> String {
+        format!("{ZOO}{rest}")
+    }
+
+    #[test]
+    fn a_switch_may_test_the_class_of_an_instance_with_is() {
+        let funcs = check_all(&zoo(
+            "func main() {\nlet a: Animal = Dog(legs: 4, name: 1)\nswitch a {\ncase is Dog: print(1)\ncase is Cat, is Animal: print(2)\ndefault: print(3)\n}\n}",
+        ))
+        .unwrap();
+        assert!(funcs.iter().any(|f| f.name() == "main"));
+    }
+
+    #[test]
+    fn a_switch_may_bind_the_instance_cast_to_a_class() {
+        let funcs = check_all(&zoo(
+            "func main() {\nlet a: Animal = Cat(legs: 4, lives: 9)\nswitch a {\ncase let d as Dog: print(d.name)\ncase var c as Cat where c.lives > 3:\nc = Cat(legs: 1, lives: 1)\nprint(c.lives)\ndefault: print(0)\n}\n}",
+        ))
+        .unwrap();
+        assert!(funcs.iter().any(|f| f.name() == "main"));
+    }
+
+    #[test]
+    fn a_switch_over_any_tests_value_types() {
+        let funcs = check_all(
+            "func main() {\nlet a: Any = 42\nswitch a {\ncase let n as Int: print(n + 1)\ncase is String: print(2)\ndefault: print(3)\n}\n}",
+        )
+        .unwrap();
+        assert!(funcs.iter().any(|f| f.name() == "main"));
+    }
+
+    #[test]
+    fn a_switch_over_types_needs_a_default_and_cannot_mix_other_cases() {
+        let (_, message) = rejected_at(&zoo(
+            "func main() {\nlet a: Animal = Dog(legs: 4, name: 1)\nswitch a {\ncase is Dog: print(1)\n}\n}",
+        ));
+        assert!(message.contains("default"), "{message}");
+        let (_, message) = rejected_at(&zoo(
+            "func main() {\nlet a: Animal = Dog(legs: 4, name: 1)\nswitch a {\ncase is Dog: print(1)\ncase 1: print(2)\ndefault: print(3)\n}\n}",
+        ));
+        assert!(!message.is_empty());
+    }
+
+    #[test]
+    fn if_case_and_guard_case_may_test_a_type() {
+        let funcs = check_all(&zoo(
+            "func kind(_ a: Animal) -> Int {\nguard case let d as Dog = a else { return 0 }\nreturn d.name\n}\nfunc main() {\nlet a: Animal = Dog(legs: 4, name: 1)\nif case is Dog = a { print(1) } else { print(2) }\nif case let c as Cat = a { print(c.lives) }\nprint(kind(a))\n}",
+        ))
+        .unwrap();
+        assert!(funcs.iter().any(|f| f.name() == "kind"));
+    }
+
+    #[test]
+    fn a_pattern_may_bind_a_payload_to_a_variable() {
+        let funcs = check_all(
+            "enum Shape { case circle(Int)\ncase rect(Int, Int) }\nfunc main() {\nlet s = Shape.circle(2)\nswitch s {\ncase .circle(var r):\nr += 1\nprint(r)\ncase var .rect(w, h):\nw += h\nprint(w)\n}\nif case .circle(var r) = s { r = 5\nprint(r) }\n}",
+        )
+        .unwrap();
+        assert!(funcs.iter().any(|f| f.name() == "main"));
+    }
+
+    #[test]
+    fn a_payload_bound_with_let_cannot_be_changed() {
+        let (_, message) = rejected_at(
+            "enum Shape { case circle(Int) }\nfunc main() {\nlet s = Shape.circle(2)\nswitch s {\ncase .circle(let r):\nr += 1\n}\n}",
+        );
+        assert!(
+            message.contains("constant") || message.contains("let"),
+            "{message}"
+        );
     }
 
     #[test]
