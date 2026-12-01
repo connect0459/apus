@@ -3,8 +3,8 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use crate::ast::{
-    Constraint, Decl, EnumCaseDecl, EnumDecl, Expr, ExtensionDecl, Field, FuncDecl, MAX_TUPLE,
-    ProtocolDecl, StructDecl, TypeRef, WhereRequirement, composition_members,
+    AliasDecl, Constraint, Decl, EnumCaseDecl, EnumDecl, Expr, ExtensionDecl, Field, FuncDecl,
+    MAX_TUPLE, ProtocolDecl, StructDecl, TypeRef, WhereRequirement, composition_members,
 };
 use crate::items::operator_of_function;
 use crate::tir::{TExpr, TFunc, TStruct};
@@ -221,6 +221,23 @@ fn optional_decl() -> EnumDecl {
         ],
     )
     .with_generics(vec!["Wrapped".to_string()])
+}
+
+const ALIAS_DEPTH_LIMIT: usize = 32;
+
+fn substitute_type(tr: &TypeRef, generics: &[String], args: &[TypeRef]) -> TypeRef {
+    if tr.args().is_empty()
+        && let Some(at) = generics.iter().position(|g| g == tr.name())
+    {
+        return args[at].clone();
+    }
+    TypeRef::new(
+        tr.name().to_string(),
+        tr.args()
+            .iter()
+            .map(|arg| substitute_type(arg, generics, args))
+            .collect(),
+    )
 }
 
 pub const CONTEXT_MARK: &str = "$owner:";
@@ -633,6 +650,7 @@ enum Kind {
 
 #[derive(Debug, Clone, PartialEq, Default)]
 struct Instances {
+    alias_depth: usize,
     structs: Vec<Rc<StructSig>>,
     struct_origin: Vec<Origin>,
     struct_index: HashMap<(usize, Vec<Ty>), StructId>,
@@ -665,6 +683,7 @@ struct Conditional {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Signatures {
     funcs: HashMap<String, FuncSig>,
+    aliases: HashMap<String, AliasDecl>,
     nested: bool,
     operators: Vec<(String, Vec<Ty>, String)>,
     struct_defs: Vec<StructDecl>,
@@ -683,6 +702,7 @@ impl Signatures {
     pub fn collect(decls: &[Decl]) -> CResult<Self> {
         let mut sigs = Self {
             funcs: HashMap::new(),
+            aliases: HashMap::new(),
             nested: false,
             operators: Vec::new(),
             struct_defs: Vec::new(),
@@ -744,13 +764,20 @@ impl Signatures {
             match decl {
                 Decl::Struct(s) => sigs.register_struct_def(s)?,
                 Decl::Enum(e) => sigs.register_enum_def(e)?,
-                Decl::Func(_) | Decl::Protocol(_) | Decl::Extension(_) => {}
+                Decl::Func(_) | Decl::Protocol(_) | Decl::Extension(_) | Decl::Alias(_) => {}
             }
         }
+        for decl in decls {
+            if let Decl::Alias(alias) = decl {
+                sigs.register_alias(alias)?;
+            }
+        }
+        sigs.check_alias_cycles()?;
         sigs.nested = sigs
             .struct_def_ids
             .keys()
             .chain(sigs.enum_def_ids.keys())
+            .chain(sigs.aliases.keys())
             .any(|name| name.find('$').is_some_and(|at| at > 0));
         sigs.validate_protocol_names()?;
         for (def, decl) in sigs.enum_defs.clone().iter().enumerate() {
@@ -2675,7 +2702,102 @@ impl Signatures {
     }
 
     fn is_declared_type(&self, name: &str) -> bool {
-        self.struct_def_ids.contains_key(name) || self.enum_def_ids.contains_key(name)
+        self.struct_def_ids.contains_key(name)
+            || self.enum_def_ids.contains_key(name)
+            || self.aliases.contains_key(name)
+    }
+
+    fn register_alias(&mut self, alias: &AliasDecl) -> CResult<()> {
+        let name = alias.name();
+        if self.struct_def_ids.contains_key(name)
+            || self.enum_def_ids.contains_key(name)
+            || self.protocols.contains_key(name)
+            || Ty::from_builtin_name(name).is_some()
+            || name == "Void"
+        {
+            return Err(CheckError::at(
+                alias.line(),
+                format!("'{name}' is already the name of a type"),
+            ));
+        }
+        if self
+            .aliases
+            .insert(name.to_string(), alias.clone())
+            .is_some()
+        {
+            return Err(CheckError::at(
+                alias.line(),
+                format!("duplicate type alias '{name}'"),
+            ));
+        }
+        Ok(())
+    }
+
+    fn check_alias_cycles(&self) -> CResult<()> {
+        fn mentions(tr: &TypeRef, names: &mut Vec<String>) {
+            names.push(tr.name().to_string());
+            for arg in tr.args() {
+                mentions(arg, names);
+            }
+        }
+        for alias in self.aliases.values() {
+            let mut seen: Vec<String> = vec![alias.name().to_string()];
+            let mut stack: Vec<&AliasDecl> = vec![alias];
+            while let Some(current) = stack.pop() {
+                let mut names = Vec::new();
+                mentions(current.target(), &mut names);
+                for name in names {
+                    let context = current.name();
+                    let resolved = self.alias_name(&name, context);
+                    let Some(target) = resolved.and_then(|n| self.aliases.get(&n)) else {
+                        continue;
+                    };
+                    if target.name() == alias.name() {
+                        return Err(CheckError::at(
+                            alias.line(),
+                            format!("the type alias '{}' refers to itself", alias.name()),
+                        ));
+                    }
+                    if !seen.iter().any(|s| s == target.name()) {
+                        seen.push(target.name().to_string());
+                        stack.push(target);
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn alias_name(&self, name: &str, context: &str) -> Option<String> {
+        let scope = [(format!("{CONTEXT_MARK}{context}"), Ty::Void)];
+        let found = self
+            .qualify(name, &scope)
+            .unwrap_or_else(|| name.to_string());
+        self.aliases.contains_key(&found).then_some(found)
+    }
+
+    pub fn alias_generic_count(&self, name: &str, scope: &Scope) -> usize {
+        let found = self
+            .qualify(name, scope)
+            .unwrap_or_else(|| name.to_string());
+        self.aliases
+            .get(&found)
+            .map_or(0, |alias| alias.generics().len())
+    }
+
+    pub fn has_aliases(&self) -> bool {
+        !self.aliases.is_empty()
+    }
+
+    pub fn alias_target(&self, name: &str, scope: &Scope, args: &[TypeRef]) -> Option<TypeRef> {
+        let found = self
+            .qualify(name, scope)
+            .unwrap_or_else(|| name.to_string());
+        let alias = self.aliases.get(&found)?;
+        if alias.generics().len() != args.len() {
+            return None;
+        }
+        Some(substitute_type(alias.target(), alias.generics(), args))
     }
 
     pub fn has_nested_types(&self) -> bool {
@@ -2752,6 +2874,26 @@ impl Signatures {
         }
         let qualified = self.qualify(name, scope);
         let name = qualified.as_deref().unwrap_or(name);
+        if let Some(alias) = self.aliases.get(name) {
+            let args = self.resolve_args(tr, alias.generics().len(), scope, line)?;
+            let mut inner: Vec<(String, Ty)> = alias.generics().iter().cloned().zip(args).collect();
+            inner.push((format!("{CONTEXT_MARK}{}", alias.name()), Ty::Void));
+            let depth = {
+                let mut instances = self.instances.borrow_mut();
+                instances.alias_depth += 1;
+                instances.alias_depth
+            };
+            let resolved = if depth > ALIAS_DEPTH_LIMIT {
+                Err(CheckError::at(
+                    line,
+                    format!("the type alias '{name}' is expanded too deeply"),
+                ))
+            } else {
+                self.resolve_type(alias.target(), &inner, line)
+            };
+            self.instances.borrow_mut().alias_depth -= 1;
+            return resolved;
+        }
         if let Some(def) = self.struct_def_ids.get(name).copied() {
             let args =
                 self.resolve_args(tr, self.struct_defs[def].generics().len(), scope, line)?;

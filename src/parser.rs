@@ -608,6 +608,17 @@ impl Parser<'_> {
         }
     }
 
+    fn alias_decl(&mut self, line: u32) -> PResult<AliasDecl> {
+        let name = self.name()?;
+        let (generics, bounds) = self.generic_params()?;
+        if bounds.iter().any(|bound| !bound.is_empty()) {
+            return self.fail("a type alias cannot constrain its type parameters");
+        }
+        self.expect_punct("=")?;
+        let target = self.type_ref()?;
+        Ok(AliasDecl::new(line, name, generics, target))
+    }
+
     fn type_alias(&mut self) -> PResult<(String, TypeRef)> {
         let name = self.name()?;
         self.expect_punct("=")?;
@@ -821,8 +832,12 @@ impl Parser<'_> {
             self.protocol_decl(line).map(Decl::Protocol)
         } else if self.eat_keyword("extension") {
             self.extension_decl(line).map(Decl::Extension)
+        } else if self.eat_keyword("typealias") {
+            self.alias_decl(line).map(Decl::Alias)
         } else {
-            self.fail("expected 'func', 'struct', 'class', 'enum', 'protocol' or 'extension'")
+            self.fail(
+                "expected 'func', 'struct', 'class', 'enum', 'protocol', 'extension' or 'typealias'",
+            )
         }
     }
 
@@ -3505,6 +3520,42 @@ mod tests {
             found.params()[0].ty(),
             &TypeRef::new("Holder".to_string(), vec![TypeRef::from("Void")])
         );
+    }
+
+    #[test]
+    fn a_type_alias_names_a_type() {
+        let Decl::Alias(alias) = try_parse("typealias Interval = (lo: Int, hi: Int)").unwrap()
+        else {
+            panic!("expected an alias");
+        };
+        assert_eq!(alias.name(), "Interval");
+        assert!(alias.generics().is_empty());
+        assert_eq!(alias.target().args().len(), 2);
+    }
+
+    #[test]
+    fn a_type_alias_may_take_type_parameters_and_name_a_function_type() {
+        let Decl::Alias(pair) = try_parse("typealias Pair<T> = (T, T)").unwrap() else {
+            panic!("expected an alias");
+        };
+        assert_eq!(pair.generics(), ["T"]);
+        let Decl::Alias(callback) = try_parse("typealias Callback<T> = (T) -> ()").unwrap() else {
+            panic!("expected an alias");
+        };
+        assert_eq!(callback.target().name(), "->");
+        let Decl::Alias(boxed) = try_parse("typealias IntBox = Box<Int>").unwrap() else {
+            panic!("expected an alias");
+        };
+        assert_eq!(
+            boxed.target(),
+            &TypeRef::new("Box".to_string(), vec![TypeRef::from("Int")])
+        );
+    }
+
+    #[test]
+    fn a_type_alias_cannot_constrain_its_type_parameters() {
+        assert!(try_parse("typealias Pair<T: Shape> = (T, T)").is_err());
+        assert!(try_parse("typealias Broken").is_err());
     }
 
     #[test]

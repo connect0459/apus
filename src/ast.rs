@@ -66,11 +66,48 @@ pub enum Decl {
     Enum(EnumDecl),
     Protocol(ProtocolDecl),
     Extension(ExtensionDecl),
+    Alias(AliasDecl),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct AliasDecl {
+    line: u32,
+    name: String,
+    generics: Vec<String>,
+    target: TypeRef,
+}
+
+impl AliasDecl {
+    pub fn new(line: u32, name: String, generics: Vec<String>, target: TypeRef) -> Self {
+        Self {
+            line,
+            name,
+            generics,
+            target,
+        }
+    }
+
+    pub fn line(&self) -> u32 {
+        self.line
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub fn generics(&self) -> &[String] {
+        &self.generics
+    }
+
+    pub fn target(&self) -> &TypeRef {
+        &self.target
+    }
 }
 
 impl Decl {
     pub fn name(&self) -> &str {
         match self {
+            Decl::Alias(a) => a.name(),
             Decl::Func(f) => f.name(),
             Decl::Struct(s) => s.name(),
             Decl::Enum(e) => e.name(),

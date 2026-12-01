@@ -11,6 +11,7 @@ pub enum ItemKind {
     Protocol,
     Method,
     Extension,
+    Alias,
 }
 
 #[derive(Debug, Clone)]
@@ -525,6 +526,26 @@ fn hoist_nested_types(tokens: &[Spanned]) -> Result<Vec<Spanned>, SplitError> {
                 }
                 pending = Some((FrameKind::Type, name.clone()));
             }
+            Token::Ident(k)
+                if k == "typealias"
+                    && matches!(tokens.get(i + 1).map(Spanned::token), Some(Token::Ident(_)))
+                    && frames.last().is_some_and(|f| f.kind == FrameKind::Func) =>
+            {
+                let Some(Token::Ident(name)) = tokens.get(i + 1).map(Spanned::token) else {
+                    unreachable!("checked above");
+                };
+                let owner = frames.last().map(|f| f.name.clone()).unwrap_or_default();
+                let end = static_statement_end(tokens, i);
+                let mut block: Vec<Spanned> = tokens[i..end].to_vec();
+                block[1] = Spanned::new(Token::Ident(format!("{owner}${name}")), block[1].line());
+                block.push(Spanned::new(
+                    Token::Punct(";".to_string()),
+                    tokens[end - 1].line(),
+                ));
+                hoisted.extend(block);
+                i = end + usize::from(tokens.get(end).is_some_and(|t| is_punct(t.token(), ";")));
+                continue;
+            }
             Token::Ident(k) if k == "extension" => {
                 if let Some(Token::Ident(name)) = tokens.get(i + 1).map(Spanned::token) {
                     pending = Some((FrameKind::Type, name.clone()));
@@ -667,6 +688,28 @@ pub fn split_items(tokens: &[Spanned]) -> Result<Vec<Item>, SplitError> {
     let mut extension_members: Vec<(String, Vec<Spanned>)> = Vec::new();
     let mut i = 0;
     while i < tokens.len() {
+        if is_word(tokens[i].token(), &["typealias"])
+            && matches!(tokens.get(i + 1).map(Spanned::token), Some(Token::Ident(_)))
+        {
+            let end = static_statement_end(tokens, i);
+            let Some(Token::Ident(name)) = tokens.get(i + 1).map(Spanned::token) else {
+                unreachable!("checked above");
+            };
+            let slice = tokens[i..end].to_vec();
+            let hash = hash_tokens(&slice);
+            items.push(Item {
+                kind: ItemKind::Alias,
+                name: name.clone(),
+                tokens: slice,
+                hash,
+                signature_hash: hash,
+                generic: false,
+                owner: None,
+                top_level: false,
+            });
+            i = end + usize::from(tokens.get(end).is_some_and(|t| is_punct(t.token(), ";")));
+            continue;
+        }
         let kind = match tokens[i].token() {
             Token::Ident(k) if k == "func" => ItemKind::Func,
             Token::Ident(k) if k == "struct" || k == "class" => ItemKind::Struct,
@@ -726,7 +769,7 @@ pub fn split_items(tokens: &[Spanned]) -> Result<Vec<Item>, SplitError> {
         let owner_generic =
             matches!(slice.get(2).map(|t| t.token()), Some(Token::Punct(p)) if p == "<");
         let members = match kind {
-            ItemKind::Func | ItemKind::Method => Vec::new(),
+            ItemKind::Func | ItemKind::Method | ItemKind::Alias => Vec::new(),
             ItemKind::Struct | ItemKind::Enum | ItemKind::Extension => extract_members(&mut slice)?,
             ItemKind::Protocol => Vec::new(),
         };
@@ -739,7 +782,11 @@ pub fn split_items(tokens: &[Spanned]) -> Result<Vec<Item>, SplitError> {
         let generic = kind == ItemKind::Func
             && matches!(slice.get(2).map(|t| t.token()), Some(Token::Punct(p)) if p == "<");
         let signature_hash = match kind {
-            ItemKind::Struct | ItemKind::Enum | ItemKind::Protocol | ItemKind::Extension => hash,
+            ItemKind::Struct
+            | ItemKind::Enum
+            | ItemKind::Protocol
+            | ItemKind::Extension
+            | ItemKind::Alias => hash,
             ItemKind::Func if generic => hash,
             ItemKind::Method => hash,
             ItemKind::Func => {
@@ -1724,6 +1771,46 @@ mod tests {
         );
         assert!(names(&found).contains(&"S$Q".to_string()));
         assert!(names(&found).contains(&"S.f".to_string()));
+    }
+
+    #[test]
+    fn a_type_alias_is_an_item_of_its_own_and_not_a_top_level_statement() {
+        let found = items(
+            "typealias Interval = (lo: Int, hi: Int)\ntypealias Pair<T> = (T, T); func main() { }",
+        );
+        let summary: Vec<(ItemKind, &str)> = found.iter().map(|i| (i.kind(), i.name())).collect();
+        assert_eq!(
+            summary,
+            vec![
+                (ItemKind::Alias, "Interval"),
+                (ItemKind::Alias, "Pair"),
+                (ItemKind::Func, "main"),
+            ]
+        );
+    }
+
+    #[test]
+    fn editing_the_target_of_a_type_alias_changes_the_signature_digest() {
+        let a = signature_digest(&items("typealias Count = Int\nfunc main() { }"));
+        let b = signature_digest(&items("typealias Count = Bool\nfunc main() { }"));
+        assert_ne!(a, b);
+    }
+
+    #[test]
+    fn a_type_alias_in_a_function_is_named_after_the_function() {
+        let found = items(
+            "func work() -> Int {\n  typealias Pt = (Int, Int)\n  let p: Pt = (1, 2)\n  return p.0\n}\nstruct S {\n  func go() {\n    typealias Q = Int\n  }\n}",
+        );
+        let all = names(&found);
+        assert!(all.contains(&"work$Pt".to_string()), "{all:?}");
+        assert!(all.contains(&"S$go$Q".to_string()), "{all:?}");
+        assert!(found.iter().filter(|i| i.kind() == ItemKind::Alias).count() == 2);
+    }
+
+    #[test]
+    fn a_type_alias_inside_a_type_stays_a_binding_of_that_type() {
+        let found = items("struct S: P {\n  typealias Item = Int\n  var x: Int\n}");
+        assert!(found.iter().all(|i| i.kind() != ItemKind::Alias));
     }
 
     #[test]

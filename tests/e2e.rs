@@ -8776,3 +8776,21 @@ fn the_empty_tuple_prints_as_two_parentheses_and_runs_its_call() {
     let source = "func note() { print(1) }\nfunc main() {\n  print(())\n  print(note())\n  print(String(()))\n  print(\"\\(())\")\n}";
     assert_eq!(run(source), "()\n1\n()\n()\n()\n");
 }
+
+#[test]
+fn a_type_alias_names_a_tuple_a_generic_instance_and_a_function_type() {
+    let source = "typealias Interval = (lo: Int, hi: Int)\ntypealias Pair<T> = (T, T)\ntypealias Callback = (Int) -> ()\nstruct Box<T> {\n  var v: T\n  func get() -> T { return v }\n}\ntypealias IntBox = Box<Int>\nfunc width(_ i: Interval) -> Int { return i.hi - i.lo }\nfunc swapped<T>(_ p: Pair<T>) -> Pair<T> { return (p.1, p.0) }\nfunc main() {\n  print(width((lo: 3, hi: 10)))\n  let q = swapped((1, 2))\n  print(q.0)\n  let f: Callback = { (n: Int) in print(n) }\n  f(IntBox(v: 5).get())\n}";
+    assert_eq!(run(source), "7\n2\n5\n");
+}
+
+#[test]
+fn an_operator_function_may_use_a_type_alias_for_its_operands() {
+    let source = "typealias Interval = (lo: Int, hi: Int)\ninfix operator <+>\nfunc <+>(a: Interval, b: Interval) -> Interval {\n  return (lo: a.lo + b.lo, hi: a.hi + b.hi)\n}\nfunc main() {\n  let r = (lo: 1, hi: 2) <+> (lo: 10, hi: 20)\n  print(r.lo)\n  print(r.hi)\n}";
+    assert_eq!(run(source), "11\n22\n");
+}
+
+#[test]
+fn a_type_alias_in_a_function_and_one_for_an_enum_work() {
+    let source = "enum Mode {\n  case fast\n  case slow\n}\ntypealias M = Mode\nfunc work() -> Int {\n  typealias Pt = (x: Int, y: Int)\n  let p: Pt = (x: 3, y: 4)\n  return p.x * p.y\n}\nfunc main() {\n  print(work())\n  let m: M = M.slow\n  switch m {\n  case .fast: print(1)\n  case .slow: print(2)\n  }\n}";
+    assert_eq!(run(source), "12\n2\n");
+}

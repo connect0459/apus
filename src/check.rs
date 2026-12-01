@@ -11150,6 +11150,14 @@ impl<'a> FnCx<'a> {
         }
     }
 
+    fn alias_callee(&self, callee: &str, explicit: Option<&[TypeRef]>) -> Option<TypeRef> {
+        if !self.sigs.has_aliases() || self.lookup(callee, 0).is_ok() {
+            return None;
+        }
+        self.sigs
+            .alias_target(callee, &self.scope, explicit.unwrap_or(&[]))
+    }
+
     fn qualified_type(&self, name: &str) -> Option<String> {
         if !self.sigs.has_nested_types() || self.lookup(name, 0).is_ok() {
             return None;
@@ -11176,7 +11184,10 @@ impl<'a> FnCx<'a> {
     fn enum_target<'e>(&self, base: &'e Expr) -> Option<EnumTarget<'e>> {
         match base.kind() {
             ExprKind::Ident(name) if self.lookup(name, base.line()).is_err() => {
-                let name = self.qualified_type(name).unwrap_or_else(|| name.clone());
+                let name = match self.alias_callee(name, None) {
+                    Some(target) if target.args().is_empty() => target.name().to_string(),
+                    _ => self.qualified_type(name).unwrap_or_else(|| name.clone()),
+                };
                 self.sigs.enum_def(&name).map(|def| EnumTarget {
                     def,
                     explicit: None,
@@ -11946,6 +11957,20 @@ impl<'a> FnCx<'a> {
         if let Some(op) = operator_of_call(callee) {
             return self.custom_operator(line, &op, args, expected);
         }
+        if explicit.is_none()
+            && self.lookup(callee, line).is_err()
+            && self.sigs.alias_generic_count(callee, &self.scope) > 0
+        {
+            return Err(CheckError::at(
+                line,
+                format!("the type alias '{callee}' needs its type arguments: write {callee}<...>"),
+            ));
+        }
+        if let Some(target) = self.alias_callee(callee, explicit) {
+            let type_args = target.args().to_vec();
+            let explicit = (!type_args.is_empty()).then_some(type_args.as_slice());
+            return self.call_with(line, target.name(), args, expected, explicit);
+        }
         if matches!(callee, ARRAY | DICTIONARY | SET) {
             return self.collection_init(line, callee, explicit, args, expected);
         }
@@ -12419,6 +12444,10 @@ impl<'a> FnCx<'a> {
         args: &[Arg],
         expected: Option<Ty>,
     ) -> CResult<TExpr> {
+        if let Some(target) = self.alias_callee(callee, Some(type_args)) {
+            let inner = target.args().to_vec();
+            return self.call_with(line, target.name(), args, expected, Some(inner.as_slice()));
+        }
         if matches!(callee, ARRAY | DICTIONARY | SET) {
             return self.collection_init(line, callee, Some(type_args), args, expected);
         }
@@ -13169,6 +13198,80 @@ mod tests {
     fn the_empty_tuple_is_not_an_integer() {
         let (_, message) = rejected_at("func main() {\nlet x: Int = ()\n}");
         assert!(message.contains("expected Int"), "{message}");
+    }
+
+    #[test]
+    fn a_top_level_type_alias_names_a_type_in_every_position() {
+        let funcs = check_all(
+            "typealias Interval = (lo: Int, hi: Int)\ntypealias Count = Int\ntypealias Callback = (Int) -> ()\nstruct Wrap { var span: Interval\nvar n: Count }\nfunc width(_ i: Interval) -> Count { return i.hi - i.lo }\nfunc main() {\nlet i: Interval = (lo: 1, hi: 5)\nlet w = Wrap(span: i, n: width(i))\nlet f: Callback = { (n: Int) in print(n) }\nf(w.n)\n}",
+        )
+        .unwrap();
+        assert!(funcs.iter().any(|f| f.name() == "main"));
+    }
+
+    #[test]
+    fn a_generic_type_alias_substitutes_its_arguments() {
+        let funcs = check_all(
+            "typealias Pair<T> = (T, T)\ntypealias Maker<T, U> = (T) -> U\nstruct Box<T> { var v: T }\ntypealias IntBox = Box<Int>\ntypealias Boxed<T> = Box<Pair<T>>\nfunc swap<T>(_ p: Pair<T>) -> Pair<T> { return (p.1, p.0) }\nfunc main() {\nlet p: Pair<Int> = (1, 2)\nlet q = swap(p)\nlet f: Maker<Int, Bool> = { (n: Int) in n > 0 }\nlet b = IntBox(v: 3)\nlet c: Boxed<String> = Boxed<String>(v: (\"a\", \"b\"))\nprint(q.0)\nprint(f(1))\nprint(b.v)\nprint(c.v.1)\n}",
+        )
+        .unwrap();
+        assert!(funcs.iter().any(|f| f.name() == "main"));
+    }
+
+    #[test]
+    fn a_type_alias_to_a_struct_or_an_enum_builds_values_of_it() {
+        let funcs = check_all(
+            "struct Point { var x: Int }\nenum Mode { case on\ncase off }\ntypealias P = Point\ntypealias M = Mode\nfunc main() {\nlet p = P(x: 1)\nlet m: M = M.on\nlet n = M.off\nswitch m {\ncase .on: print(p.x)\ncase .off: print(0)\n}\nprint(n == M.off)\n}",
+        )
+        .unwrap();
+        assert!(funcs.iter().any(|f| f.name() == "main"));
+    }
+
+    #[test]
+    fn a_generic_type_alias_used_as_a_constructor_needs_its_type_arguments() {
+        let (_, message) = rejected_at(
+            "struct Box<T> { var v: T }\ntypealias B<T> = Box<T>\nfunc main() {\nlet b = B(v: 1)\n}",
+        );
+        assert!(message.contains("type arguments"), "{message}");
+    }
+
+    #[test]
+    fn a_type_alias_needs_the_right_number_of_type_arguments() {
+        let (_, message) =
+            rejected_at("typealias Pair<T> = (T, T)\nfunc f(_ p: Pair) { }\nfunc main() { }");
+        assert!(message.contains("Pair"), "{message}");
+    }
+
+    #[test]
+    fn a_type_alias_cannot_refer_to_itself_or_to_a_name_in_use() {
+        let (_, cycle) = rejected_at("typealias A = B\ntypealias B = A\nfunc main() { }");
+        assert!(cycle.contains("itself"), "{cycle}");
+        let (_, clash) = rejected_at("struct S { var x: Int }\ntypealias S = Int\nfunc main() { }");
+        assert!(clash.contains("already"), "{clash}");
+        let (_, twice) = rejected_at("typealias A = Int\ntypealias A = Bool\nfunc main() { }");
+        assert!(twice.contains("duplicate"), "{twice}");
+    }
+
+    #[test]
+    fn a_type_alias_declared_in_a_function_is_local_to_it() {
+        let funcs = check_all(
+            "func work() -> Int {\ntypealias Pt = (x: Int, y: Int)\nlet p: Pt = (x: 1, y: 2)\nreturn p.x + p.y\n}\nfunc main() {\nprint(work())\n}",
+        )
+        .unwrap();
+        assert!(funcs.iter().any(|f| f.name() == "work"));
+        let (_, message) = rejected_at(
+            "func work() {\ntypealias Pt = (Int, Int)\n}\nfunc main() {\nlet p: Pt = (1, 2)\n}",
+        );
+        assert!(message.contains("Pt"), "{message}");
+    }
+
+    #[test]
+    fn a_local_type_alias_may_name_a_local_type() {
+        let funcs = check_all(
+            "func work() -> Int {\nstruct Point { var x: Int }\ntypealias P = Point\nlet p = P(x: 4)\nreturn p.x\n}\nfunc main() {\nprint(work())\n}",
+        )
+        .unwrap();
+        assert!(funcs.iter().any(|f| f.name() == "work"));
     }
 
     #[test]
