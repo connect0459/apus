@@ -109,7 +109,8 @@
     - [x] protocol inheritance and `where` clauses of conformance requirements (see the protocol inheritance decision)
     - [x] `extension` of a struct, class, enum, `Int`, `Bool`, `String` or `Character`: methods, initializers, conformances and type aliases (see the extension decision)
     - [x] the items behind `expected ','`: a ternary that starts its lines with `?`, `_` in function types, `any P`, default values of parameters and variadic parameters (see the parameter decision)
-    - [ ] the expensive items of the survey, one at a time: extensions with a `where` clause (conditional conformances; now the first error of 5 tests) and extensions of protocols, computed properties, variadic parameters, `any` and protocol composition, `throws`, same-type requirements and requirements on associated types, operator functions
+    - [x] extensions and members with a `where` clause: protocol and same-type requirements, conditional conformances, and extensions of `Array`, `Dictionary` and `Set` (see the constrained extension decision)
+    - [ ] the expensive items of the survey, one at a time: extensions of protocols, computed properties, `any` and protocol composition, `throws`, requirements on associated types, operator functions, stored properties of a nested type in an extension
   - [ ] M12d: diagnostics tests (`-verify`, `expected-error`), after a `check` command exists
 
 ### Plan for M12
@@ -933,3 +934,16 @@ After M12b, 57 of the 62 applicable tests fail to build. The line of the first e
 - **Function types** accept `_ name: T` and `_: T` for a parameter, and ignore the name, since a function type has no argument labels; `inout` in a function type is still not supported.
 
 **Consequences.** The completed list holds a clone of each default expression for each call. The upstream harness goes from 9 to 11 of 62 (`functions` and `slices` pass now) and the first error `expected ','` falls from 10 tests to 2.
+
+### A where clause on an extension becomes a condition of each member and of the conformances (2026-12-01)
+
+**Problem.** `extension Box: P where T: P`, `extension Array where Element == Int` and `func f() where T == Int` in a generic type were parse errors. The conformance of a type was merged statically into its declaration, which cannot express a conformance that depends on the type arguments.
+
+**Decision.**
+
+- **Members.** `items` copies the extension's `where` tokens into the header of each member it extracts (joined with `,` when the member has a clause of its own), so the member is an ordinary item with its own hash and a contextual `where`, which also makes the clause legal on a member of a type body. The parser keeps a requirement that names no parameter of the function itself as `FuncDecl::context`; `register_func` resolves it against the type parameters of the owner. A protocol requirement adds to the bound of that parameter, so the existing bound check at the call rejects other arguments.
+- **Same-type requirements.** `T == X` (a concrete type) is stored as `FuncSig::fixed`. The receiver is the instance of the owner with `X` in that position, the name `T` resolves to `X` in the signature and in the body (`member_scope`), and `finish_call` starts inference with `X` preset, so a receiver with another argument is a type mismatch (`expected Box<Int>, but found Box<String>`). Two extensions of one type may not declare a method of the same name, even with different conditions.
+- **Conditional conformances.** An extension with both a conformance list and a `where` clause is kept as `Conditional` in `Signatures` and is not merged into the declaration. `declared_conformances` adds its protocols for an instance when `condition_holds` evaluates the requirements on the type arguments; a type parameter counts through the bounds of the calling generic function (`conforms_in`). `check_conformances` checks the requirements of the protocol against the identity instance. A type alias in such an extension is rejected.
+- **Builtin generic types.** `Array`, `Dictionary` and `Set` may be extended (`Element`, `Key`, `Value`). `method_call` looks for a user method before the built-in members of these types, as it already did for `String` and `Character`; a conformance of such a type is always conditional, possibly with no requirements. `Optional` still cannot be extended.
+
+**Consequences.** A conditional conformance cannot be boxed as a protocol value, as no generic type can. A same-type requirement on an associated type or on a generic type argument (`T == [U]`) is rejected. `Y: P where T: P` checks its requirements once, on the generic instance. The harness goes from 11 to 12 of 62 (`conditional_conformances_smoke`); the other four tests of this kind now stop at another feature (`Any` and `as?`, nested types and stored properties in an extension, `Error`).
