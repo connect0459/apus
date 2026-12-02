@@ -2232,19 +2232,16 @@ impl Parser<'_> {
             } else if self.is_punct("[") {
                 self.pos += 1;
                 self.enter()?;
-                let index = self.expr();
+                let parsed = self.subscript_arguments();
                 self.leave();
-                let index = index?;
-                if self.eat_punct(",") {
-                    if !self.eat_keyword("default") {
-                        return self.fail("a subscript takes only the label 'default:'");
-                    }
-                    self.expect_punct(":")?;
-                    self.enter()?;
-                    let default = self.expr();
-                    self.leave();
-                    let default = default?;
-                    self.expect_punct("]")?;
+                let (mut items, labels) = parsed?;
+                self.expect_punct("]")?;
+                let defaulted = items.len() == 2
+                    && labels[0].is_none()
+                    && labels[1].as_deref() == Some("default");
+                if defaulted {
+                    let default = items.remove(1);
+                    let index = items.remove(0);
                     expr = Expr::new(
                         line,
                         ExprKind::IndexDefault {
@@ -2256,7 +2253,11 @@ impl Parser<'_> {
                     self.check_depth(expr.depth())?;
                     continue;
                 }
-                self.expect_punct("]")?;
+                let index = if items.len() == 1 && labels[0].is_none() {
+                    items.remove(0)
+                } else {
+                    Expr::new(line, ExprKind::Tuple(items, labels))
+                };
                 expr = Expr::new(
                     line,
                     ExprKind::Index {
@@ -2369,6 +2370,25 @@ impl Parser<'_> {
             self.pos = start;
         }
         parsed
+    }
+
+    fn subscript_arguments(&mut self) -> PResult<(Vec<Expr>, Vec<Option<String>>)> {
+        let mut items = Vec::new();
+        let mut labels = Vec::new();
+        loop {
+            let labeled = self.peek_word().is_some()
+                && matches!(self.peek_at(1), Some(Token::Punct(p)) if p == ":");
+            if labeled {
+                labels.push(self.peek_word().map(str::to_string));
+                self.pos += 2;
+            } else {
+                labels.push(None);
+            }
+            items.push(self.expr()?);
+            if !self.eat_punct(",") {
+                return Ok((items, labels));
+            }
+        }
     }
 
     fn tuple_label(&mut self) -> Option<String> {
@@ -3633,6 +3653,30 @@ mod tests {
     fn a_do_statement_may_have_no_catch_clause() {
         let found = body("do { f() }");
         assert!(matches!(found[0].kind(), StmtKind::Do { catches, .. } if catches.is_empty()));
+    }
+
+    #[test]
+    fn a_subscript_with_several_arguments_or_a_label_indexes_with_a_tuple() {
+        let ExprKind::Index { index, .. } = expr("g[1, at: 2]").into_kind() else {
+            panic!("expected an index");
+        };
+        let ExprKind::Tuple(items, labels) = index.kind() else {
+            panic!("expected a tuple of arguments");
+        };
+        assert_eq!(items.len(), 2);
+        assert_eq!(labels, &[None, Some("at".to_string())]);
+        let ExprKind::Index { index, .. } = expr("g[at: 2]").into_kind() else {
+            panic!("expected an index");
+        };
+        assert!(matches!(index.kind(), ExprKind::Tuple(items, _) if items.len() == 1));
+    }
+
+    #[test]
+    fn a_subscript_with_one_unlabeled_argument_keeps_it_as_the_index() {
+        let ExprKind::Index { index, .. } = expr("g[1]").into_kind() else {
+            panic!("expected an index");
+        };
+        assert_eq!(*index, ex(ExprKind::Int(1)));
     }
 
     #[test]

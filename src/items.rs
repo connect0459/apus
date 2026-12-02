@@ -1003,6 +1003,14 @@ fn extract_members(slice: &mut Vec<Spanned>) -> Result<Vec<Vec<Spanned>>, SplitE
             i = close + 1;
             continue;
         }
+        if depth == 1
+            && matches!(token, Token::Ident(k) if k == "subscript")
+            && let Some(property) = subscript_members(slice, i)?
+        {
+            members.extend(property.accessors);
+            i = property.next;
+            continue;
+        }
         let is_static = depth == 1
             && matches!(token, Token::Ident(k) if k == "static")
             && matches!(slice.get(i + 1).map(Spanned::token), Some(Token::Ident(k)) if k == "var");
@@ -1228,6 +1236,183 @@ struct Property {
     accessors: Vec<Vec<Spanned>>,
     kept: Vec<Spanned>,
     next: usize,
+}
+
+fn matching_close(tokens: &[Spanned], open: usize) -> Option<usize> {
+    let mut depth = 0usize;
+    for (j, t) in tokens.iter().enumerate().skip(open) {
+        match t.token() {
+            Token::Punct(p) if p == "(" || p == "[" || p == "{" => depth += 1,
+            Token::Punct(p) if p == ")" || p == "]" || p == "}" => {
+                depth = depth.checked_sub(1)?;
+                if depth == 0 {
+                    return Some(j);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn subscript_parameters(parameters: &[Spanned]) -> Vec<Spanned> {
+    let mut groups: Vec<&[Spanned]> = Vec::new();
+    let mut depth = 0usize;
+    let mut start = 0;
+    for (j, t) in parameters.iter().enumerate() {
+        match t.token() {
+            Token::Punct(p) if p == "(" || p == "[" || p == "{" => depth += 1,
+            Token::Punct(p) if p == ")" || p == "]" || p == "}" => {
+                depth = depth.saturating_sub(1);
+            }
+            Token::Punct(p) if p == "," && depth == 0 => {
+                groups.push(&parameters[start..j]);
+                start = j + 1;
+            }
+            _ => {}
+        }
+    }
+    if start < parameters.len() {
+        groups.push(&parameters[start..]);
+    }
+    let mut tokens = Vec::new();
+    for (n, group) in groups.iter().enumerate() {
+        if n > 0 {
+            let line = group.first().map_or(1, Spanned::line);
+            tokens.push(Spanned::new(Token::Punct(",".to_string()), line));
+        }
+        let unlabeled = matches!(
+            (group.first().map(Spanned::token), group.get(1).map(Spanned::token)),
+            (Some(Token::Ident(first)), Some(Token::Punct(colon))) if first != "_" && colon == ":"
+        );
+        if unlabeled {
+            tokens.push(Spanned::new(Token::Ident("_".to_string()), group[0].line()));
+        }
+        tokens.extend(group.iter().cloned());
+    }
+    tokens
+}
+
+fn subscript_function(
+    prefix: &str,
+    parameters: &[Spanned],
+    value: Option<(&str, &[Spanned])>,
+    result: Option<&[Spanned]>,
+    body: &[Spanned],
+    line: u32,
+) -> Vec<Spanned> {
+    let ident = |text: &str| Spanned::new(Token::Ident(text.to_string()), line);
+    let punct = |text: &str| Spanned::new(Token::Punct(text.to_string()), line);
+    let mut tokens = vec![
+        ident("func"),
+        ident(&format!("${prefix}_subscript")),
+        punct("("),
+    ];
+    tokens.extend(parameters.iter().cloned());
+    if let Some((name, ty)) = value {
+        if !parameters.is_empty() {
+            tokens.push(punct(","));
+        }
+        tokens.push(ident("_"));
+        tokens.push(ident(name));
+        tokens.push(punct(":"));
+        tokens.extend(ty.iter().cloned());
+    }
+    tokens.push(punct(")"));
+    if let Some(ty) = result {
+        tokens.push(punct("->"));
+        tokens.extend(ty.iter().cloned());
+    }
+    tokens.push(punct("{"));
+    tokens.extend(body.iter().cloned());
+    tokens.push(punct("}"));
+    tokens
+}
+
+fn subscript_members(slice: &[Spanned], at: usize) -> Result<Option<Property>, SplitError> {
+    let line = slice[at].line();
+    let fail = |message: &str| SplitError {
+        line,
+        message: message.to_string(),
+    };
+    if !slice.get(at + 1).is_some_and(|t| is_punct(t.token(), "(")) {
+        return Err(fail("a generic subscript is not supported yet"));
+    }
+    let close = matching_close(slice, at + 1).ok_or_else(|| fail("unbalanced '('"))?;
+    let parameters = subscript_parameters(&slice[at + 2..close]);
+    if !slice
+        .get(close + 1)
+        .is_some_and(|t| is_punct(t.token(), "->"))
+    {
+        return Err(fail("a subscript needs a result type"));
+    }
+    let open = slice[close + 2..]
+        .iter()
+        .position(|t| is_punct(t.token(), "{"))
+        .map(|offset| close + 2 + offset)
+        .ok_or_else(|| fail("expected a body for this subscript"))?;
+    let ty = &slice[close + 2..open];
+    let end = closing_brace(slice, open)?;
+    let content = &slice[open + 1..end];
+    let first = content
+        .iter()
+        .map(Spanned::token)
+        .find(|t| !matches!(t, Token::Ident(w) if w == "mutating" || w == "nonmutating"));
+    let shorthand =
+        !matches!(first, Some(Token::Ident(w)) if w == "get" || w == "set" || w == "_read");
+    let mut functions = Vec::new();
+    if shorthand {
+        functions.push(subscript_function(
+            "get",
+            &parameters,
+            None,
+            Some(ty),
+            content,
+            line,
+        ));
+    } else {
+        for (kind, name, body, block_line, modifier) in accessor_blocks(content)? {
+            match kind.as_str() {
+                "get" => functions.push(marked(
+                    subscript_function("get", &parameters, None, Some(ty), &body, block_line),
+                    modifier.as_deref(),
+                )),
+                "_read" => functions.push(subscript_function(
+                    "get",
+                    &parameters,
+                    None,
+                    Some(ty),
+                    &read_getter(&body),
+                    block_line,
+                )),
+                "set" => {
+                    let name = name.unwrap_or_else(|| "newValue".to_string());
+                    functions.push(marked(
+                        subscript_function(
+                            "set",
+                            &parameters,
+                            Some((&name, ty)),
+                            None,
+                            &body,
+                            block_line,
+                        ),
+                        modifier.as_deref().filter(|m| *m == "nonmutating"),
+                    ));
+                }
+                _ => {
+                    return Err(SplitError {
+                        line: block_line,
+                        message: format!("'{kind}' is not supported in a subscript"),
+                    });
+                }
+            }
+        }
+    }
+    Ok(Some(Property {
+        accessors: functions,
+        kept: Vec::new(),
+        next: end + 1,
+    }))
 }
 
 fn accessor_function(

@@ -9281,3 +9281,145 @@ fn overloaded_methods_dispatch_through_classes_bounds_and_existentials() {
         "B.int\nA.str\nB.intA.str\nS.intS.str\nS.strS.int\n"
     );
 }
+
+#[test]
+fn a_subscript_with_a_getter_and_a_setter_reads_and_assigns_an_element() {
+    assert_eq!(
+        run(
+            "struct Row {\n  var cells: [Int] = [1, 2, 3]\n  subscript(i: Int) -> Int {\n    get { return cells[i] }\n    set { cells[i] = newValue }\n  }\n}\nvar r = Row()\nr[1] = 20\nr[2] += 5\nprint(r[0])\nprint(r[1])\nprint(r[2])"
+        ),
+        "1\n20\n8\n"
+    );
+}
+
+#[test]
+fn a_subscript_with_only_a_body_is_read_only() {
+    assert_eq!(
+        run(
+            "struct Squares {\n  subscript(n: Int) -> Int {\n    return n * n\n  }\n}\nlet s = Squares()\nprint(s[7])"
+        ),
+        "49\n"
+    );
+}
+
+#[test]
+fn assigning_through_a_read_only_subscript_is_rejected() {
+    let message = build_error(
+        "struct Squares {\n  subscript(n: Int) -> Int {\n    return n * n\n  }\n}\nfunc main() {\n  var s = Squares()\n  s[1] = 2\n}",
+    );
+    assert!(message.contains("get-only"), "{message}");
+}
+
+#[test]
+fn a_subscript_takes_several_parameters_and_its_labels_are_written_at_the_call() {
+    assert_eq!(
+        run(
+            "struct Grid {\n  var cells: [Int] = [1, 2, 3, 4, 5, 6]\n  subscript(row: Int, column: Int) -> Int {\n    get { return cells[row * 3 + column] }\n    set { cells[row * 3 + column] = newValue }\n  }\n  subscript(at index: Int) -> Int {\n    return cells[index]\n  }\n}\nvar g = Grid()\nprint(g[1, 2])\ng[0, 1] = 40\nprint(g[at: 1])\nprint(g[at: 5])"
+        ),
+        "6\n40\n6\n"
+    );
+}
+
+#[test]
+fn subscripts_are_overloaded_by_their_parameter_types() {
+    assert_eq!(
+        run(
+            "struct Table {\n  var names: [String] = [\"a\", \"b\"]\n  subscript(i: Int) -> String {\n    return names[i]\n  }\n  subscript(name: String) -> Int {\n    get {\n      for (i, n) in names.enumerated() {\n        if n == name { return i }\n      }\n      return -1\n    }\n  }\n}\nlet t = Table()\nprint(t[1])\nprint(t[\"b\"])\nprint(t[\"z\"])"
+        ),
+        "b\n1\n-1\n"
+    );
+}
+
+#[test]
+fn a_subscript_of_a_class_assigns_through_a_constant_reference() {
+    assert_eq!(
+        run(
+            "class Bag {\n  var items: [Int] = [0, 0]\n  subscript(i: Int) -> Int {\n    get { return items[i] }\n    set { items[i] = newValue }\n  }\n}\nlet b = Bag()\nb[0] = 3\nb[1] += 4\nprint(b[0] + b[1])"
+        ),
+        "7\n"
+    );
+}
+
+#[test]
+fn a_subscript_of_a_generic_type_has_the_element_type_of_its_argument() {
+    assert_eq!(
+        run(
+            "struct Stack<T> {\n  var items: [T] = []\n  subscript(i: Int) -> T {\n    get { return items[i] }\n    set { items[i] = newValue }\n  }\n}\nvar s = Stack<String>(items: [\"x\", \"y\"])\ns[0] = \"z\"\nprint(s[0] + s[1])"
+        ),
+        "zy\n"
+    );
+}
+
+#[test]
+fn a_subscript_in_an_extension_applies_to_the_extended_type() {
+    assert_eq!(
+        run(
+            "struct Pair {\n  var a: Int\n  var b: Int\n}\nextension Pair {\n  subscript(i: Int) -> Int {\n    return i == 0 ? a : b\n  }\n}\nlet p = Pair(a: 3, b: 4)\nprint(p[0] * 10 + p[1])"
+        ),
+        "34\n"
+    );
+}
+
+#[test]
+fn a_part_of_a_subscript_value_is_changed_and_written_back() {
+    assert_eq!(
+        run(
+            "struct Point {\n  var x = 0\n  var y = 0\n}\nstruct Path {\n  var points: [Point] = [Point(), Point()]\n  subscript(i: Int) -> Point {\n    get { return points[i] }\n    set { points[i] = newValue }\n  }\n}\nstruct Lists {\n  var rows: [[Int]] = [[], []]\n  subscript(i: Int) -> [Int] {\n    get { return rows[i] }\n    set { rows[i] = newValue }\n  }\n}\nvar p = Path()\np[1].x = 5\np[1].y += 2\nvar l = Lists()\nl[0].append(9)\nl[0].append(8)\nprint(p[1].x + p[1].y)\nprint(p[0].x)\nprint(l[0].count)\nprint(l.rows[0][1])"
+        ),
+        "7\n0\n2\n8\n"
+    );
+}
+
+#[test]
+fn a_mutating_subscript_setter_cannot_assign_through_a_constant() {
+    let message = build_error(
+        "struct Row {\n  var cells: [Int] = [1]\n  subscript(i: Int) -> Int {\n    get { return cells[i] }\n    set { cells[i] = newValue }\n  }\n}\nfunc main() {\n  let r = Row()\n  r[0] = 1\n}",
+    );
+    assert!(message.contains("constant"), "{message}");
+}
+
+#[test]
+fn a_subscript_may_be_read_inside_its_own_type() {
+    assert_eq!(
+        run(
+            "struct Row {\n  var cells: [Int] = [1, 2, 3]\n  subscript(i: Int) -> Int {\n    return cells[i]\n  }\n  func last() -> Int {\n    return self[2]\n  }\n}\nprint(Row().last())"
+        ),
+        "3\n"
+    );
+}
+
+#[test]
+fn a_generic_subscript_is_rejected() {
+    let message = build_error(
+        "struct S {\n  subscript<T>(x: T) -> T {\n    return x\n  }\n}\nfunc main() { }",
+    );
+    assert!(message.contains("generic subscript"), "{message}");
+}
+
+#[test]
+fn a_subscript_without_a_result_type_is_rejected() {
+    let message =
+        build_error("struct S {\n  subscript(x: Int) {\n    return\n  }\n}\nfunc main() { }");
+    assert!(message.contains("result type"), "{message}");
+}
+
+#[test]
+fn a_subscript_accessor_other_than_get_and_set_is_rejected() {
+    let message = build_error(
+        "struct S {\n  subscript(x: Int) -> Int {\n    get { return x }\n    willSet { }\n  }\n}\nfunc main() { }",
+    );
+    assert!(
+        message.contains("not supported in a subscript"),
+        "{message}"
+    );
+}
+
+#[test]
+fn a_subscript_read_accessor_and_a_custom_setter_name_are_accepted() {
+    assert_eq!(
+        run(
+            "struct S {\n  var v = 0\n  subscript(x: Int) -> Int {\n    _read { yield v + x }\n    set(n) { v = n }\n  }\n}\nvar s = S()\ns[0] = 5\nprint(s[2])"
+        ),
+        "7\n"
+    );
+}

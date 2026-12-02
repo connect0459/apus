@@ -6258,6 +6258,9 @@ impl<'a> FnCx<'a> {
         if let Some(stmt) = self.computed_assign(line, target, op, value)? {
             return Ok(stmt);
         }
+        if let Some(stmt) = self.subscript_assign(line, target, op, value)? {
+            return Ok(stmt);
+        }
         match target.kind() {
             ExprKind::Index { base, index } => {
                 let dictionary = self.value(base).is_ok_and(|v| {
@@ -6320,6 +6323,13 @@ impl<'a> FnCx<'a> {
     }
 
     fn computed_kind(&mut self, node: &Expr) -> Option<bool> {
+        if let ExprKind::Index { base, index } = node.kind() {
+            let subject = self.value(base).ok()?;
+            if !self.takes_user_subscript(subject.ty(), index) {
+                return None;
+            }
+            return self.written_back_kind(node);
+        }
         let ExprKind::Member { base, name } = node.kind() else {
             return None;
         };
@@ -6337,6 +6347,11 @@ impl<'a> FnCx<'a> {
         {
             return None;
         }
+        self.written_back_kind(node)
+    }
+
+    fn written_back_kind(&mut self, node: &Expr) -> Option<bool> {
+        let sigs = self.sigs;
         let held = self.value(node).ok()?;
         let ty = held.ty();
         if ty.is_param_like() {
@@ -8941,8 +8956,93 @@ impl<'a> FnCx<'a> {
             .construct(ty, vec![TExpr::Int(count), TExpr::Int(count), buffer]))
     }
 
+    fn has_subscript_accessor(&mut self, ty: Ty, name: &str) -> bool {
+        let sigs = self.sigs;
+        if sigs.resolve_method(ty, name).is_some()
+            || sigs.extension_method(ty, name, &self.bounds).is_some()
+        {
+            return true;
+        }
+        let bound = self.bound_of(ty);
+        !sigs
+            .method_candidates(ty, name, &bound, &self.bounds)
+            .is_empty()
+    }
+
+    fn takes_user_subscript(&mut self, ty: Ty, index: &Expr) -> bool {
+        let sigs = self.sigs;
+        let builtin =
+            ty == Ty::Str || sigs.array_element(ty).is_some() || sigs.table_parts(ty).is_some();
+        let labeled = matches!(index.kind(), ExprKind::Tuple(_, labels) if labels.iter().any(Option::is_some));
+        (!builtin || labeled) && self.has_subscript_accessor(ty, "$get_subscript")
+    }
+
+    fn subscript_arguments(index: &Expr) -> Vec<Arg> {
+        match index.kind() {
+            ExprKind::Tuple(items, labels) if !items.is_empty() => items
+                .iter()
+                .zip(labels)
+                .map(|(item, label)| Arg::new(label.clone(), item.clone()))
+                .collect(),
+            _ => vec![Arg::new(None, index.clone())],
+        }
+    }
+
+    fn subscript_assign(
+        &mut self,
+        line: u32,
+        target: &Expr,
+        op: Option<BinOp>,
+        value: &Expr,
+    ) -> CResult<Option<TStmt>> {
+        let ExprKind::Index { base, index } = target.kind() else {
+            return Ok(None);
+        };
+        let Ok(subject) = self.value(base) else {
+            return Ok(None);
+        };
+        if !self.takes_user_subscript(subject.ty(), index) {
+            return Ok(None);
+        }
+        if !self.has_subscript_accessor(subject.ty(), "$set_subscript") {
+            return Err(CheckError::at(
+                line,
+                format!(
+                    "cannot assign through the subscript of {}: it is get-only",
+                    self.name_of(subject.ty())
+                ),
+            ));
+        }
+        let new_value = match op {
+            None => value.clone(),
+            Some(op) => Expr::new(
+                line,
+                ExprKind::Binary {
+                    op,
+                    lhs: Box::new(target.clone()),
+                    rhs: Box::new(value.clone()),
+                },
+            ),
+        };
+        let mut args = Self::subscript_arguments(index);
+        args.push(Arg::new(None, new_value));
+        let call = Expr::new(
+            line,
+            ExprKind::MemberCall {
+                base: base.clone(),
+                name: "$set_subscript".to_string(),
+                args,
+            },
+        );
+        self.expr_stmt(&call).map(Some)
+    }
+
     fn subscript(&mut self, line: u32, base: &Expr, index: &Expr) -> CResult<TExpr> {
         let array = self.value(base)?;
+        if self.takes_user_subscript(array.ty(), index) {
+            let args = Self::subscript_arguments(index);
+            return self.method_call(line, base, "$get_subscript", &args, None, None);
+        }
         if array.ty() == Ty::Str {
             return self.string_subscript(array, index);
         }

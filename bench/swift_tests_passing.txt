@@ -15,5 +15,6 @@ hello_toplevel.swift
 interpolation.swift
 object.swift
 protocols.swift
+selector_arguments.swift
 slices.swift
 ternary_expr.swift

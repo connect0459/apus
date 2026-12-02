@@ -2406,7 +2406,7 @@ impl Signatures {
                 .strip_prefix(owner)
                 .and_then(|rest| rest.strip_prefix('.'))
                 .and_then(|member| member.split_once('('))
-            && !base.starts_with('$')
+            && (!base.starts_with('$') || base.ends_with("_subscript"))
         {
             self.overloaded_methods.insert(base.to_string());
         }

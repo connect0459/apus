@@ -319,7 +319,7 @@ impl FuncDecl {
         self.name
             .strip_prefix(owner)
             .and_then(|rest| rest.strip_prefix('.'))
-            .filter(|base| !base.starts_with('$'))
+            .filter(|base| !base.starts_with('$') || SUBSCRIPT_ACCESSORS.contains(base))
             .map(str::to_string)
     }
 
@@ -410,6 +410,8 @@ pub fn param_shape(params: &[Param]) -> String {
         .collect();
     format!("({})", shape.join(","))
 }
+
+const SUBSCRIPT_ACCESSORS: [&str; 2] = ["$get_subscript", "$set_subscript"];
 
 pub fn disambiguate_overloads(decls: Vec<Decl>) -> Vec<Decl> {
     let mut functions: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
