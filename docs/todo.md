@@ -125,7 +125,8 @@
     - [x] `case is T`, `case let x as T` and `var` in payload patterns (see the type pattern decision)
     - [x] the nil default of an optional `var` member (see the optional member decision)
     - [x] the bitwise operators `&`, `|`, `^`, `~`, `<<`, `>>` and their assignment forms (see the bitwise decision)
-    - [ ] the next round, from the survey of the first errors after M12c: `override init` / `init()` in a protocol / `override var`, accessor forms, then overloading and subscripts
+    - [x] `override init` (see the override initializer decision)
+    - [ ] the next round, from the survey of the first errors after M12c: `init()` in a protocol / `override var`, accessor forms, then overloading and subscripts
   - [ ] M12d: diagnostics tests (`-verify`, `expected-error`), after a `check` command exists
 
 ### Plan for M12
@@ -1148,3 +1149,11 @@ After M12b, 57 of the 62 applicable tests fail to build. The line of the first e
 **The right shift is lexed with spaces.** The lexer cannot tell `Array<Array<Int>>` from `a >> b`, and the type parser and the item splitter both count single `>` tokens. A `>>` or `>>=` is one token only when whitespace stands on both sides of it (the rule that already makes `?` the ternary mark); otherwise the characters stay separate `>` tokens. `a>>b` is therefore not a shift, which Swift accepts. `<<` has no such conflict. A lone `&` before `)` or `,` is the operator function, not the start of an `inout` argument.
 
 **Consequences.** Not provided: `&+`, `&-`, `&*`, `&<<`, `&>>`, `~=`, the sized integer types and `Int` members such as `nonzeroBitCount`. Runtime tests of this change were written but not run here for the reason given in the optional member decision; the operators were run on a Linux host with comparisons printed as Bool, which all held, including the shift edge cases.
+
+### An initializer may be marked override, and the mark is checked but not required (2026-12-02)
+
+**Decision.** `override init(...)` parses to an initializer flagged as overriding. `Signatures::check_init_override` checks the flag: the owner must be a class with a superclass, and the parameters (labels and types, with the type arguments of a generic superclass substituted) must equal those of an initializer of the nearest superclass that declares any; when no superclass declares an initializer, only the empty `override init()` is accepted, because the memberwise initializer of a class whose members all have defaults is called as `A()`. Initializers are not dispatched through the class tag, so the flag changes nothing in the typed IR, the key or the backend.
+
+**Leniency.** Swift requires the mark when a subclass initializer repeats a designated initializer of its superclass. This dialect does not: a subclass initializer without the mark keeps compiling, as it did before, so only the opposite mistake (a mark with nothing to override) is an error. This is a false pass for the diagnostics tests of M12d, to be tightened there.
+
+**Consequences.** A subclass still has to declare its own initializer when its superclass declares one (the initializers are not inherited), so a test that relies on an inherited `init()` still fails. `required init` and `convenience` stay ignored modifiers.
