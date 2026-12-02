@@ -278,6 +278,35 @@ impl Requirement {
     }
 }
 
+#[derive(Debug, Clone)]
+pub struct MethodCandidate {
+    member: String,
+    params: Vec<ParamSig>,
+    generics: usize,
+}
+
+impl MethodCandidate {
+    pub fn new(member: String, params: Vec<ParamSig>, generics: usize) -> Self {
+        Self {
+            member,
+            params,
+            generics,
+        }
+    }
+
+    pub fn member(&self) -> &str {
+        &self.member
+    }
+
+    pub fn params(&self) -> &[ParamSig] {
+        &self.params
+    }
+
+    pub fn generics(&self) -> usize {
+        self.generics
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct ProtocolSig {
     name: String,
@@ -694,6 +723,7 @@ pub struct Signatures {
     assoc_types: Vec<(String, String)>,
     inits: HashMap<String, Vec<String>>,
     overloads: HashMap<String, Vec<String>>,
+    overloaded_methods: std::collections::HashSet<String>,
     primitive_conformances: Vec<(Ty, Vec<String>, u32)>,
     conditional: Vec<Conditional>,
     instances: RefCell<Instances>,
@@ -714,6 +744,7 @@ impl Signatures {
             assoc_types: Vec::new(),
             inits: HashMap::new(),
             overloads: HashMap::new(),
+            overloaded_methods: std::collections::HashSet::new(),
             primitive_conformances: Vec::new(),
             conditional: Vec::new(),
             instances: RefCell::new(Instances::default()),
@@ -1243,6 +1274,11 @@ impl Signatures {
             } else {
                 self.resolve_result(requirement.ret(), &scope, requirement.line())?
             };
+            if let Some((base, _)) = requirement.name().split_once('(')
+                && !requirement.is_init()
+            {
+                self.overloaded_methods.insert(base.to_string());
+            }
             requirements.push(Requirement {
                 name: requirement.name().to_string(),
                 params,
@@ -2364,6 +2400,16 @@ impl Signatures {
                 .or_default()
                 .push(func.name().to_string());
         }
+        if let (false, false, Some(owner)) = (func.is_init(), func.is_deinit(), func.owner())
+            && let Some((base, _)) = func
+                .name()
+                .strip_prefix(owner)
+                .and_then(|rest| rest.strip_prefix('.'))
+                .and_then(|member| member.split_once('('))
+            && !base.starts_with('$')
+        {
+            self.overloaded_methods.insert(base.to_string());
+        }
         if let (true, Some(owner)) = (func.is_init(), func.owner()) {
             self.inits
                 .entry(owner.to_string())
@@ -2498,6 +2544,97 @@ impl Signatures {
             }
             (false, None) => Ok(()),
         }
+    }
+
+    pub fn is_overloaded_method(&self, base: &str) -> bool {
+        self.overloaded_methods.contains(base)
+    }
+
+    pub fn method_candidates(
+        &self,
+        ty: Ty,
+        base: &str,
+        bound: &[String],
+        caller: &[Vec<String>],
+    ) -> Vec<MethodCandidate> {
+        let prefix = format!("{base}(");
+        let mut owners: Vec<String> = Vec::new();
+        let mut requirement_protocols: Vec<String> = Vec::new();
+        match ty {
+            Ty::Param(_) | Ty::Assoc(_) => {
+                requirement_protocols
+                    .extend(self.protocol_closure(bound).into_iter().map(String::from));
+                if let Ty::Param(index) = ty {
+                    let declared: &[String] = caller.get(index).map_or(&[], Vec::as_slice);
+                    owners.extend(
+                        self.protocol_closure(declared)
+                            .into_iter()
+                            .map(String::from),
+                    );
+                }
+            }
+            other => {
+                if let Some(protocol) = self.existential_protocol(other) {
+                    let members = if protocol == ANY {
+                        Vec::new()
+                    } else {
+                        composition_members(&protocol).unwrap_or_else(|| vec![protocol.as_str()])
+                    };
+                    let names: Vec<String> = members.into_iter().map(String::from).collect();
+                    requirement_protocols
+                        .extend(self.protocol_closure(&names).into_iter().map(String::from));
+                } else {
+                    let mut current = Some(other);
+                    while let Some(t) = current {
+                        owners.extend(self.owner_name(t));
+                        current = self.superclass(t);
+                    }
+                    owners.extend(
+                        self.declared_conformances(other, caller)
+                            .into_iter()
+                            .map(String::from),
+                    );
+                }
+            }
+        }
+        let mut found: Vec<MethodCandidate> = Vec::new();
+        for owner in &owners {
+            let owner_prefix = format!("{owner}.{prefix}");
+            let mut names: Vec<&String> = self
+                .funcs
+                .keys()
+                .filter(|key| key.starts_with(&owner_prefix))
+                .collect();
+            names.sort();
+            for key in names {
+                let sig = &self.funcs[key];
+                let member = key[owner.len() + 1..].to_string();
+                if sig.has_receiver() && !found.iter().any(|c| c.member == member) {
+                    found.push(MethodCandidate {
+                        member,
+                        params: sig.params()[1..].to_vec(),
+                        generics: sig.generics().len(),
+                    });
+                }
+            }
+        }
+        for protocol in &requirement_protocols {
+            let Some(sig) = self.protocols.get(protocol) else {
+                continue;
+            };
+            for requirement in sig.requirements() {
+                if requirement.name().starts_with(&prefix)
+                    && !found.iter().any(|c| c.member == requirement.name())
+                {
+                    found.push(MethodCandidate {
+                        member: requirement.name().to_string(),
+                        params: requirement.params().to_vec(),
+                        generics: 0,
+                    });
+                }
+            }
+        }
+        found
     }
 
     pub fn function_name(&self, name: &str) -> Option<&String> {

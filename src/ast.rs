@@ -310,6 +310,19 @@ impl FuncDecl {
             && !self.name.starts_with('$')
     }
 
+    fn member_overloadable(&self) -> bool {
+        !self.init && !self.deinit && !self.name.starts_with('$') && !self.top_level
+    }
+
+    fn member_base(&self) -> Option<String> {
+        let owner = self.owner.as_deref()?;
+        self.name
+            .strip_prefix(owner)
+            .and_then(|rest| rest.strip_prefix('.'))
+            .filter(|base| !base.starts_with('$'))
+            .map(str::to_string)
+    }
+
     fn named_by_shape(mut self) -> Self {
         self.name = format!("{}{}", self.name, param_shape(&self.params));
         self
@@ -399,19 +412,66 @@ pub fn param_shape(params: &[Param]) -> String {
 }
 
 pub fn disambiguate_overloads(decls: Vec<Decl>) -> Vec<Decl> {
-    let mut counts: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    let mut functions: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    let mut shapes: std::collections::HashMap<(String, String), std::collections::HashSet<String>> =
+        std::collections::HashMap::new();
     for decl in &decls {
-        if let Decl::Func(func) = decl
-            && func.overloadable()
-        {
-            *counts.entry(func.name().to_string()).or_default() += 1;
+        match decl {
+            Decl::Func(func) if func.overloadable() => {
+                *functions.entry(func.name().to_string()).or_default() += 1;
+            }
+            Decl::Func(func) if func.member_overloadable() => {
+                if let Some(base) = func.member_base() {
+                    shapes
+                        .entry((func.owner().unwrap_or_default().to_string(), base))
+                        .or_default()
+                        .insert(param_shape(&func.params));
+                }
+            }
+            Decl::Protocol(protocol) => {
+                for requirement in protocol.requirements() {
+                    if requirement.member_overloadable() {
+                        shapes
+                            .entry((protocol.name().to_string(), requirement.name().to_string()))
+                            .or_default()
+                            .insert(param_shape(&requirement.params));
+                    }
+                }
+            }
+            _ => {}
         }
     }
+    let overloaded: std::collections::HashSet<String> = shapes
+        .into_iter()
+        .filter(|(_, set)| set.len() > 1)
+        .map(|((_, base), _)| base)
+        .collect();
     decls
         .into_iter()
         .map(|decl| match decl {
-            Decl::Func(func) if func.overloadable() && counts[func.name()] > 1 => {
+            Decl::Func(func) if func.overloadable() && functions[func.name()] > 1 => {
                 Decl::Func(func.named_by_shape())
+            }
+            Decl::Func(func)
+                if func.member_overloadable()
+                    && func.member_base().is_some_and(|b| overloaded.contains(&b)) =>
+            {
+                Decl::Func(func.named_by_shape())
+            }
+            Decl::Protocol(protocol) => {
+                let requirements = protocol
+                    .requirements()
+                    .iter()
+                    .cloned()
+                    .map(|r| {
+                        if r.member_overloadable() && overloaded.contains(r.name()) {
+                            r.named_by_shape()
+                        } else {
+                            r
+                        }
+                    })
+                    .collect();
+                Decl::Protocol(protocol.with_requirements(requirements))
             }
             other => other,
         })
@@ -546,6 +606,11 @@ impl ProtocolDecl {
 
     pub fn requirements(&self) -> &[FuncDecl] {
         &self.requirements
+    }
+
+    pub fn with_requirements(mut self, requirements: Vec<FuncDecl>) -> Self {
+        self.requirements = requirements;
+        self
     }
 }
 

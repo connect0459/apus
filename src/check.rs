@@ -12,8 +12,8 @@ use crate::items::{operator_call_name, operator_of_call};
 use crate::sigs::{
     ARRAY, ARRAY_COUNT, CHARACTERS, COMPARABLE, CONTAINS, CResult, DICT_COUNT, DICT_USED,
     DICTIONARY, ENTRIES, ENUMERATED, EQUAL, EQUATABLE, ERROR, EnumSig, FATAL_ERROR, FROM_PAIRS,
-    FieldSig, FuncSig, HASH, JOINED, KEYS, NONE_CASE, PRINT, ParamSig, RANGE, REPEATING, SET,
-    SOME_CASE, SPLIT, TO_SET, VALUES, ZIP, bound_includes, scope_of,
+    FieldSig, FuncSig, HASH, JOINED, KEYS, MethodCandidate, NONE_CASE, PRINT, ParamSig, RANGE,
+    REPEATING, SET, SOME_CASE, SPLIT, TO_SET, VALUES, ZIP, bound_includes, scope_of,
 };
 use crate::tir::{ArrayOp, DictOp, LocalId, StrOp, TExpr, TFunc, TStmt};
 use crate::types::{StructId, Ty};
@@ -215,6 +215,26 @@ fn argument_count_error(line: u32, callee: &str, wanted: usize, args: &[Arg]) ->
             args.len()
         ),
     )
+}
+
+struct Cand<'a> {
+    name: &'a str,
+    params: &'a [ParamSig],
+    generics: usize,
+}
+
+fn cands_of<'a>(sigs: &'a Signatures, names: &[&'a String]) -> Vec<Cand<'a>> {
+    names
+        .iter()
+        .filter_map(|name| {
+            let sig = sigs.func(name)?;
+            Some(Cand {
+                name,
+                params: sig.params(),
+                generics: sig.generics().len(),
+            })
+        })
+        .collect()
 }
 
 enum Choice {
@@ -11459,6 +11479,23 @@ impl<'a> FnCx<'a> {
         explicit: Option<&[TypeRef]>,
     ) -> CResult<TExpr> {
         let sigs = self.sigs;
+        let picked;
+        let name = if sigs.is_overloaded_method(name) {
+            let ty = if self.is_super(base) {
+                self.super_receiver(line)?.1
+            } else {
+                self.value(base)?.ty()
+            };
+            match self.method_member(line, ty, name, args)? {
+                Some(member) => {
+                    picked = member;
+                    picked.as_str()
+                }
+                None => name,
+            }
+        } else {
+            name
+        };
         let (receiver, lookup_ty, dispatching) = if self.is_super(base) {
             let (receiver, parent) = self.super_receiver(line)?;
             (receiver, parent, false)
@@ -12791,6 +12828,15 @@ impl<'a> FnCx<'a> {
         let callee = type_callee.as_deref().unwrap_or(callee);
         if let Some(receiver) = self.lookup("self", line).ok()
             && (sigs.resolve_method(receiver.ty, callee).is_some()
+                || (sigs.is_overloaded_method(callee)
+                    && !sigs
+                        .method_candidates(
+                            receiver.ty,
+                            callee,
+                            &self.bound_of(receiver.ty),
+                            &self.bounds,
+                        )
+                        .is_empty())
                 || sigs
                     .extension_method(receiver.ty, callee, &self.bounds)
                     .is_some()
@@ -13068,7 +13114,19 @@ impl<'a> FnCx<'a> {
         candidates: &[&String],
         args: &[Arg],
     ) -> CResult<(String, Vec<TExpr>)> {
-        match self.best_candidate(candidates, args)? {
+        let sigs = self.sigs;
+        let cands: Vec<Cand> = candidates
+            .iter()
+            .filter_map(|name| {
+                let sig = sigs.func(name)?;
+                Some(Cand {
+                    name,
+                    params: sig.params(),
+                    generics: sig.generics().len(),
+                })
+            })
+            .collect();
+        match self.best_candidate(&cands, args)? {
             Choice::Chosen(name, checked) => Ok((name, checked)),
             Choice::Tied => Err(CheckError::at(
                 line,
@@ -13078,14 +13136,14 @@ impl<'a> FnCx<'a> {
         }
     }
 
-    fn best_candidate(&mut self, candidates: &[&String], args: &[Arg]) -> CResult<Choice> {
+    fn best_candidate(&mut self, candidates: &[Cand], args: &[Arg]) -> CResult<Choice> {
         let sigs = self.sigs;
         let mut checked = Vec::with_capacity(args.len());
         for (position, arg) in args.iter().enumerate() {
             let wanted: Vec<Ty> = candidates
                 .iter()
-                .filter_map(|name| sigs.func(name))
-                .map(|sig| sig.params()[position].ty())
+                .filter_map(|cand| cand.params.get(position))
+                .map(ParamSig::ty)
                 .collect();
             if let Some(first) = wanted.first()
                 && wanted.iter().all(|ty| ty == first)
@@ -13095,20 +13153,17 @@ impl<'a> FnCx<'a> {
             }
             checked.push(self.value(arg.value())?);
         }
-        let mut best: Option<(usize, &String)> = None;
+        let mut best: Option<(usize, &str)> = None;
         let mut tied = false;
-        for name in candidates {
-            let Some(score) = sigs
-                .func(name)
-                .and_then(|sig| self.initializer_score(sig, &checked))
-            else {
+        for cand in candidates {
+            let Some(score) = self.candidate_score(cand.params, cand.generics, &checked) else {
                 continue;
             };
             match best {
                 Some((top, _)) if score < top => {}
                 Some((top, _)) if score == top => tied = true,
                 _ => {
-                    best = Some((score, name));
+                    best = Some((score, cand.name));
                     tied = false;
                 }
             }
@@ -13116,8 +13171,71 @@ impl<'a> FnCx<'a> {
         Ok(match best {
             None => Choice::Nothing,
             Some(_) if tied => Choice::Tied,
-            Some((_, name)) => Choice::Chosen(name.clone(), checked),
+            Some((_, name)) => Choice::Chosen(name.to_string(), checked),
         })
+    }
+
+    fn method_member(
+        &mut self,
+        line: u32,
+        ty: Ty,
+        base: &str,
+        args: &[Arg],
+    ) -> CResult<Option<String>> {
+        let sigs = self.sigs;
+        let bound = self.bound_of(ty);
+        let found = sigs.method_candidates(ty, base, &bound, &self.bounds);
+        let by_labels: Vec<Cand> = found
+            .iter()
+            .filter(|cand| {
+                let completed = complete_arguments(cand.params(), args);
+                completed.len() == cand.params().len()
+                    && cand
+                        .params()
+                        .iter()
+                        .zip(completed.iter())
+                        .all(|(param, arg)| param.label() == arg.label())
+            })
+            .map(|cand| Cand {
+                name: cand.member(),
+                params: cand.params(),
+                generics: cand.generics(),
+            })
+            .collect();
+        let exact: Vec<Cand> = by_labels
+            .iter()
+            .filter(|cand| cand.params.len() == args.len())
+            .map(|cand| Cand {
+                name: cand.name,
+                params: cand.params,
+                generics: cand.generics,
+            })
+            .collect();
+        match (by_labels.as_slice(), exact.as_slice()) {
+            (_, _) if found.is_empty() => Ok(None),
+            ([], _) => Err(self.no_overload_among(line, base, &found)),
+            ([only], _) => Ok(Some(only.name.to_string())),
+            (_, []) => Err(self.no_overload_among(line, base, &found)),
+            (_, several) => match self.best_candidate(several, args)? {
+                Choice::Chosen(name, _) => Ok(Some(name)),
+                Choice::Tied => Err(CheckError::at(line, format!("ambiguous use of '{base}'"))),
+                Choice::Nothing => Err(self.no_overload_among(line, base, &found)),
+            },
+        }
+    }
+
+    fn no_overload_among(&self, line: u32, base: &str, found: &[MethodCandidate]) -> CheckError {
+        let choices: Vec<&str> = found
+            .iter()
+            .map(|cand| cand.member().strip_prefix(base).unwrap_or(cand.member()))
+            .collect();
+        CheckError::at(
+            line,
+            format!(
+                "no overload of '{base}' takes these arguments; the choices are {}",
+                choices.join(", ")
+            ),
+        )
     }
 
     fn overload_call(
@@ -13164,7 +13282,7 @@ impl<'a> FnCx<'a> {
                 )
             }
             (_, []) => return Err(self.no_overload(line, base)),
-            (_, several) => match self.best_candidate(several, args)? {
+            (_, several) => match self.best_candidate(&cands_of(sigs, several), args)? {
                 Choice::Chosen(name, checked) => (name, checked),
                 Choice::Tied => {
                     return Err(CheckError::at(line, format!("ambiguous use of '{base}'")));
@@ -13198,11 +13316,16 @@ impl<'a> FnCx<'a> {
         )
     }
 
-    fn initializer_score(&self, sig: &FuncSig, values: &[TExpr]) -> Option<usize> {
+    fn candidate_score(
+        &self,
+        params: &[ParamSig],
+        generics: usize,
+        values: &[TExpr],
+    ) -> Option<usize> {
         let sigs = self.sigs;
-        let mut bound: Vec<Option<Ty>> = vec![None; sig.generics().len()];
+        let mut bound: Vec<Option<Ty>> = vec![None; generics.max(8)];
         let mut score = 0;
-        for (param, value) in sig.params().iter().zip(values) {
+        for (param, value) in params.iter().zip(values) {
             let found = value.ty();
             if param.ty() == found {
                 score += 1;
@@ -13503,8 +13626,38 @@ mod tests {
             .collect()
     }
 
+    fn check_members(src: &str) -> Result<Vec<TFunc>, CheckError> {
+        let tokens = lex(src).unwrap();
+        let decls: Vec<Decl> = crate::ast::disambiguate_overloads(
+            split_items(&tokens)
+                .unwrap()
+                .iter()
+                .map(
+                    |item| match (parse_item(item.tokens()).unwrap(), item.owner()) {
+                        (Decl::Func(func), Some(owner)) => Decl::Func(func.with_owner(owner)),
+                        (decl, _) => decl,
+                    },
+                )
+                .collect(),
+        );
+        let sigs = Signatures::collect(&decls)?;
+        decls
+            .iter()
+            .filter_map(|d| match d {
+                Decl::Func(f) => Some(f),
+                _ => None,
+            })
+            .map(|f| check_func(f, &sigs))
+            .collect()
+    }
+
     fn check_main(body: &str) -> Result<TFunc, CheckError> {
         check_all(&format!("func main() {{\n{body}\n}}")).map(|mut funcs| funcs.remove(0))
+    }
+
+    fn members_rejected_at(src: &str) -> (u32, String) {
+        let err = check_members(src).unwrap_err();
+        (err.line(), err.message().to_string())
     }
 
     fn rejected_at(src: &str) -> (u32, String) {
@@ -14592,6 +14745,54 @@ mod tests {
             "func id<T>(_ a: T) -> T { return a }\nfunc main() {\n  let g: (Int) -> Int = id\n  print(g(1))\n}",
         )
         .unwrap();
+    }
+
+    #[test]
+    fn a_method_may_be_overloaded_by_its_labels_and_parameter_types() {
+        check_members(
+            "struct S {\n  func f(_ a: Int) -> Int { return a }\n  func f(_ a: String) -> String { return a }\n  func f(by a: Int) -> Bool { return true }\n  func g() -> Int { return f(1) }\n}\nfunc main() {\n  let s = S()\n  let a: Int = s.f(1)\n  let b: String = s.f(\"x\")\n  let c: Bool = s.f(by: 2)\n}",
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn a_mutating_method_may_be_overloaded() {
+        check_members(
+            "struct S {\n  var n: Int\n  mutating func add(_ a: Int) { n += a }\n  mutating func add(_ a: String) { n += 1 }\n}\nfunc main() {\n  var s = S(n: 0)\n  s.add(2)\n  s.add(\"x\")\n}",
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn a_subclass_overrides_one_overload_of_a_method() {
+        check_members(
+            "class A {\n  func f(_ a: Int) -> Int { return 1 }\n  func f(_ a: String) -> Int { return 2 }\n}\nclass B: A {\n  override func f(_ a: Int) -> Int { return 3 }\n}\nfunc main() {\n  let a: A = B()\n  let n: Int = a.f(1)\n  let m: Int = a.f(\"s\")\n}",
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn a_protocol_may_require_overloads_that_a_type_and_a_bound_use() {
+        check_members(
+            "protocol P {\n  func put(_ a: Int) -> Int\n  func put(_ a: String) -> String\n}\nstruct S: P {\n  func put(_ a: Int) -> Int { return a }\n  func put(_ a: String) -> String { return a }\n}\nfunc use<T: P>(_ t: T) -> String { return t.put(\"a\") }\nfunc main() {\n  let n: Int = S().put(1)\n  let m: String = use(S())\n  let p: P = S()\n  let k: Int = p.put(2)\n}",
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn a_method_in_an_extension_may_be_overloaded() {
+        check_members(
+            "struct S { }\nextension S {\n  func f(_ a: Int) -> Int { return a }\n  func f(_ a: Bool) -> Bool { return a }\n}\nfunc main() {\n  let n: Int = S().f(1)\n  let b: Bool = S().f(true)\n}",
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn a_method_call_that_fits_no_overload_is_rejected() {
+        let (_, message) = members_rejected_at(
+            "struct S {\n  func f(_ a: Int) { }\n  func f(_ a: String) { }\n}\nfunc main() {\n  S().f(true)\n}",
+        );
+        assert!(message.contains("no overload of 'f'"), "{message}");
     }
 
     #[test]

@@ -9272,3 +9272,12 @@ fn a_function_name_may_be_stored_passed_and_called_as_a_value() {
     let source = "func double(_ x: Int) -> Int { return x * 2 }\nfunc sub(_ a: Int, by b: Int) -> Int { return a - b }\nfunc sub(_ a: String, by b: String) -> String { return a + b }\nfunc apply(_ f: (Int) -> Int, _ x: Int) -> Int { return f(x) }\nfunc main() {\n  let f = double\n  let g: (Int, Int) -> Int = sub\n  let h: (String, String) -> String = sub\n  print(apply(double, 4))\n  print(f(5))\n  print(g(9, 2))\n  print(h(\"a\", \"b\"))\n}";
     assert_eq!(run(source), "8\n10\n7\nab\n");
 }
+
+#[test]
+fn overloaded_methods_dispatch_through_classes_bounds_and_existentials() {
+    let source = "class A {\n  func f(_ a: Int) -> String { return \"A.int\" }\n  func f(_ a: String) -> String { return \"A.str\" }\n  func both() -> String { return f(1) + f(\"x\") }\n}\nclass B: A {\n  override func f(_ a: Int) -> String { return \"B.int\" }\n}\nprotocol P {\n  func put(_ a: Int) -> String\n  func put(_ a: String) -> String\n}\nstruct S: P {\n  func put(_ a: Int) -> String { return \"S.int\" }\n  func put(_ a: String) -> String { return \"S.str\" }\n}\nfunc viaBound<T: P>(_ t: T) -> String { return t.put(1) + t.put(\"a\") }\nfunc viaAny(_ p: any P) -> String { return p.put(\"a\") + p.put(2) }\nlet a: A = B()\nprint(a.f(1))\nprint(a.f(\"s\"))\nprint(a.both())\nprint(viaBound(S()))\nprint(viaAny(S()))\n";
+    assert_eq!(
+        run(source),
+        "B.int\nA.str\nB.intA.str\nS.intS.str\nS.strS.int\n"
+    );
+}
