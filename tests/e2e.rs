@@ -7625,6 +7625,62 @@ fn an_initializer_must_still_set_an_optional_let_member() {
 }
 
 #[test]
+fn bitwise_operators_combine_the_bits_of_integers() {
+    assert_eq!(
+        main_printing(
+            "let a = 12\nprint(a & 10)\nprint(a | 3)\nprint(a ^ 5)\nprint(~a)\nprint(~0)\nprint(-8 & 0xFF)\nprint(1 | 2 & 3)\nprint(1 + 2 << 3)\nprint(a & 1 == 0)"
+        ),
+        "8\n15\n9\n-13\n-1\n248\n3\n17\ntrue\n"
+    );
+}
+
+#[test]
+fn a_shift_by_too_many_bits_or_a_negative_amount_follows_swift() {
+    assert_eq!(
+        main_printing(
+            "let a = 12\nprint(a << 2)\nprint(a >> 1)\nprint(-8 >> 1)\nprint(1 << 63)\nprint(1 << 64)\nprint(1 << 100)\nprint(-1 >> 100)\nprint(5 >> 100)\nprint(8 << -1)\nprint(8 >> -1)\nprint(-8 << -100)"
+        ),
+        "48\n6\n-4\n-9223372036854775808\n0\n0\n-1\n0\n4\n16\n-1\n"
+    );
+}
+
+#[test]
+fn compound_assignment_applies_a_bitwise_operator_to_a_variable_and_a_member() {
+    assert_eq!(
+        main_printing(
+            "struct F {\n  var bits = 12\n}\nvar a = 12\na &= 6\nprint(a)\na |= 1\nprint(a)\na ^= 3\nprint(a)\na <<= 2\nprint(a)\na >>= 3\nprint(a)\nvar f = F()\nf.bits &= 4\nf.bits <<= 1\nprint(f.bits)"
+        ),
+        "4\n5\n6\n24\n3\n8\n"
+    );
+}
+
+#[test]
+fn a_bitwise_operator_is_a_function_value_and_a_generic_still_closes_with_two_angle_brackets() {
+    assert_eq!(
+        main_printing(
+            "let xs = [1, 2, 4]\nprint(xs.reduce(0, |))\nprint(xs.reduce(7, &))\nprint(xs.reduce(0, ^))\nlet nested: Array<Array<Int>> = [[1], [2, 3]]\nlet table: Dictionary<String, Array<Int>> = [\"a\": [1]]\nprint(nested.count + table.count)"
+        ),
+        "7\n0\n7\n3\n"
+    );
+}
+
+#[test]
+fn a_bitwise_operator_rejects_operands_that_are_not_integers() {
+    for body in [
+        "let x = true & false",
+        "let x = 1 | true",
+        "let x = ~true",
+        "let x = 1 << \"a\"",
+    ] {
+        let message = build_error(&format!("func main() {{\n{body}\n}}"));
+        assert!(
+            message.contains("Int") || message.contains("Bool"),
+            "{body}: {message}"
+        );
+    }
+}
+
+#[test]
 fn a_member_default_that_is_not_a_literal_needs_a_type_and_labels_stay_in_order() {
     for (source, message) in [
         (

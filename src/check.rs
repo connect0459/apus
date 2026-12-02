@@ -10754,6 +10754,7 @@ impl<'a> FnCx<'a> {
                 let symbol = match op {
                     UnaryOp::Neg => "-",
                     UnaryOp::Not => "!",
+                    UnaryOp::BitNot => "~",
                 };
                 if let Some(function) = self.sigs.operator_function(symbol, &[operand.ty()]) {
                     let function = function.to_string();
@@ -10762,6 +10763,7 @@ impl<'a> FnCx<'a> {
                 let wanted = match op {
                     UnaryOp::Neg => Ty::Int,
                     UnaryOp::Not => Ty::Bool,
+                    UnaryOp::BitNot => Ty::Int,
                 };
                 self.expect(line, wanted, operand.ty())?;
                 Ok(TExpr::Unary {
@@ -12098,6 +12100,11 @@ impl<'a> FnCx<'a> {
             | BinOp::Mul
             | BinOp::Div
             | BinOp::Rem
+            | BinOp::BitAnd
+            | BinOp::BitOr
+            | BinOp::BitXor
+            | BinOp::Shl
+            | BinOp::Shr
             | BinOp::Lt
             | BinOp::Gt
             | BinOp::Le
@@ -12868,6 +12875,46 @@ mod tests {
             "class Box<T> {\n  var next: Box<T>?\n}\nfunc main() {\n  let a = Box()\n}",
         );
         assert_eq!(line, 5);
+    }
+
+    #[test]
+    fn bitwise_operators_work_on_integers() {
+        check_main(
+            "var a = 12\nlet b = a & 10\nlet c = a | 3\nlet d = a ^ 5\nlet e = ~a\nlet f = a << 2\nlet g = a >> 1\na &= 6\na |= 1\na ^= 3\na <<= 1\na >>= 1\nprint(b + c + d + e + f + g + a)",
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn bitwise_operators_reject_operands_that_are_not_integers() {
+        for body in [
+            "let x = true & false",
+            "let x = 1 | true",
+            "let x = ~true",
+            "let x = \"a\" << 1",
+            "var x = 1\nx <<= true",
+        ] {
+            let (line, message) = main_rejected_at(body);
+            assert!(line >= 2, "{body}");
+            assert!(
+                message.contains("Int") || message.contains("Bool"),
+                "{message}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_operator_function_may_define_a_bitwise_operator_for_a_struct() {
+        check_all(
+            "struct F { var bits: Int }\nfunc |(l: F, r: F) -> F { return F(bits: l.bits | r.bits) }\nprefix func ~(f: F) -> F { return F(bits: ~f.bits) }\nfunc main() {\nlet f = F(bits: 1) | F(bits: 2)\nprint((~f).bits)\n}",
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn a_bitwise_operator_is_a_function_where_a_closure_is_expected() {
+        check_main("let xs = [1, 2, 3]\nprint(xs.reduce(0, |))\nprint(xs.reduce(7, &))\nprint(xs.reduce(0, ^))")
+            .unwrap();
     }
 
     #[test]

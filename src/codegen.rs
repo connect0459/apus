@@ -2916,6 +2916,7 @@ impl Emitter<'_, '_> {
                         result
                     }
                     UnaryOp::Not => self.builder.ins().bxor_imm_u(operand, 1),
+                    UnaryOp::BitNot => self.builder.ins().bnot(operand),
                 }
             }
             TExpr::Binary {
@@ -3137,6 +3138,11 @@ impl Emitter<'_, '_> {
             BinOp::Sub => self.builder.ins().ssub_overflow(lhs, rhs),
             BinOp::Mul => self.builder.ins().smul_overflow(lhs, rhs),
             BinOp::Div => return self.builder.ins().sdiv(lhs, rhs),
+            BinOp::BitAnd => return self.builder.ins().band(lhs, rhs),
+            BinOp::BitOr => return self.builder.ins().bor(lhs, rhs),
+            BinOp::BitXor => return self.builder.ins().bxor(lhs, rhs),
+            BinOp::Shl => return self.smart_shift(lhs, rhs, true),
+            BinOp::Shr => return self.smart_shift(lhs, rhs, false),
             _ => {
                 let smallest = self.builder.ins().icmp_imm_s(IntCC::Equal, lhs, i64::MIN);
                 let minus_one = self.builder.ins().icmp_imm_s(IntCC::Equal, rhs, -1);
@@ -3151,6 +3157,49 @@ impl Emitter<'_, '_> {
             .ins()
             .trapnz(overflow, TrapCode::INTEGER_OVERFLOW);
         result
+    }
+
+    fn smart_shift(&mut self, value: Value, amount: Value, left: bool) -> Value {
+        let width = self.builder.ins().iconst(types::I64, 64);
+        let sign = self.builder.ins().sshr_imm_s(value, 63);
+        let zero = self.builder.ins().iconst(types::I64, 0);
+        let opposite = self.builder.ins().ineg(amount);
+        let forward_fits = self
+            .builder
+            .ins()
+            .icmp(IntCC::UnsignedLessThan, amount, width);
+        let backward_fits = self
+            .builder
+            .ins()
+            .icmp(IntCC::UnsignedLessThan, opposite, width);
+        let (forward, backward, forward_overflow, backward_overflow) = if left {
+            (
+                self.builder.ins().ishl(value, amount),
+                self.builder.ins().sshr(value, opposite),
+                zero,
+                sign,
+            )
+        } else {
+            (
+                self.builder.ins().sshr(value, amount),
+                self.builder.ins().ishl(value, opposite),
+                sign,
+                zero,
+            )
+        };
+        let forward = self
+            .builder
+            .ins()
+            .select(forward_fits, forward, forward_overflow);
+        let backward = self
+            .builder
+            .ins()
+            .select(backward_fits, backward, backward_overflow);
+        let negative = self
+            .builder
+            .ins()
+            .icmp_imm_s(IntCC::SignedLessThan, amount, 0);
+        self.builder.ins().select(negative, backward, forward)
     }
 
     fn string_equals(&mut self, lhs: Value, rhs: Value) -> Value {

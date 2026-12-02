@@ -81,7 +81,7 @@ struct Level {
     kind: LevelKind,
 }
 
-const BUILTIN_LEVELS: [Level; 8] = [
+const BUILTIN_LEVELS: [Level; 9] = [
     Level {
         rank: 1000,
         kind: LevelKind::Ops(0),
@@ -113,6 +113,10 @@ const BUILTIN_LEVELS: [Level; 8] = [
     Level {
         rank: 8000,
         kind: LevelKind::Ops(4),
+    },
+    Level {
+        rank: 9000,
+        kind: LevelKind::Ops(5),
     },
 ];
 
@@ -163,7 +167,7 @@ fn levels_for(tokens: &[Spanned]) -> Vec<Level> {
     levels
 }
 
-const BINARY_LEVELS: [&[(&str, BinOp)]; 5] = [
+const BINARY_LEVELS: [&[(&str, BinOp)]; 6] = [
     &[("||", BinOp::Or)],
     &[("&&", BinOp::And)],
     &[
@@ -176,17 +180,33 @@ const BINARY_LEVELS: [&[(&str, BinOp)]; 5] = [
         ("<", BinOp::Lt),
         (">", BinOp::Gt),
     ],
-    &[("+", BinOp::Add), ("-", BinOp::Sub)],
-    &[("*", BinOp::Mul), ("/", BinOp::Div), ("%", BinOp::Rem)],
+    &[
+        ("+", BinOp::Add),
+        ("-", BinOp::Sub),
+        ("|", BinOp::BitOr),
+        ("^", BinOp::BitXor),
+    ],
+    &[
+        ("*", BinOp::Mul),
+        ("/", BinOp::Div),
+        ("%", BinOp::Rem),
+        ("&", BinOp::BitAnd),
+    ],
+    &[("<<", BinOp::Shl), (">>", BinOp::Shr)],
 ];
 
-const ASSIGN_OPS: [(&str, Option<BinOp>); 6] = [
+const ASSIGN_OPS: [(&str, Option<BinOp>); 11] = [
     ("=", None),
     ("+=", Some(BinOp::Add)),
     ("-=", Some(BinOp::Sub)),
     ("*=", Some(BinOp::Mul)),
     ("/=", Some(BinOp::Div)),
     ("%=", Some(BinOp::Rem)),
+    ("&=", Some(BinOp::BitAnd)),
+    ("|=", Some(BinOp::BitOr)),
+    ("^=", Some(BinOp::BitXor)),
+    ("<<=", Some(BinOp::Shl)),
+    (">>=", Some(BinOp::Shr)),
 ];
 
 fn operator_function(text: &str) -> Option<BinOp> {
@@ -204,6 +224,11 @@ fn operator_function(text: &str) -> Option<BinOp> {
         "!=" => BinOp::Ne,
         "&&" => BinOp::And,
         "||" => BinOp::Or,
+        "&" => BinOp::BitAnd,
+        "|" => BinOp::BitOr,
+        "^" => BinOp::BitXor,
+        "<<" => BinOp::Shl,
+        ">>" => BinOp::Shr,
         _ => return None,
     })
 }
@@ -1891,7 +1916,7 @@ impl Parser<'_> {
                     || matches!(word.as_str(), "nil" | "true" | "false")
             }
             Some(Token::Int(_) | Token::Str(_) | Token::Interp(_) | Token::Operator(_)) => true,
-            Some(Token::Punct(p)) => p == "(" || p == "[" || p == "-" || p == "!",
+            Some(Token::Punct(p)) => p == "(" || p == "[" || p == "-" || p == "!" || p == "~",
             None => false,
         }
     }
@@ -2030,7 +2055,12 @@ impl Parser<'_> {
                 },
             ));
         }
-        if self.is_punct("&") {
+        if self.is_punct("&")
+            && !matches!(
+                self.peek_at(1),
+                Some(Token::Punct(next)) if next == ")" || next == ","
+            )
+        {
             self.pos += 1;
             self.enter()?;
             let operand = self.unary();
@@ -2063,6 +2093,8 @@ impl Parser<'_> {
             Some(UnaryOp::Neg)
         } else if self.is_punct("!") {
             Some(UnaryOp::Not)
+        } else if self.is_punct("~") {
+            Some(UnaryOp::BitNot)
         } else {
             None
         };
@@ -3918,6 +3950,69 @@ mod tests {
             expr("1 + 2 * 3"),
             bin(BinOp::Add, int(1), bin(BinOp::Mul, int(2), int(3)))
         );
+    }
+
+    #[test]
+    fn bitwise_and_binds_like_multiplication_and_or_and_xor_like_addition() {
+        assert_eq!(
+            expr("1 | 2 & 3"),
+            bin(BinOp::BitOr, int(1), bin(BinOp::BitAnd, int(2), int(3)))
+        );
+        assert_eq!(
+            expr("1 | 2 ^ 3"),
+            bin(BinOp::BitXor, bin(BinOp::BitOr, int(1), int(2)), int(3))
+        );
+        assert_eq!(
+            expr("1 + 2 & 3"),
+            bin(BinOp::Add, int(1), bin(BinOp::BitAnd, int(2), int(3)))
+        );
+    }
+
+    #[test]
+    fn a_shift_binds_tighter_than_multiplication_and_looser_than_the_operand() {
+        assert_eq!(
+            expr("1 + 2 << 3"),
+            bin(BinOp::Add, int(1), bin(BinOp::Shl, int(2), int(3)))
+        );
+        assert_eq!(
+            expr("2 * 3 >> 1"),
+            bin(BinOp::Mul, int(2), bin(BinOp::Shr, int(3), int(1)))
+        );
+    }
+
+    #[test]
+    fn bitwise_results_compare_after_the_bitwise_operation() {
+        assert_eq!(
+            expr("a & 1 == 0"),
+            bin(BinOp::Eq, bin(BinOp::BitAnd, id("a"), int(1)), int(0))
+        );
+    }
+
+    #[test]
+    fn bitwise_not_is_a_prefix_operator() {
+        assert_eq!(
+            expr("~a & b"),
+            bin(BinOp::BitAnd, unary(UnaryOp::BitNot, id("a")), id("b"))
+        );
+    }
+
+    #[test]
+    fn assignment_may_combine_with_a_bitwise_operator() {
+        assert_eq!(
+            body("a &= 1\na |= 2\na ^= 3\na <<= 4\na >>= 5"),
+            vec![
+                assign(id("a"), Some(BinOp::BitAnd), int(1)),
+                assign(id("a"), Some(BinOp::BitOr), int(2)),
+                assign(id("a"), Some(BinOp::BitXor), int(3)),
+                assign(id("a"), Some(BinOp::Shl), int(4)),
+                assign(id("a"), Some(BinOp::Shr), int(5)),
+            ]
+        );
+    }
+
+    #[test]
+    fn an_in_out_argument_is_not_a_bitwise_and() {
+        assert!(try_parse("func f() { g(&x) }").is_ok());
     }
 
     #[test]
