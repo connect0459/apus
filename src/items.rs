@@ -1221,6 +1221,97 @@ fn accessor_function(
     tokens
 }
 
+struct YieldSplit {
+    line: u32,
+    before: Vec<Spanned>,
+    value: Vec<Spanned>,
+    after: Vec<Spanned>,
+}
+
+fn split_at_yield(body: &[Spanned]) -> Option<YieldSplit> {
+    let mut depth = 0usize;
+    for (i, token) in body.iter().enumerate() {
+        match token.token() {
+            Token::Punct(p) if p == "{" || p == "(" || p == "[" => depth += 1,
+            Token::Punct(p) if p == "}" || p == ")" || p == "]" => {
+                depth = depth.saturating_sub(1);
+            }
+            Token::Ident(k) if depth == 0 && k == "yield" => {
+                let end = static_statement_end(body, i);
+                let mut after = body[end..].to_vec();
+                if after.first().is_some_and(|t| is_punct(t.token(), ";")) {
+                    after.remove(0);
+                }
+                return Some(YieldSplit {
+                    line: token.line(),
+                    before: body[..i].to_vec(),
+                    value: body[i + 1..end].to_vec(),
+                    after,
+                });
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn read_getter(body: &[Spanned]) -> Vec<Spanned> {
+    let Some(split) = split_at_yield(body) else {
+        return body
+            .iter()
+            .map(|t| match t.token() {
+                Token::Ident(k) if k == "yield" => {
+                    Spanned::new(Token::Ident("return".into()), t.line())
+                }
+                _ => t.clone(),
+            })
+            .collect();
+    };
+    let ident = |text: &str| Spanned::new(Token::Ident(text.to_string()), split.line);
+    let punct = |text: &str| Spanned::new(Token::Punct(text.to_string()), split.line);
+    let mut out = split.before;
+    if split.after.is_empty() {
+        out.push(ident("return"));
+        out.extend(split.value);
+        return out;
+    }
+    out.extend([ident("let"), ident("$yielded"), punct("=")]);
+    out.extend(split.value);
+    out.push(punct(";"));
+    out.extend(split.after);
+    out.extend([punct(";"), ident("return"), ident("$yielded")]);
+    out
+}
+
+fn modify_body(body: &[Spanned], line: u32) -> Result<Vec<Spanned>, SplitError> {
+    let Some(split) = split_at_yield(body) else {
+        return Err(SplitError {
+            line,
+            message: "a '_modify' accessor needs a 'yield &value' statement of its own".to_string(),
+        });
+    };
+    let ident = |text: &str| Spanned::new(Token::Ident(text.to_string()), split.line);
+    let punct = |text: &str| Spanned::new(Token::Punct(text.to_string()), split.line);
+    let target: Vec<Spanned> = match split.value.split_first() {
+        Some((first, rest)) if is_punct(first.token(), "&") => rest.to_vec(),
+        _ => {
+            return Err(SplitError {
+                line,
+                message: "'_modify' yields an inout value: write 'yield &value'".to_string(),
+            });
+        }
+    };
+    let mut out = split.before;
+    out.extend(target.iter().cloned());
+    out.push(punct("="));
+    out.extend([ident("$apply"), punct("(")]);
+    out.extend(target);
+    out.push(punct(")"));
+    out.push(punct(";"));
+    out.extend(split.after);
+    Ok(out)
+}
+
 fn marked(mut tokens: Vec<Spanned>, modifier: Option<&str>) -> Vec<Spanned> {
     if let Some(word) = modifier {
         let line = tokens.first().map_or(1, Spanned::line);
@@ -1627,7 +1718,7 @@ fn computed_property(
     } else {
         ("get", "set")
     };
-    if !matches!(first, Some("get" | "set")) {
+    if !matches!(first, Some("get" | "set" | "_read" | "_modify")) {
         return Ok(Some(Property {
             accessors: vec![accessor_function(
                 getter,
@@ -1672,10 +1763,40 @@ fn computed_property(
                     modifier.as_deref().filter(|m| *m == "nonmutating"),
                 ));
             }
+            "_read" => accessors.push(accessor_function(
+                getter,
+                name,
+                None,
+                Some(ty),
+                &read_getter(&body),
+                accessor_line,
+                overriding,
+            )),
+            "_modify" if !is_static => {
+                let apply_ty: Vec<Spanned> = [Token::Punct("(".to_string())]
+                    .into_iter()
+                    .map(|t| Spanned::new(t, accessor_line))
+                    .chain(ty.iter().cloned())
+                    .chain([
+                        Spanned::new(Token::Punct(")".to_string()), accessor_line),
+                        Spanned::new(Token::Punct("->".to_string()), accessor_line),
+                    ])
+                    .chain(ty.iter().cloned())
+                    .collect();
+                accessors.push(accessor_function(
+                    "modify",
+                    name,
+                    Some(("$apply", &apply_ty)),
+                    None,
+                    &modify_body(&body, accessor_line)?,
+                    accessor_line,
+                    false,
+                ));
+            }
             _ => {
                 return Err(SplitError {
                     line: accessor_line,
-                    message: "expected 'get' or 'set'".to_string(),
+                    message: "expected 'get', 'set', '_read' or '_modify'".to_string(),
                 });
             }
         }
@@ -2463,6 +2584,54 @@ mod tests {
         assert_eq!(first(&found[2]), "nonmutating");
         assert_eq!(first(&found[3]), "func");
         assert_eq!(first(&found[4]), "func");
+    }
+
+    #[test]
+    fn a_read_accessor_becomes_a_getter_that_runs_the_code_after_the_yield_first() {
+        let found =
+            items("struct P {\n var x: Int {\n _read {\n print(1)\n yield 5\n print(2)\n }\n }\n}");
+        let names: Vec<&str> = found.iter().map(Item::name).collect();
+        assert_eq!(names, vec!["P", "P.$get_x"]);
+        let words: Vec<String> = found[1]
+            .tokens()
+            .iter()
+            .filter_map(|t| match t.token() {
+                Token::Ident(k) => Some(k.clone()),
+                _ => None,
+            })
+            .collect();
+        assert!(!words.contains(&"yield".to_string()));
+        assert!(words.contains(&"return".to_string()));
+    }
+
+    #[test]
+    fn a_modify_accessor_becomes_a_function_that_applies_a_closure_where_it_yields() {
+        let found = items(
+            "struct P {\n var s = 0\n var x: Int {\n get { return s }\n _modify {\n var t = s\n yield &t\n s = t\n }\n }\n}",
+        );
+        let names: Vec<&str> = found.iter().map(Item::name).collect();
+        assert_eq!(names, vec!["P", "P.$get_x", "P.$modify_x"]);
+        let words: Vec<String> = found[2]
+            .tokens()
+            .iter()
+            .filter_map(|t| match t.token() {
+                Token::Ident(k) => Some(k.clone()),
+                _ => None,
+            })
+            .collect();
+        assert!(!words.contains(&"yield".to_string()));
+        assert!(words.contains(&"$apply".to_string()));
+    }
+
+    #[test]
+    fn a_modify_accessor_needs_a_yield_of_its_own() {
+        assert!(
+            split_items(
+                &lex("struct P {\n var x: Int {\n get { return 1 }\n _modify { print(1) }\n }\n}")
+                    .unwrap()
+            )
+            .is_err()
+        );
     }
 
     #[test]

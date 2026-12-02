@@ -7955,6 +7955,26 @@ fn a_part_of_a_get_only_property_cannot_be_assigned() {
 }
 
 #[test]
+fn a_read_accessor_yields_the_value_and_runs_its_remaining_code() {
+    assert_eq!(
+        run(
+            "class Log {\n  var text = \"\"\n  var backing = 0\n  var x: Int {\n    _read {\n      text += \"r\"\n      yield backing\n      backing += 1\n    }\n  }\n}\nlet l = Log()\nprint(l.x)\nprint(l.x)\nprint(l.x)\nprint(l.text)"
+        ),
+        "0\n1\n2\nrrr\n"
+    );
+}
+
+#[test]
+fn a_modify_accessor_runs_its_code_around_the_change() {
+    assert_eq!(
+        run(
+            "class Cell {\n  var log = \"\"\n  var backing = 0\n  var x: Int {\n    get { return backing }\n    _modify {\n      var temp = backing\n      log += \"[current \" + String(temp) + \"]\"\n      yield &temp\n      log += \"[incoming \" + String(temp) + \"]\"\n      if temp >= backing {\n        backing = temp\n      } else {\n        log += \"[rejected]\"\n      }\n    }\n  }\n}\nlet c = Cell()\nc.x += 5\nc.x -= 10\nc.x = 9\nprint(c.x)\nprint(c.log)"
+        ),
+        "9\n[current 0][incoming 5][current 5][incoming -5][rejected][current 5][incoming 9]\n"
+    );
+}
+
+#[test]
 fn a_member_default_that_is_not_a_literal_needs_a_type_and_labels_stay_in_order() {
     for (source, message) in [
         (

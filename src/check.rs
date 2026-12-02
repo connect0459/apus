@@ -3162,7 +3162,46 @@ impl<'a> FnCx<'a> {
         {
             return Ok(None);
         }
+        let modify_name = format!("$modify_{name}");
+        let modify = sigs.resolve_method(subject.ty(), &modify_name);
         let setter = sigs.resolve_method(subject.ty(), &setter_name);
+        if modify.is_some() && (op.is_some() || setter.is_none()) {
+            if !subject.ty().is_class() && !self.is_mutable_variable(&base) {
+                return Err(CheckError::at(
+                    line,
+                    format!("cannot assign to the property '{name}': its owner is a constant"),
+                ));
+            }
+            let operand = Expr::new(line, ExprKind::Ident("$0".to_string()));
+            let produced = match op {
+                None => value.clone(),
+                Some(op) => Expr::new(
+                    line,
+                    ExprKind::Binary {
+                        op,
+                        lhs: Box::new(operand),
+                        rhs: Box::new(value.clone()),
+                    },
+                ),
+            };
+            let closure = Expr::new(
+                line,
+                ExprKind::Closure(Box::new(ClosureExpr::new(
+                    None,
+                    None,
+                    vec![Stmt::new(line, StmtKind::Return(Some(produced)))],
+                ))),
+            );
+            let call = Expr::new(
+                line,
+                ExprKind::MemberCall {
+                    base: Box::new(base),
+                    name: modify_name,
+                    args: vec![Arg::new(None, closure)],
+                },
+            );
+            return self.expr_stmt(&call).map(Some);
+        }
         if setter.is_none() && !self.property_requirement(subject.ty(), &setter_name) {
             return Err(CheckError::at(
                 line,
