@@ -693,6 +693,7 @@ pub struct Signatures {
     protocols: HashMap<String, ProtocolSig>,
     assoc_types: Vec<(String, String)>,
     inits: HashMap<String, Vec<String>>,
+    overloads: HashMap<String, Vec<String>>,
     primitive_conformances: Vec<(Ty, Vec<String>, u32)>,
     conditional: Vec<Conditional>,
     instances: RefCell<Instances>,
@@ -712,6 +713,7 @@ impl Signatures {
             protocols: standard_protocols(),
             assoc_types: Vec::new(),
             inits: HashMap::new(),
+            overloads: HashMap::new(),
             primitive_conformances: Vec::new(),
             conditional: Vec::new(),
             instances: RefCell::new(Instances::default()),
@@ -2354,6 +2356,14 @@ impl Signatures {
                 format!("duplicate {kind} '{}'", func.name()),
             ));
         }
+        if let (false, None, Some((base, _))) =
+            (func.is_init(), func.owner(), func.name().split_once('('))
+        {
+            self.overloads
+                .entry(base.to_string())
+                .or_default()
+                .push(func.name().to_string());
+        }
         if let (true, Some(owner)) = (func.is_init(), func.owner()) {
             self.inits
                 .entry(owner.to_string())
@@ -2488,6 +2498,10 @@ impl Signatures {
             }
             (false, None) => Ok(()),
         }
+    }
+
+    pub fn overloads(&self, base: &str) -> &[String] {
+        self.overloads.get(base).map_or(&[], Vec::as_slice)
     }
 
     pub fn initializers(&self, owner: &str) -> &[String] {

@@ -217,6 +217,12 @@ fn argument_count_error(line: u32, callee: &str, wanted: usize, args: &[Arg]) ->
     )
 }
 
+enum Choice {
+    Chosen(String, Vec<TExpr>),
+    Tied,
+    Nothing,
+}
+
 fn complete_arguments<'a>(params: &[ParamSig], args: &'a [Arg]) -> std::borrow::Cow<'a, [Arg]> {
     if params
         .iter()
@@ -12719,6 +12725,9 @@ impl<'a> FnCx<'a> {
         if let Some(def) = sigs.struct_def(callee) {
             return self.struct_init(line, def, None, args, expected);
         }
+        if !sigs.overloads(callee).is_empty() {
+            return self.overload_call(line, callee, args, expected, explicit);
+        }
         let sig = sigs
             .func(callee)
             .ok_or_else(|| CheckError::at(line, format!("cannot find function '{callee}'")))?;
@@ -12975,6 +12984,17 @@ impl<'a> FnCx<'a> {
         candidates: &[&String],
         args: &[Arg],
     ) -> CResult<(String, Vec<TExpr>)> {
+        match self.best_candidate(candidates, args)? {
+            Choice::Chosen(name, checked) => Ok((name, checked)),
+            Choice::Tied => Err(CheckError::at(
+                line,
+                format!("ambiguous use of an initializer of '{owner}'"),
+            )),
+            Choice::Nothing => Err(self.no_initializer(line, owner)),
+        }
+    }
+
+    fn best_candidate(&mut self, candidates: &[&String], args: &[Arg]) -> CResult<Choice> {
         let sigs = self.sigs;
         let mut checked = Vec::with_capacity(args.len());
         for (position, arg) in args.iter().enumerate() {
@@ -13009,14 +13029,89 @@ impl<'a> FnCx<'a> {
                 }
             }
         }
-        match best {
-            None => Err(self.no_initializer(line, owner)),
-            Some(_) if tied => Err(CheckError::at(
-                line,
-                format!("ambiguous use of an initializer of '{owner}'"),
-            )),
-            Some((_, name)) => Ok((name.clone(), checked)),
-        }
+        Ok(match best {
+            None => Choice::Nothing,
+            Some(_) if tied => Choice::Tied,
+            Some((_, name)) => Choice::Chosen(name.clone(), checked),
+        })
+    }
+
+    fn overload_call(
+        &mut self,
+        line: u32,
+        base: &str,
+        args: &[Arg],
+        expected: Option<Ty>,
+        explicit: Option<&[TypeRef]>,
+    ) -> CResult<TExpr> {
+        let sigs = self.sigs;
+        let by_labels: Vec<&String> = sigs
+            .overloads(base)
+            .iter()
+            .filter(|name| {
+                sigs.func(name).is_some_and(|sig| {
+                    let completed = complete_arguments(sig.params(), args);
+                    completed.len() == sig.params().len()
+                        && sig
+                            .params()
+                            .iter()
+                            .zip(completed.iter())
+                            .all(|(param, arg)| param.label() == arg.label())
+                })
+            })
+            .collect();
+        let exact: Vec<&String> = by_labels
+            .iter()
+            .copied()
+            .filter(|name| {
+                sigs.func(name)
+                    .is_some_and(|sig| sig.params().len() == args.len())
+            })
+            .collect();
+        let (name, checked) = match (by_labels.as_slice(), exact.as_slice()) {
+            ([], _) => return Err(self.no_overload(line, base)),
+            ([only], _) => {
+                let sig = sigs
+                    .func(only)
+                    .ok_or_else(|| CheckError::at(line, "internal error: unknown overload"))?;
+                (
+                    (*only).clone(),
+                    self.check_arguments(line, only, sig, args)?,
+                )
+            }
+            (_, []) => return Err(self.no_overload(line, base)),
+            (_, several) => match self.best_candidate(several, args)? {
+                Choice::Chosen(name, checked) => (name, checked),
+                Choice::Tied => {
+                    return Err(CheckError::at(line, format!("ambiguous use of '{base}'")));
+                }
+                Choice::Nothing => return Err(self.no_overload(line, base)),
+            },
+        };
+        let sig = sigs
+            .func(&name)
+            .ok_or_else(|| CheckError::at(line, "internal error: unknown overload"))?;
+        let explicit = match explicit {
+            Some(given) => Some(self.explicit_args(line, &name, sig.generics().len(), given)?),
+            None => None,
+        };
+        self.finish_call(line, &name, sig, checked, expected, explicit)
+    }
+
+    fn no_overload(&self, line: u32, base: &str) -> CheckError {
+        let choices: Vec<&str> = self
+            .sigs
+            .overloads(base)
+            .iter()
+            .map(|name| name.strip_prefix(base).unwrap_or(name))
+            .collect();
+        CheckError::at(
+            line,
+            format!(
+                "no overload of '{base}' takes these arguments; the choices are {}",
+                choices.join(", ")
+            ),
+        )
     }
 
     fn initializer_score(&self, sig: &FuncSig, values: &[TExpr]) -> Option<usize> {
@@ -13306,11 +13401,13 @@ mod tests {
 
     fn check_all(src: &str) -> Result<Vec<TFunc>, CheckError> {
         let tokens = lex(src).unwrap();
-        let decls: Vec<Decl> = split_items(&tokens)
-            .unwrap()
-            .iter()
-            .map(|item| parse_item(item.tokens()).unwrap())
-            .collect();
+        let decls: Vec<Decl> = crate::ast::disambiguate_overloads(
+            split_items(&tokens)
+                .unwrap()
+                .iter()
+                .map(|item| parse_item(item.tokens()).unwrap())
+                .collect(),
+        );
         let sigs = Signatures::collect(&decls)?;
         decls
             .iter()
@@ -14308,8 +14405,65 @@ mod tests {
     }
 
     #[test]
-    fn duplicate_function_names_are_rejected() {
+    fn two_functions_with_the_same_labels_and_types_are_a_duplicate() {
         assert!(check_all("func f() { }\nfunc f() { }").is_err());
+        assert!(check_all("func f(_ a: Int) { }\nfunc f(_ b: Int) { }").is_err());
+    }
+
+    #[test]
+    fn a_function_may_be_overloaded_by_its_argument_labels() {
+        check_all(
+            "func f(_ a: Int) -> Int { return a }\nfunc f(by a: Int) -> Int { return a }\nfunc f(_ a: Int, _ b: Int) -> Int { return a + b }\nfunc main() {\n  print(f(1))\n  print(f(by: 2))\n  print(f(1, 2))\n}",
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn a_function_may_be_overloaded_by_its_parameter_types() {
+        check_all(
+            "func f(_ a: Int) -> Int { return a }\nfunc f(_ a: String) -> String { return a }\nfunc main() {\n  let n: Int = f(1)\n  let s: String = f(\"a\")\n}",
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn an_overloaded_call_picks_the_exact_type_over_a_conversion() {
+        check_all(
+            "class C { }\nfunc f(_ a: Any) -> Int { return 1 }\nfunc f(_ c: C) -> Bool { return true }\nfunc main() {\n  let b: Bool = f(C())\n  let n: Int = f(3)\n}",
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn an_overloaded_call_that_matches_no_candidate_is_rejected() {
+        let (_, message) = rejected_at(
+            "func f(_ a: Int) { }\nfunc f(_ a: String) { }\nfunc main() {\n  f(true)\n}",
+        );
+        assert!(message.contains("no overload of 'f'"), "{message}");
+    }
+
+    #[test]
+    fn an_overloaded_call_that_fits_several_candidates_equally_is_ambiguous() {
+        let (_, message) = rejected_at(
+            "func f(_ a: Int, _ b: Any) { }\nfunc f(_ a: Any, _ b: Int) { }\nfunc main() {\n  f(1, 2)\n}",
+        );
+        assert!(message.contains("ambiguous use of 'f'"), "{message}");
+    }
+
+    #[test]
+    fn an_overloaded_call_that_leaves_out_defaulted_arguments_of_several_candidates_is_rejected() {
+        let (_, message) = rejected_at(
+            "func f(_ a: Int, b: Int = 1) { }\nfunc f(_ a: String, b: Int = 1) { }\nfunc main() {\n  f(1)\n}",
+        );
+        assert!(message.contains("no overload of 'f'"), "{message}");
+    }
+
+    #[test]
+    fn overloaded_generic_functions_are_resolved_by_their_labels() {
+        check_all(
+            "func id<T>(_ a: T) -> T { return a }\nfunc id<T>(twice a: T) -> T { return a }\nfunc main() {\n  let n: Int = id(1)\n  let m: Int = id(twice: 2)\n}",
+        )
+        .unwrap();
     }
 
     #[test]

@@ -302,6 +302,19 @@ impl FuncDecl {
         self.top_level
     }
 
+    fn overloadable(&self) -> bool {
+        self.owner.is_none()
+            && !self.top_level
+            && !self.init
+            && !self.deinit
+            && !self.name.starts_with('$')
+    }
+
+    fn named_by_shape(mut self) -> Self {
+        self.name = format!("{}{}", self.name, param_shape(&self.params));
+        self
+    }
+
     pub fn with_owner(mut self, owner: &str) -> Self {
         self.name = if self.init {
             format!("{owner}.{}", init_shape(&self.params))
@@ -374,11 +387,35 @@ impl FuncDecl {
 }
 
 pub fn init_shape(params: &[Param]) -> String {
+    format!("init{}", param_shape(params))
+}
+
+pub fn param_shape(params: &[Param]) -> String {
     let shape: Vec<String> = params
         .iter()
         .map(|p| format!("{}:{}", p.label().unwrap_or("_"), p.ty()))
         .collect();
-    format!("init({})", shape.join(","))
+    format!("({})", shape.join(","))
+}
+
+pub fn disambiguate_overloads(decls: Vec<Decl>) -> Vec<Decl> {
+    let mut counts: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    for decl in &decls {
+        if let Decl::Func(func) = decl
+            && func.overloadable()
+        {
+            *counts.entry(func.name().to_string()).or_default() += 1;
+        }
+    }
+    decls
+        .into_iter()
+        .map(|decl| match decl {
+            Decl::Func(func) if func.overloadable() && counts[func.name()] > 1 => {
+                Decl::Func(func.named_by_shape())
+            }
+            other => other,
+        })
+        .collect()
 }
 
 #[derive(Debug, Clone, PartialEq)]

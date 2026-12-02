@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use std::time::UNIX_EPOCH;
 
-use crate::ast::{Decl, FuncDecl};
+use crate::ast::{Decl, FuncDecl, disambiguate_overloads};
 use crate::cache::Cache;
 use crate::check::{CheckError, Signatures, check_func};
 use crate::codegen::{Backend, CodegenError};
@@ -200,6 +200,7 @@ fn build_on_this_thread(
                 (decl, _) => decl,
             });
         }
+        let decls = disambiguate_overloads(decls);
         let sigs = Signatures::collect(&decls)?;
         let mut top_level: Option<(usize, TFunc)> = None;
         if let Some(index) = items.iter().position(Item::is_top_level)

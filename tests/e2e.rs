@@ -9260,3 +9260,9 @@ fn a_payload_pattern_may_bind_a_variable_that_the_body_changes() {
     let source = "func bump(_ x: Int?) -> Int {\n  switch x {\n  case .some(var v):\n    v += 10\n    return v\n  case .none:\n    return -1\n  }\n}\nfunc main() {\n  print(bump(5))\n  print(bump(nil))\n}";
     assert_eq!(run(source), "15\n-1\n");
 }
+
+#[test]
+fn overloaded_functions_run_the_one_that_matches_the_labels_and_types() {
+    let source = "func show(_ n: Int) -> String { return \"int \" + String(n) }\nfunc show(_ s: String) -> String { return \"string \" + s }\nfunc show(by n: Int) -> String { return \"by \" + String(n) }\nfunc show(_ a: Int, _ b: Int) -> String { return \"sum \" + String(a + b) }\nfunc main() {\n  print(show(1))\n  print(show(\"x\"))\n  print(show(by: 2))\n  print(show(3, 4))\n}";
+    assert_eq!(run(source), "int 1\nstring x\nby 2\nsum 7\n");
+}
