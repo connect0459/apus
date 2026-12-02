@@ -9266,3 +9266,9 @@ fn overloaded_functions_run_the_one_that_matches_the_labels_and_types() {
     let source = "func show(_ n: Int) -> String { return \"int \" + String(n) }\nfunc show(_ s: String) -> String { return \"string \" + s }\nfunc show(by n: Int) -> String { return \"by \" + String(n) }\nfunc show(_ a: Int, _ b: Int) -> String { return \"sum \" + String(a + b) }\nfunc main() {\n  print(show(1))\n  print(show(\"x\"))\n  print(show(by: 2))\n  print(show(3, 4))\n}";
     assert_eq!(run(source), "int 1\nstring x\nby 2\nsum 7\n");
 }
+
+#[test]
+fn a_function_name_may_be_stored_passed_and_called_as_a_value() {
+    let source = "func double(_ x: Int) -> Int { return x * 2 }\nfunc sub(_ a: Int, by b: Int) -> Int { return a - b }\nfunc sub(_ a: String, by b: String) -> String { return a + b }\nfunc apply(_ f: (Int) -> Int, _ x: Int) -> Int { return f(x) }\nfunc main() {\n  let f = double\n  let g: (Int, Int) -> Int = sub\n  let h: (String, String) -> String = sub\n  print(apply(double, 4))\n  print(f(5))\n  print(g(9, 2))\n  print(h(\"a\", \"b\"))\n}";
+    assert_eq!(run(source), "8\n10\n7\nab\n");
+}

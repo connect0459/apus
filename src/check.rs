@@ -8222,6 +8222,85 @@ impl<'a> FnCx<'a> {
         Ok(listed)
     }
 
+    fn function_reference(
+        &mut self,
+        line: u32,
+        name: &str,
+        expected: Option<Ty>,
+    ) -> CResult<Option<TExpr>> {
+        let sigs = self.sigs;
+        let names: Vec<&String> = if sigs.overloads(name).is_empty() {
+            sigs.function_name(name).into_iter().collect()
+        } else {
+            sigs.overloads(name).iter().collect()
+        };
+        let wanted = expected
+            .map(|ty| sigs.unwrapped(ty).unwrap_or(ty))
+            .and_then(|ty| sigs.func_parts(ty));
+        let candidates: Vec<(&String, &FuncSig)> = names
+            .into_iter()
+            .filter_map(|candidate| Some((candidate, sigs.func(candidate)?)))
+            .filter(|(_, sig)| {
+                !sig.has_receiver()
+                    && sig.params().iter().all(|param| !param.is_inout())
+                    && match &wanted {
+                        Some((params, ret)) => {
+                            sig.params().len() == params.len()
+                                && (!sig.generics().is_empty()
+                                    || (sig.ret() == *ret
+                                        && sig
+                                            .params()
+                                            .iter()
+                                            .zip(params)
+                                            .all(|(p, w)| p.ty() == *w)))
+                        }
+                        None => sig.generics().is_empty(),
+                    }
+            })
+            .collect();
+        let (callee, sig) = match candidates.as_slice() {
+            [] if sigs.function_name(name).is_some() || !sigs.overloads(name).is_empty() => {
+                return Err(CheckError::at(
+                    line,
+                    format!("no function '{name}' has the type that is expected here"),
+                ));
+            }
+            [] => return Ok(None),
+            [only] => *only,
+            _ => {
+                return Err(CheckError::at(
+                    line,
+                    format!("ambiguous use of '{name}' as a value"),
+                ));
+            }
+        };
+        let (params, ret) = match wanted {
+            Some(found) => found,
+            None => (sig.params().iter().map(ParamSig::ty).collect(), sig.ret()),
+        };
+        let args: Vec<Arg> = sig
+            .params()
+            .iter()
+            .enumerate()
+            .map(|(index, param)| {
+                Arg::new(
+                    param.label().map(str::to_string),
+                    Expr::new(line, ExprKind::Ident(format!("${index}"))),
+                )
+            })
+            .collect();
+        let call = Expr::new(
+            line,
+            ExprKind::Call {
+                callee: callee.clone(),
+                args,
+            },
+        );
+        let closure = ClosureExpr::new(None, None, vec![Stmt::new(line, StmtKind::Expr(call))]);
+        self.closure_value(line, &closure, Some(params), Some(ret))
+            .map(Some)
+    }
+
     fn closure_value(
         &mut self,
         line: u32,
@@ -11083,6 +11162,11 @@ impl<'a> FnCx<'a> {
                     None if let Some(read) = self.implicit_computed_read(line, name)? => Ok(read),
                     None if self.sigs.func(&format!("$gget_{name}")).is_some() => {
                         self.call(line, &format!("$gget_{name}"), &[], expected)
+                    }
+                    None if let Some(reference) =
+                        self.function_reference(line, name, expected)? =>
+                    {
+                        Ok(reference)
                     }
                     Some((receiver, index, field)) => Ok(TExpr::Field {
                         base: Box::new(TExpr::Local(receiver.local, receiver.ty)),
@@ -14456,6 +14540,58 @@ mod tests {
             "func f(_ a: Int, b: Int = 1) { }\nfunc f(_ a: String, b: Int = 1) { }\nfunc main() {\n  f(1)\n}",
         );
         assert!(message.contains("no overload of 'f'"), "{message}");
+    }
+
+    #[test]
+    fn a_function_name_is_a_value_of_its_function_type() {
+        check_all(
+            "func double(_ x: Int) -> Int { return x * 2 }\nfunc show(_ x: Int) { print(x) }\nfunc apply(_ f: (Int) -> Int, _ x: Int) -> Int { return f(x) }\nfunc main() {\n  let f = double\n  let g: (Int) -> Int = double\n  let h: (Int) -> () = show\n  print(apply(double, 3))\n  print(f(1) + g(2))\n  h(4)\n}",
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn a_function_name_keeps_its_argument_labels_when_it_is_called_through_the_value() {
+        check_all(
+            "func sub(_ a: Int, by b: Int) -> Int { return a - b }\nfunc main() {\n  let f: (Int, Int) -> Int = sub\n  print(f(5, 2))\n}",
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn an_overloaded_function_name_is_chosen_by_the_expected_function_type() {
+        check_all(
+            "func f(_ a: Int) -> Int { return a }\nfunc f(_ a: String) -> String { return a }\nfunc main() {\n  let g: (String) -> String = f\n  let h: (Int) -> Int = f\n  print(g(\"a\"))\n  print(h(1))\n}",
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn a_function_name_without_a_matching_expected_type_is_rejected() {
+        let (_, message) = main_rejected_at("let g: (String) -> String = id\n");
+        assert!(message.contains("cannot find"), "{message}");
+        let (_, message) = rejected_at(
+            "func id(_ a: Int) -> Int { return a }\nfunc main() {\n  let g: (String) -> String = id\n}",
+        );
+        assert!(
+            message.contains("has the type that is expected"),
+            "{message}"
+        );
+        let (_, message) = rejected_at(
+            "func f(_ a: Int) -> Int { return a }\nfunc f(_ a: String) -> String { return a }\nfunc main() {\n  let g = f\n}",
+        );
+        assert!(
+            message.contains("ambiguous use of 'f' as a value"),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn a_generic_function_name_takes_its_type_from_the_expected_type() {
+        check_all(
+            "func id<T>(_ a: T) -> T { return a }\nfunc main() {\n  let g: (Int) -> Int = id\n  print(g(1))\n}",
+        )
+        .unwrap();
     }
 
     #[test]

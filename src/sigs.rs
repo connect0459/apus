@@ -2500,6 +2500,10 @@ impl Signatures {
         }
     }
 
+    pub fn function_name(&self, name: &str) -> Option<&String> {
+        self.funcs.get_key_value(name).map(|(key, _)| key)
+    }
+
     pub fn overloads(&self, base: &str) -> &[String] {
         self.overloads.get(base).map_or(&[], Vec::as_slice)
     }
