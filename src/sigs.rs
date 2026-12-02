@@ -2452,6 +2452,7 @@ impl Signatures {
                 line,
                 format!("'{name}' is marked 'override', but no superclass of '{owner}' has it"),
             )),
+            (false, Some(_)) if name.starts_with("$set_") => Ok(()),
             (false, Some(_)) => Err(CheckError::at(
                 line,
                 format!("'{name}' overrides an inherited method: write 'override'"),

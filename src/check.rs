@@ -2895,9 +2895,16 @@ impl<'a> FnCx<'a> {
             .func(&qualified)
             .ok_or_else(|| CheckError::at(line, format!("'{name}' has no getter")))?;
         let checked = self.check_values(line, sig, &sig.params()[1..], &[], vec![base.clone()])?;
-        Ok(Some(
-            self.finish_call(line, &qualified, sig, checked, None, None)?,
-        ))
+        let call = self.finish_call(line, &qualified, sig, checked, None, None)?;
+        let slot = if base.ty().is_class() && sigs.is_overridden_below(base.ty(), &getter) {
+            sigs.vtable_slot(base.ty(), &getter)
+        } else {
+            None
+        };
+        Ok(Some(match (call, slot) {
+            (TExpr::Call { args, ret, .. }, Some(slot)) => TExpr::VCall { slot, args, ret },
+            (other, _) => other,
+        }))
     }
 
     fn bound_of(&self, ty: Ty) -> Vec<String> {

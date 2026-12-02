@@ -7785,6 +7785,46 @@ fn a_type_parameter_without_a_matching_initializer_requirement_cannot_be_built()
 }
 
 #[test]
+fn a_subclass_overrides_a_computed_property_and_a_base_reference_reads_the_override() {
+    assert_eq!(
+        run(
+            "class A {\n  var base = 10\n  var x: Int {\n    get { return base }\n    set { base = newValue }\n  }\n  var y: Int { return 1 }\n}\nclass B: A {\n  override init() {\n    super.init()\n  }\n  override var x: Int {\n    get { return base * 2 }\n    set { base = newValue + 1 }\n  }\n  override var y: Int { return 2 }\n}\nclass C: A {\n  override init() {\n    super.init()\n  }\n  override var x: Int { return 99 }\n}\nlet a: A = B()\nprint(a.x)\nprint(a.y)\na.x = 5\nprint(a.base)\nprint(a.x)\nlet c = C()\nprint(c.x)\nc.x = 7\nprint(c.base)\nprint(A().x)"
+        ),
+        "20\n2\n6\n12\n99\n7\n10\n"
+    );
+}
+
+#[test]
+fn an_overriding_property_may_add_a_setter_to_a_read_only_one() {
+    assert_eq!(
+        run(
+            "class A {\n  var raw = 1\n  var v: Int { return raw }\n}\nclass B: A {\n  override init() {\n    super.init()\n  }\n  override var v: Int {\n    get { return raw + 1 }\n    set { raw = newValue }\n  }\n}\nlet b = B()\nb.v = 4\nprint(b.v)"
+        ),
+        "5\n"
+    );
+}
+
+#[test]
+fn an_overriding_property_is_checked_against_the_superclass() {
+    for (source, message) in [
+        (
+            "class A {\n  var x: Int { return 1 }\n}\nclass B: A {\n  override var y: Int { return 2 }\n}\nfunc main() {\n}",
+            "override",
+        ),
+        (
+            "class A {\n  var x: Int { return 1 }\n}\nclass B: A {\n  override var x: String { return \"a\" }\n}\nfunc main() {\n}",
+            "signature",
+        ),
+        (
+            "struct S {\n  override var x: Int { return 1 }\n}\nfunc main() {\n}",
+            "override",
+        ),
+    ] {
+        assert!(build_error(source).contains(message), "{source}");
+    }
+}
+
+#[test]
 fn a_member_default_that_is_not_a_literal_needs_a_type_and_labels_stay_in_order() {
     for (source, message) in [
         (

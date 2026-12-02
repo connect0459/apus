@@ -945,6 +945,21 @@ fn extract_members(slice: &mut Vec<Spanned>) -> Result<Vec<Vec<Spanned>>, SplitE
     let mut i = 0;
     while i < slice.len() {
         let token = slice[i].token();
+        let overriding_property = depth == 1
+            && matches!(token, Token::Ident(k) if k == "override")
+            && matches!(slice.get(i + 1).map(Spanned::token), Some(Token::Ident(k)) if k == "var");
+        if overriding_property {
+            let Some(property) = computed_property(slice, i + 1, false, true)? else {
+                return Err(SplitError {
+                    line: slice[i].line(),
+                    message: "'override var' needs accessors or observers".to_string(),
+                });
+            };
+            members.extend(property.accessors);
+            kept.extend(property.kept);
+            i = property.next;
+            continue;
+        }
         if depth == 1 && is_member_start(token) {
             let open = slice[i..]
                 .iter()
@@ -986,7 +1001,7 @@ fn extract_members(slice: &mut Vec<Spanned>) -> Result<Vec<Vec<Spanned>>, SplitE
             && matches!(slice.get(i + 1).map(Spanned::token), Some(Token::Ident(k)) if k == "var");
         if (depth == 1 && matches!(token, Token::Ident(k) if k == "var")) || is_static {
             let at = if is_static { i + 1 } else { i };
-            if let Some(property) = computed_property(slice, at, is_static)? {
+            if let Some(property) = computed_property(slice, at, is_static, false)? {
                 members.extend(property.accessors);
                 kept.extend(property.kept);
                 i = property.next;
@@ -1074,7 +1089,7 @@ fn hoist_static_properties(tokens: &[Spanned]) -> Result<(Vec<Spanned>, Vec<Span
                         tokens.get(i + 1).map(Spanned::token),
                         Some(Token::Ident(w)) if w == "var" || w == "let"
                     ) && matches!(tokens.get(i + 2).map(Spanned::token), Some(Token::Ident(_)));
-                if direct && declares && computed_property(tokens, i + 1, true)?.is_none() {
+                if direct && declares && computed_property(tokens, i + 1, true, false)?.is_none() {
                     let owner = bodies.last().map(|(n, _)| n.clone()).unwrap_or_default();
                     if owner.starts_with('<') {
                         return Err(SplitError {
@@ -1170,14 +1185,19 @@ fn accessor_function(
     result: Option<&[Spanned]>,
     body: &[Spanned],
     line: u32,
+    overriding: bool,
 ) -> Vec<Spanned> {
     let ident = |text: &str| Spanned::new(Token::Ident(text.to_string()), line);
     let punct = |text: &str| Spanned::new(Token::Punct(text.to_string()), line);
-    let mut tokens = vec![
+    let mut tokens = Vec::new();
+    if overriding {
+        tokens.push(ident("override"));
+    }
+    tokens.extend([
         ident("func"),
         ident(&format!("${prefix}_{name}")),
         punct("("),
-    ];
+    ]);
     if let Some((parameter, ty)) = parameter {
         tokens.push(ident("_"));
         tokens.push(ident(parameter));
@@ -1250,6 +1270,7 @@ fn computed_property(
     slice: &[Spanned],
     at: usize,
     is_static: bool,
+    overriding: bool,
 ) -> Result<Option<Property>, SplitError> {
     let line = slice[at].line();
     let Some(Token::Ident(name)) = slice.get(at + 1).map(Spanned::token) else {
@@ -1289,6 +1310,12 @@ fn computed_property(
         _ => None,
     };
     let observed = matches!(first, Some("willSet" | "didSet"));
+    if observed && overriding {
+        return Err(SplitError {
+            line,
+            message: "an observer on an inherited property is not supported yet".to_string(),
+        });
+    }
     if observed && is_static {
         return Err(SplitError {
             line,
@@ -1332,6 +1359,7 @@ fn computed_property(
                 None,
                 &body,
                 accessor_line,
+                false,
             ));
         }
         let kept = slice[at..open].to_vec();
@@ -1359,6 +1387,7 @@ fn computed_property(
                 Some(ty),
                 content,
                 line,
+                overriding,
             )],
             kept: Vec::new(),
             next: close + 1,
@@ -1374,6 +1403,7 @@ fn computed_property(
                 Some(ty),
                 &body,
                 accessor_line,
+                overriding,
             )),
             "set" => {
                 let parameter = parameter.unwrap_or_else(|| "newValue".to_string());
@@ -1384,6 +1414,7 @@ fn computed_property(
                     None,
                     &body,
                     accessor_line,
+                    false,
                 ));
             }
             _ => {
@@ -2097,6 +2128,25 @@ mod tests {
         assert_ne!(
             digest_of("struct Box<T> { var v: T\n func get() -> T { return self.v } }"),
             digest_of("struct Box<T> { var v: T\n func get() -> T { let x = self.v\n return x } }")
+        );
+    }
+
+    #[test]
+    fn an_overriding_computed_property_marks_its_getter_as_overriding() {
+        let found = items(
+            "class B: A {\n var y: Int\n override var x: Int {\n get { return 1 }\n set { y = newValue }\n }\n override var z: Int { return 2 }\n}",
+        );
+        let names: Vec<&str> = found.iter().map(Item::name).collect();
+        assert_eq!(names, vec!["B", "B.$get_x", "B.$set_x", "B.$get_z"]);
+        let starts_with_override = |item: &Item| matches!(item.tokens().first().map(Spanned::token), Some(Token::Ident(k)) if k == "override");
+        assert!(starts_with_override(&found[1]));
+        assert!(!starts_with_override(&found[2]));
+        assert!(starts_with_override(&found[3]));
+        assert!(
+            !found[0]
+                .tokens()
+                .iter()
+                .any(|t| matches!(t.token(), Token::Ident(k) if k == "override"))
         );
     }
 
