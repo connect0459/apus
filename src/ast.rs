@@ -311,7 +311,10 @@ impl FuncDecl {
     }
 
     fn member_overloadable(&self) -> bool {
-        !self.init && !self.deinit && !self.name.starts_with('$') && !self.top_level
+        !self.init
+            && !self.deinit
+            && (!self.name.starts_with('$') || SUBSCRIPT_ACCESSORS.contains(&self.name.as_str()))
+            && !self.top_level
     }
 
     fn member_base(&self) -> Option<String> {
@@ -500,6 +503,11 @@ impl Param {
             default: None,
             variadic: false,
         }
+    }
+
+    pub fn unlabeled(mut self) -> Self {
+        self.label = None;
+        self
     }
 
     pub fn as_variadic(mut self) -> Self {

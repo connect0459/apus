@@ -9461,3 +9461,41 @@ fn a_static_subscript_without_a_setter_is_read_only() {
     );
     assert!(message.contains("get-only"), "{message}");
 }
+
+#[test]
+fn a_protocol_requires_a_subscript_that_a_conformer_provides() {
+    assert_eq!(
+        run(
+            "protocol Indexed {\n  subscript(i: Int) -> Int { get set }\n}\nprotocol Reader {\n  subscript(i: Int) -> Int { get }\n}\nstruct Row: Indexed, Reader {\n  var cells: [Int] = [1, 2, 3]\n  subscript(i: Int) -> Int {\n    get { return cells[i] }\n    set { cells[i] = newValue }\n  }\n}\nfunc bump<T: Indexed>(_ t: inout T) {\n  t[1] += 10\n}\nfunc total(_ r: Reader) -> Int {\n  return r[0] + r[2]\n}\nvar r = Row()\nbump(&r)\nprint(r[1])\nprint(total(r))"
+        ),
+        "12\n4\n"
+    );
+}
+
+#[test]
+fn a_subscript_requirement_may_be_overloaded_and_labeled() {
+    assert_eq!(
+        run(
+            "protocol Lookup {\n  subscript(i: Int) -> String { get }\n  subscript(name n: String) -> Int { get }\n}\nstruct Names: Lookup {\n  subscript(i: Int) -> String { return \"n\\(i)\" }\n  subscript(name n: String) -> Int { return n.count }\n}\nfunc use<T: Lookup>(_ t: T) {\n  print(t[2])\n  print(t[name: \"abc\"])\n}\nuse(Names())"
+        ),
+        "n2\n3\n"
+    );
+}
+
+#[test]
+fn a_type_that_lacks_a_required_subscript_does_not_conform() {
+    let message = build_error(
+        "protocol Indexed {\n  subscript(i: Int) -> Int { get }\n}\nstruct S: Indexed {\n}\nfunc main() { }",
+    );
+    assert!(message.contains("subscript"), "{message}");
+}
+
+#[test]
+fn a_protocol_extension_may_supply_a_subscript() {
+    assert_eq!(
+        run(
+            "protocol Sized {\n  var size: Int { get }\n}\nextension Sized {\n  subscript(i: Int) -> Int {\n    return size + i\n  }\n}\nstruct Box: Sized {\n  var size: Int\n}\nprint(Box(size: 4)[3])"
+        ),
+        "7\n"
+    );
+}

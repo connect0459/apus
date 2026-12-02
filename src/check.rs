@@ -8964,9 +8964,10 @@ impl<'a> FnCx<'a> {
             return true;
         }
         let bound = self.bound_of(ty);
-        !sigs
-            .method_candidates(ty, name, &bound, &self.bounds)
-            .is_empty()
+        self.property_requirement(ty, name)
+            || !sigs
+                .method_candidates(ty, name, &bound, &self.bounds)
+                .is_empty()
     }
 
     fn takes_user_subscript(&mut self, ty: Ty, index: &Expr) -> bool {

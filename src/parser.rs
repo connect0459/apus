@@ -757,6 +757,11 @@ impl Parser<'_> {
                 self.end_of_statement()?;
                 continue;
             }
+            if self.eat_keyword("subscript") {
+                requirements.extend(self.subscript_requirement(requirement_line)?);
+                self.end_of_statement()?;
+                continue;
+            }
             if self.eat_keyword("init") {
                 requirements.push(self.init_requirement(requirement_line)?);
                 self.end_of_statement()?;
@@ -811,6 +816,56 @@ impl Parser<'_> {
             let param = Param::new(None, "newValue".to_string(), ty);
             found.push(
                 FuncDecl::new(line, format!("$set_{name}"), vec![param], None, Vec::new())
+                    .as_mutating(),
+            );
+        }
+        Ok(found)
+    }
+
+    fn subscript_requirement(&mut self, line: u32) -> PResult<Vec<FuncDecl>> {
+        self.expect_punct("(")?;
+        let mut params = Vec::new();
+        while !self.is_punct(")") {
+            if !params.is_empty() {
+                self.expect_punct(",")?;
+            }
+            let single = self.peek_name().is_some()
+                && matches!(self.peek_at(1), Some(Token::Punct(p)) if p == ":");
+            let param = self.param(params.len())?;
+            params.push(if single { param.unlabeled() } else { param });
+        }
+        self.expect_punct(")")?;
+        self.expect_punct("->")?;
+        let ty = self.type_ref()?;
+        self.expect_punct("{")?;
+        let mut readable = false;
+        let mut writable = false;
+        loop {
+            self.eat_keyword("mutating");
+            self.eat_keyword("nonmutating");
+            if self.eat_keyword("get") {
+                readable = true;
+            } else if self.eat_keyword("set") {
+                writable = true;
+            } else {
+                break;
+            }
+        }
+        self.expect_punct("}")?;
+        if !readable {
+            return self.fail("a subscript requirement needs 'get'");
+        }
+        let mut found = vec![FuncDecl::new(
+            line,
+            "$get_subscript".to_string(),
+            params.clone(),
+            Some(ty.clone()),
+            Vec::new(),
+        )];
+        if writable {
+            params.push(Param::new(None, "newValue".to_string(), ty));
+            found.push(
+                FuncDecl::new(line, "$set_subscript".to_string(), params, None, Vec::new())
                     .as_mutating(),
             );
         }
