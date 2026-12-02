@@ -11879,6 +11879,43 @@ impl<'a> FnCx<'a> {
         })
     }
 
+    fn param_init(&mut self, line: u32, ty: Ty, args: &[Arg]) -> CResult<TExpr> {
+        let sigs = self.sigs;
+        let bound = self.bound_of(ty);
+        let found = sigs.init_requirements(&bound).into_iter().find(|(_, r)| {
+            r.params().len() == args.len()
+                && r.params()
+                    .iter()
+                    .zip(args)
+                    .all(|(param, arg)| param.label() == arg.label())
+        });
+        let Some((protocol, requirement)) = found else {
+            return Err(CheckError::at(
+                line,
+                format!(
+                    "{} has no initializer requirement for these arguments: constrain it to a protocol that declares one",
+                    self.name_of(ty)
+                ),
+            ));
+        };
+        let mut checked = Vec::with_capacity(args.len());
+        for (arg, param) in args.iter().zip(requirement.params()) {
+            let wanted = sigs.subst_with(param.ty(), &[ty], &self.scope, &self.rewrites, line)?;
+            if !sigs.has_param(wanted) {
+                self.expected = Some(wanted);
+            }
+            let value = self.value(arg.value())?;
+            checked.push(self.coerce(line, wanted, value)?);
+        }
+        Ok(TExpr::Witness {
+            protocol: protocol.name().to_string(),
+            method: requirement.name().to_string(),
+            self_ty: ty,
+            args: checked,
+            ret: ty,
+        })
+    }
+
     fn parameter_operator(
         &mut self,
         line: u32,
@@ -12182,6 +12219,18 @@ impl<'a> FnCx<'a> {
             let type_args = target.args().to_vec();
             let explicit = (!type_args.is_empty()).then_some(type_args.as_slice());
             return self.call_with(line, target.name(), args, expected, explicit);
+        }
+        if explicit.is_none()
+            && self.lookup(callee, line).is_err()
+            && let Some(ty) = self
+                .scope
+                .iter()
+                .rev()
+                .find(|(name, _)| name == callee)
+                .map(|(_, ty)| *ty)
+                .filter(|ty| ty.is_param_like())
+        {
+            return self.param_init(line, ty, args);
         }
         if matches!(callee, ARRAY | DICTIONARY | SET) {
             return self.collection_init(line, callee, explicit, args, expected);

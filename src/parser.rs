@@ -756,6 +756,11 @@ impl Parser<'_> {
                 self.end_of_statement()?;
                 continue;
             }
+            if self.eat_keyword("init") {
+                requirements.push(self.init_requirement(requirement_line)?);
+                self.end_of_statement()?;
+                continue;
+            }
             let mutating = self.eat_keyword("mutating");
             self.expect_keyword("func")?;
             let requirement = self.requirement(requirement_line)?;
@@ -809,6 +814,23 @@ impl Parser<'_> {
             );
         }
         Ok(found)
+    }
+
+    fn init_requirement(&mut self, line: u32) -> PResult<FuncDecl> {
+        self.expect_punct("(")?;
+        let mut params = Vec::new();
+        while !self.is_punct(")") {
+            if !params.is_empty() {
+                self.expect_punct(",")?;
+            }
+            params.push(self.param(params.len())?);
+        }
+        self.expect_punct(")")?;
+        if self.is_punct("{") {
+            return self.fail("a protocol requirement cannot have a body");
+        }
+        let name = init_shape(&params);
+        Ok(FuncDecl::new(line, name, params, None, Vec::new()).as_init())
     }
 
     fn requirement(&mut self, line: u32) -> PResult<FuncDecl> {
@@ -4314,6 +4336,20 @@ mod tests {
             panic!("expected an enum");
         };
         assert_eq!(e.bound(0), ["P"]);
+    }
+
+    #[test]
+    fn a_protocol_may_require_initializers() {
+        let p = protocol("protocol P {\n  init()\n  init(n: Int, _ s: String)\n  func f()\n}");
+        let names: Vec<&str> = p.requirements().iter().map(FuncDecl::name).collect();
+        assert_eq!(names, ["init()", "init(n:Int,_:String)", "f"]);
+        assert!(p.requirements()[0].is_init());
+        assert!(!p.requirements()[2].is_init());
+    }
+
+    #[test]
+    fn a_protocol_initializer_requirement_has_no_body() {
+        assert!(try_parse("protocol P {\n  init() { }\n}").is_err());
     }
 
     #[test]

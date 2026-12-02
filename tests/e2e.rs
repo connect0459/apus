@@ -7729,6 +7729,62 @@ fn an_overriding_initializer_that_matches_no_initializer_of_the_superclass_is_re
 }
 
 #[test]
+fn a_generic_function_builds_a_value_through_an_initializer_requirement() {
+    assert_eq!(
+        run(
+            "protocol Make {\n  init()\n  init(n: Int)\n  func value() -> Int\n}\nstruct S: Make {\n  var x: Int\n  init() {\n    x = 5\n  }\n  init(n: Int) {\n    x = n\n  }\n  func value() -> Int {\n    return x\n  }\n}\nclass C: Make {\n  var v: Int\n  init() {\n    v = 6\n  }\n  init(n: Int) {\n    v = n * 2\n  }\n  func value() -> Int {\n    return v\n  }\n}\nenum E: Make {\n  case a\n  init() {\n    self = .a\n  }\n  init(n: Int) {\n    self = .a\n  }\n  func value() -> Int {\n    return 7\n  }\n}\nfunc fresh<T: Make>(_ t: T) -> Int {\n  return T().value()\n}\nfunc sized<T: Make>(_ t: T) -> Int {\n  let made = T(n: 4)\n  return made.value()\n}\nprint(fresh(S()))\nprint(fresh(C()))\nprint(fresh(E.a))\nprint(sized(S()))\nprint(sized(C()))\nprint(sized(E.a))"
+        ),
+        "5\n6\n7\n4\n8\n7\n"
+    );
+}
+
+#[test]
+fn an_initializer_requirement_is_met_through_protocol_inheritance_and_a_generic_type() {
+    assert_eq!(
+        run(
+            "protocol Make {\n  init()\n}\nprotocol Named: Make {\n  func name() -> String\n}\nstruct Box<T>: Make {\n  var count = 0\n  init() {\n    count = 3\n  }\n}\nstruct N: Named {\n  init() {\n  }\n  func name() -> String {\n    return \"n\"\n  }\n}\nfunc build<T: Named>(_ t: T) -> String {\n  return T().name()\n}\nfunc count<T: Make>(_ t: T) -> Bool {\n  let x = T()\n  return true\n}\nprint(build(N()))\nprint(count(Box<Int>()))\nprint(Box<String>().count)"
+        ),
+        "n\ntrue\n3\n"
+    );
+}
+
+#[test]
+fn an_initializer_requirement_that_a_conforming_type_lacks_is_rejected() {
+    for (source, message) in [
+        (
+            "protocol P {\n  init()\n}\nstruct S: P {\n  var x = 1\n  init(n: Int) {\n    x = n\n  }\n}\nfunc main() {\n}",
+            "does not implement the requirement",
+        ),
+        (
+            "protocol P {\n  init(n: Int)\n}\nstruct S: P {\n  var x = 1\n  init(n: String) {\n  }\n}\nfunc main() {\n}",
+            "does not implement the requirement",
+        ),
+        (
+            "protocol P {\n  init()\n}\nclass C: P {\n  var x = 1\n}\nfunc main() {\n}",
+            "does not implement the requirement",
+        ),
+    ] {
+        assert!(build_error(source).contains(message), "{source}");
+    }
+}
+
+#[test]
+fn a_type_parameter_without_a_matching_initializer_requirement_cannot_be_built() {
+    for source in [
+        "func make<T>(_ t: T) -> T {\n  return T()\n}\nfunc main() {\n}",
+        "protocol P {\n  init(n: Int)\n}\nfunc make<T: P>(_ t: T) -> T {\n  return T()\n}\nfunc main() {\n}",
+        "protocol P {\n  init(n: Int)\n}\nfunc make<T: P>(_ t: T) -> T {\n  return T(m: 1)\n}\nfunc main() {\n}",
+        "protocol P {\n  init(n: Int)\n}\nfunc make<T: P>(_ t: T) -> T {\n  return T(n: true)\n}\nfunc main() {\n}",
+    ] {
+        let message = build_error(source);
+        assert!(
+            message.contains("initializer requirement") || message.contains("expected"),
+            "{source}: {message}"
+        );
+    }
+}
+
+#[test]
 fn a_member_default_that_is_not_a_literal_needs_a_type_and_labels_stay_in_order() {
     for (source, message) in [
         (

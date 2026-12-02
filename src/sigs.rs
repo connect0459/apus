@@ -1236,7 +1236,11 @@ impl Signatures {
                     variadic: false,
                 });
             }
-            let ret = self.resolve_result(requirement.ret(), &scope, requirement.line())?;
+            let ret = if requirement.is_init() {
+                Ty::Param(0)
+            } else {
+                self.resolve_result(requirement.ret(), &scope, requirement.line())?
+            };
             requirements.push(Requirement {
                 name: requirement.name().to_string(),
                 params,
@@ -1642,6 +1646,49 @@ impl Signatures {
         })
     }
 
+    pub fn protocol_requirement(&self, protocol: &str, name: &str) -> Option<&Requirement> {
+        self.protocols.get(protocol)?.requirement(name)
+    }
+
+    pub fn matching_initializer(&self, ty: Ty, requirement: &Requirement) -> Option<String> {
+        let owner = self.owner_name(ty)?;
+        self.initializers(&owner)
+            .iter()
+            .find(|init| {
+                self.funcs.get(*init).is_some_and(|sig| {
+                    sig.params().len() == requirement.params().len()
+                        && sig
+                            .params()
+                            .iter()
+                            .zip(requirement.params())
+                            .all(|(have, want)| {
+                                have.label() == want.label()
+                                    && self.subst(want.ty(), &[ty], &[], 0).is_ok_and(|wanted| {
+                                        have.ty() == wanted || self.has_param(have.ty())
+                                    })
+                            })
+                })
+            })
+            .cloned()
+    }
+
+    pub fn init_requirements(&self, bound: &[String]) -> Vec<(&ProtocolSig, &Requirement)> {
+        let mut found = Vec::new();
+        for name in self.protocol_closure(bound) {
+            let Some(protocol) = self.protocols.get(name) else {
+                continue;
+            };
+            found.extend(
+                protocol
+                    .requirements()
+                    .iter()
+                    .filter(|r| r.name().starts_with("init("))
+                    .map(|r| (protocol, r)),
+            );
+        }
+        found
+    }
+
     pub fn find_requirement(
         &self,
         bound: &[String],
@@ -1939,6 +1986,26 @@ impl Signatures {
                     ),
                 )
             };
+            if requirement.name().starts_with("init(") {
+                let met =
+                    self.initializers(name).iter().any(|init| {
+                        self.funcs.get(init).is_some_and(|sig| {
+                            sig.params().len() == requirement.params().len()
+                                && sig.params().iter().zip(requirement.params()).all(
+                                    |(have, want)| {
+                                        have.label() == want.label()
+                                            && self
+                                                .subst(want.ty(), &[ty], &[], line)
+                                                .is_ok_and(|wanted| have.ty() == wanted)
+                                    },
+                                )
+                        })
+                    });
+                if !met {
+                    return Err(mismatch("no initializer has these labels and types"));
+                }
+                continue;
+            }
             let own = self.resolve_method(ty, requirement.name());
             if own.is_none()
                 && let Some((_, field)) = self.stored_property(ty, requirement.name())

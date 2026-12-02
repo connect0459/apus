@@ -299,12 +299,7 @@ impl FuncDecl {
 
     pub fn with_owner(mut self, owner: &str) -> Self {
         self.name = if self.init {
-            let shape: Vec<String> = self
-                .params
-                .iter()
-                .map(|p| format!("{}:{}", p.label().unwrap_or("_"), p.ty()))
-                .collect();
-            format!("{owner}.init({})", shape.join(","))
+            format!("{owner}.{}", init_shape(&self.params))
         } else {
             format!("{owner}.{}", self.name)
         };
@@ -370,6 +365,14 @@ impl FuncDecl {
     pub fn body(&self) -> &[Stmt] {
         &self.body
     }
+}
+
+pub fn init_shape(params: &[Param]) -> String {
+    let shape: Vec<String> = params
+        .iter()
+        .map(|p| format!("{}:{}", p.label().unwrap_or("_"), p.ty()))
+        .collect();
+    format!("init({})", shape.join(","))
 }
 
 #[derive(Debug, Clone, PartialEq)]
