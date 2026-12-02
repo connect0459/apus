@@ -126,7 +126,8 @@
     - [x] the nil default of an optional `var` member (see the optional member decision)
     - [x] the bitwise operators `&`, `|`, `^`, `~`, `<<`, `>>` and their assignment forms (see the bitwise decision)
     - [x] `override init` (see the override initializer decision)
-    - [ ] the next round, from the survey of the first errors after M12c: `init()` in a protocol / `override var`, accessor forms, then overloading and subscripts
+    - [x] `init(...)` requirements in a protocol, and `T(...)` on a constrained type parameter (see the initializer requirement decision)
+    - [ ] the next round, from the survey of the first errors after M12c: `override var`, accessor forms, then overloading and subscripts
   - [ ] M12d: diagnostics tests (`-verify`, `expected-error`), after a `check` command exists
 
 ### Plan for M12
@@ -1157,3 +1158,9 @@ After M12b, 57 of the 62 applicable tests fail to build. The line of the first e
 **Leniency.** Swift requires the mark when a subclass initializer repeats a designated initializer of its superclass. This dialect does not: a subclass initializer without the mark keeps compiling, as it did before, so only the opposite mistake (a mark with nothing to override) is an error. This is a false pass for the diagnostics tests of M12d, to be tightened there.
 
 **Consequences.** A subclass still has to declare its own initializer when its superclass declares one (the initializers are not inherited), so a test that relies on an inherited `init()` still fails. `required init` and `convenience` stay ignored modifiers.
+
+### An initializer requirement is a witness without a receiver (2026-12-02)
+
+**Decision.** `protocol P { init(n: Int) }` declares a requirement named after its labels and types, `init(n:Int)` (`ast::init_shape`, the same text that names an initializer after its owner), flagged as an initializer; its result is `Self`. `check_requirements` accepts a conforming type that declares an initializer with the same labels and parameter types (with `Self` replaced by the type); a missing or different one is the usual "does not implement the requirement" error. In a generic body, `T(args)` on a type parameter or an associated type (`param_init`) picks the initializer requirement of the constraints, through protocol inheritance, whose labels equal the argument labels, checks the arguments against its parameter types, and builds `TExpr::Witness` with that name and `Self` as the result. After substitution `resolve_witness` replaces it by a `Witnessed::Call` of the initializer of the concrete type (`matching_initializer`), with the type arguments of a generic type. The typed IR, the key and the backend gain nothing. Initializers are not dispatched through the class tag, so a class gives its own initializer, and a subclass that does not declare one fails when it is substituted, as `required init` would require.
+
+**Consequences.** Several requirements with the same labels and different types resolve to the first one declared. A generic requirement (`init<T>(...)`), a failable requirement (`init?`) and `required` as a mark are not provided (`required` is ignored as a modifier). `T.self`, metatypes and `T.init(...)` are not provided, so `makeOne(Child.self)` of the upstream tests still fails. An extension of `Int`, `Bool` or another builtin cannot declare an initializer (a method of a builtin type cannot be an initializer), so `extension Bool: Initializable { init() { self = true } }` still fails. Runtime tests of this change were written but not run on the Linux host for the reason in the optional member decision; the programs were run with Bool-only output.
