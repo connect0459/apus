@@ -137,7 +137,8 @@
     - [x] variadic, static and parameterless subscripts (`Foo[]`, `Type[i]`, `Type[i] = x`), see the subscript decision
     - [x] subscript requirements in protocols (`subscript(i: Int) -> T { get set }`), through type parameters and protocol values, also overloaded, and subscripts in protocol extensions
     - [x] generic subscripts (`subscript<T: P>(x: T) -> T where ...`), with inference from the arguments
-    - [ ] the next round, from the survey of the first errors after M12c: metatypes
+    - [x] static metatypes: `T.Type`, `X.self`, `X<Int>.self`, `[Int].self`, `(Int, String).self`, `type(of:)`, printing a type, and `t.init(...)` (see the metatype decision)
+    - [ ] the next round, from the survey of the first errors after M12c: dynamic metatypes (`Any.Type`, `type(of:)` of an existential or a class), key paths
   - [ ] M12d: diagnostics tests (`-verify`, `expected-error`), after a `check` command exists
 
 ### Plan for M12
@@ -1242,3 +1243,13 @@ After M12b, 57 of the 62 applicable tests fail to build. The line of the first e
 **Generics.** `subscript<T: P>(...) -> R where ...` moves the type parameter list to both accessor functions and the `where` clause after the parameters (before the setter's body, after the getter's result); the type arguments are inferred, as Swift has no explicit ones for a subscript. Choosing among overloads now scores an exact type 3, a structured generic parameter (`[T]`) 2 and a bare type parameter 1, so `f(Int)` beats `f<T>(T)` and `f<T>([T])` beats `f<T>(T)`; bounds are still not part of the score.
 
 **Consequences.** `x[(1, 2)]` with one tuple parameter reads as two arguments. Static subscripts cannot be overloaded (as static methods), a bare static name inside the type is not found (write `Type.name`), and a write back through a static subscript is not provided. `static` and generic requirements, `override` subscripts, a closure argument to an overloaded method or subscript (its parameters have no expected type while the candidates are scored), two subscripts that differ only by a bound (they share one shape), `_modify` and `?.` writes through a subscript are not provided. Members declared as `var a = [1]` still need a type annotation, which the tests write. The upstream harness gains one test (19 of 62); `multiple_varargs` and `subscripting` stop at other features.
+
+### A metatype is a generic struct with no members, and its name is a synthesized function (2026-12-03)
+
+**Problem.** `T.Type`, `X.self` and `type(of:)` were errors, and the generic machinery (substitution, unification, hashing, instantiation) knows only the types it already has.
+
+**Options.** A new `Ty` variant with its own table, as for function types (every pass that walks types needs a case); a runtime value that points at a type descriptor (needed for `Any.Type` and for `type(of:)` on a class or an existential, and a new part of the backend); a builtin generic struct `$Meta<T>` without members.
+
+**Decision.** The third, for static types only. `$Meta` is registered after the cells, so `Int.Type` (parsed as `$Meta<Int>` after any type, also `T.Type?`) resolves through the ordinary struct path and every generic rule works for it: `func f<T>(_ t: T.Type)` infers `T` from `Int.self`, a member or a local may hold one, and the value is an empty struct (zero words). `X.self` with a type on the left (a name that is not a variable, a nested path, `X<Int>`, `[E]`, `[K: V]`, a tuple type) builds it; `x.self` on a variable is `x`. `type(of: v)` is `$Meta` of the static type of `v`, and `v` is only checked, not evaluated. Printing, interpolation and `String` conversion of a metatype call `$typeName<T>()`, a synthesized function like `$equal` that mono creates per type and that returns the name Swift prints (`Int`, `Box<Int>`, `Array<Int>`, `Dictionary<String, Int>`, `Optional<Int>`, `(Int, String)`). `.init` is accepted after any expression by the parser; the checker takes `t.init(args)` on a metatype as `T(args)` (through the witness for a type parameter, by name for a type with no type arguments) and reports anything else as before.
+
+**Consequences.** A metatype carries no information at run time, so `Any.Type`, `AnyClass`, `type(of:)` of a class instance or of an existential (always the static type), comparing metatypes, a metatype as a dictionary key and `t.staticMethod()` (static methods do not exist yet) are not provided; `X.Type` is not a subtype of `Any.Type`. A nested type argument inside a name prints as the signature table spells it (`Box<[Int]>`). `dependent_reabstraction` now stops at `as X.Type` (a plain `as` coercion), `function_metatypes` at `unsafeBitCast`, `issue-85020` at `Any.Type` and `external_key_path_ref` at key paths, so the harness stays at 19 of 62.
