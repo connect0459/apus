@@ -570,7 +570,16 @@ impl TExpr {
             TExpr::Local(_, ty) => *ty,
             TExpr::Unary { expr, .. } => expr.ty(),
             TExpr::Binary { op, .. } => match op {
-                BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem => Ty::Int,
+                BinOp::Add
+                | BinOp::Sub
+                | BinOp::Mul
+                | BinOp::Div
+                | BinOp::Rem
+                | BinOp::BitAnd
+                | BinOp::BitOr
+                | BinOp::BitXor
+                | BinOp::Shl
+                | BinOp::Shr => Ty::Int,
                 _ => Ty::Bool,
             },
             TExpr::Call { ret, .. }

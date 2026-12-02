@@ -58,6 +58,16 @@ fn resolve_witness(
             };
             Ok(Witnessed::Operator(op))
         }
+        _ if method.starts_with("init(") => {
+            let initializer = sigs
+                .protocol_requirement(protocol, method)
+                .and_then(|requirement| sigs.matching_initializer(self_ty, requirement))
+                .ok_or_else(|| format!("type '{name}' has no initializer '{method}'"))?;
+            Ok(Witnessed::Call {
+                callee: initializer,
+                type_args: sigs.type_arguments(self_ty),
+            })
+        }
         _ => {
             let Some(qualified) = sigs.resolve_method(self_ty, method) else {
                 if sigs.stored_property(self_ty, method).is_some() {

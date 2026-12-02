@@ -107,10 +107,12 @@ impl LexError {
 
 pub const TERNARY: &str = "? ";
 
-const THREE_CHAR_PUNCTS: [&str; 4] = ["..<", "...", "===", "!=="];
-const TWO_CHAR_PUNCTS: [&str; 13] = [
-    "->", "==", "!=", "<=", ">=", "&&", "||", "+=", "-=", "*=", "/=", "%=", "??",
+const THREE_CHAR_PUNCTS: [&str; 5] = ["..<", "...", "===", "!==", "<<="];
+const TWO_CHAR_PUNCTS: [&str; 17] = [
+    "->", "==", "!=", "<=", ">=", "&&", "||", "+=", "-=", "*=", "/=", "%=", "??", "&=", "|=", "^=",
+    "<<",
 ];
+const SPACED_SHIFT_PUNCTS: [&str; 2] = [">>=", ">>"];
 
 fn unicode_escape(chars: &[char], at: usize, line: u32) -> Result<(char, usize), LexError> {
     let bad = |message: &str| LexError {
@@ -582,10 +584,20 @@ fn lex_from(
             });
         } else {
             let rest: String = chars[i..chars.len().min(i + 3)].iter().collect();
-            let matched = THREE_CHAR_PUNCTS
-                .iter()
-                .chain(TWO_CHAR_PUNCTS.iter())
-                .find(|p| rest.starts_with(**p));
+            let spaced_shift = SPACED_SHIFT_PUNCTS.iter().find(|p| {
+                rest.starts_with(**p)
+                    && i > 0
+                    && chars[i - 1].is_whitespace()
+                    && chars
+                        .get(i + p.len())
+                        .is_some_and(|after| after.is_whitespace())
+            });
+            let matched = spaced_shift.or_else(|| {
+                THREE_CHAR_PUNCTS
+                    .iter()
+                    .chain(TWO_CHAR_PUNCTS.iter())
+                    .find(|p| rest.starts_with(**p))
+            });
             let mut text = match matched {
                 Some(p) => p.to_string(),
                 None => c.to_string(),
@@ -855,6 +867,52 @@ mod tests {
     #[test]
     fn unterminated_block_comment_is_an_error() {
         assert!(lex("/* abc").is_err());
+    }
+
+    #[test]
+    fn bitwise_operators_and_their_assignment_forms_are_single_tokens() {
+        assert_eq!(
+            tokens("a & b | c ^ ~d"),
+            vec![
+                ident("a"),
+                punct("&"),
+                ident("b"),
+                punct("|"),
+                ident("c"),
+                punct("^"),
+                punct("~"),
+                ident("d")
+            ]
+        );
+        for text in ["&=", "|=", "^=", "<<=", "<<"] {
+            assert_eq!(
+                tokens(&format!("a {text} b")),
+                vec![ident("a"), punct(text), ident("b")],
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_right_shift_needs_a_space_on_both_sides_so_that_generics_still_close() {
+        assert_eq!(tokens("a >> b"), vec![ident("a"), punct(">>"), ident("b")]);
+        assert_eq!(
+            tokens("a >>= b"),
+            vec![ident("a"), punct(">>="), ident("b")]
+        );
+        assert_eq!(
+            tokens("A<B<C>> x"),
+            vec![
+                ident("A"),
+                punct("<"),
+                ident("B"),
+                punct("<"),
+                ident("C"),
+                punct(">"),
+                punct(">"),
+                ident("x")
+            ]
+        );
     }
 
     #[test]

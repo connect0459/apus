@@ -114,7 +114,7 @@ const IGNORED_ATTRIBUTES: [&str; 13] = [
 
 const ATTRIBUTES_WITH_ARGUMENTS: [&str; 4] = ["inline", "_optimize", "_semantics", "_effects"];
 
-const DECLARATION_WORDS: [&str; 20] = [
+const DECLARATION_WORDS: [&str; 21] = [
     "func",
     "var",
     "let",
@@ -127,6 +127,7 @@ const DECLARATION_WORDS: [&str; 20] = [
     "typealias",
     "extension",
     "mutating",
+    "nonmutating",
     "override",
     "static",
     "subscript",
@@ -682,6 +683,7 @@ pub fn split_items(tokens: &[Spanned]) -> Result<Vec<Item>, SplitError> {
     let nested = hoist_nested_types(&without_modifiers(tokens))?;
     let renamed = rename_operator_functions(&hoist_static_operators(&nested)?)?;
     let (tokens, hoisted) = hoist_static_properties(&renamed)?;
+    let tokens = hoist_global_properties(&tokens)?;
     let tokens = &tokens[..];
     let mut items = Vec::new();
     let mut top_level: Vec<Spanned> = hoisted.clone();
@@ -843,6 +845,8 @@ pub fn split_items(tokens: &[Spanned]) -> Result<Vec<Item>, SplitError> {
             || matches!(owner.as_str(), "Array" | "Dictionary" | "Set");
         items.push(member_item(&owner, member, generic)?);
     }
+    let accessors = stored_accessor_items(&items)?;
+    items.extend(accessors);
     if !top_level.is_empty() {
         let only_hoisted = top_level.len() == hoisted.len();
         let has_main = items
@@ -880,7 +884,10 @@ fn take_statements(
         if depth == 0
             && first_on_line
             && let Token::Ident(word) = token.token()
-            && matches!(word.as_str(), "mutating" | "override" | "init" | "deinit")
+            && matches!(
+                word.as_str(),
+                "mutating" | "nonmutating" | "override" | "init" | "deinit"
+            )
         {
             return Err(SplitError {
                 line: token.line(),
@@ -935,7 +942,7 @@ fn top_level_item(statements: Vec<Spanned>) -> Item {
 }
 
 fn is_member_start(token: &Token) -> bool {
-    matches!(token, Token::Ident(k) if k == "func" || k == "init" || k == "deinit" || k == "mutating" || k == "override")
+    matches!(token, Token::Ident(k) if k == "func" || k == "init" || k == "deinit" || k == "mutating" || k == "nonmutating" || k == "override")
 }
 
 fn extract_members(slice: &mut Vec<Spanned>) -> Result<Vec<Vec<Spanned>>, SplitError> {
@@ -945,6 +952,21 @@ fn extract_members(slice: &mut Vec<Spanned>) -> Result<Vec<Vec<Spanned>>, SplitE
     let mut i = 0;
     while i < slice.len() {
         let token = slice[i].token();
+        let overriding_property = depth == 1
+            && matches!(token, Token::Ident(k) if k == "override")
+            && matches!(slice.get(i + 1).map(Spanned::token), Some(Token::Ident(k)) if k == "var");
+        if overriding_property {
+            let Some(property) = computed_property(slice, i + 1, false, true)? else {
+                return Err(SplitError {
+                    line: slice[i].line(),
+                    message: "'override var' needs accessors or observers".to_string(),
+                });
+            };
+            members.extend(property.accessors);
+            kept.extend(property.kept);
+            i = property.next;
+            continue;
+        }
         if depth == 1 && is_member_start(token) {
             let open = slice[i..]
                 .iter()
@@ -986,7 +1008,7 @@ fn extract_members(slice: &mut Vec<Spanned>) -> Result<Vec<Vec<Spanned>>, SplitE
             && matches!(slice.get(i + 1).map(Spanned::token), Some(Token::Ident(k)) if k == "var");
         if (depth == 1 && matches!(token, Token::Ident(k) if k == "var")) || is_static {
             let at = if is_static { i + 1 } else { i };
-            if let Some(property) = computed_property(slice, at, is_static)? {
+            if let Some(property) = computed_property(slice, at, is_static, false)? {
                 members.extend(property.accessors);
                 kept.extend(property.kept);
                 i = property.next;
@@ -1074,7 +1096,7 @@ fn hoist_static_properties(tokens: &[Spanned]) -> Result<(Vec<Spanned>, Vec<Span
                         tokens.get(i + 1).map(Spanned::token),
                         Some(Token::Ident(w)) if w == "var" || w == "let"
                     ) && matches!(tokens.get(i + 2).map(Spanned::token), Some(Token::Ident(_)));
-                if direct && declares && computed_property(tokens, i + 1, true)?.is_none() {
+                if direct && declares && computed_property(tokens, i + 1, true, false)?.is_none() {
                     let owner = bodies.last().map(|(n, _)| n.clone()).unwrap_or_default();
                     if owner.starts_with('<') {
                         return Err(SplitError {
@@ -1135,6 +1157,51 @@ fn hoist_static_properties(tokens: &[Spanned]) -> Result<(Vec<Spanned>, Vec<Span
     Ok((rewritten, hoisted))
 }
 
+fn hoist_global_properties(tokens: &[Spanned]) -> Result<Vec<Spanned>, SplitError> {
+    let mut kept: Vec<Spanned> = Vec::with_capacity(tokens.len());
+    let mut depth = 0usize;
+    let mut i = 0;
+    while i < tokens.len() {
+        let token = tokens[i].token();
+        match token {
+            Token::Punct(p) if p == "{" || p == "(" || p == "[" => depth += 1,
+            Token::Punct(p) if p == "}" || p == ")" || p == "]" => {
+                depth = depth.saturating_sub(1);
+            }
+            Token::Ident(k) if k == "var" && depth == 0 && starts_declaration(tokens, i) => {
+                if let Some(property) = computed_property(tokens, i, false, false)?
+                    && property.kept.is_empty()
+                {
+                    for mut accessor in property.accessors {
+                        for token in &mut accessor {
+                            if let Token::Ident(name) = token.token()
+                                && let Some(renamed) = global_accessor_name(name)
+                            {
+                                *token = Spanned::new(Token::Ident(renamed), token.line());
+                                break;
+                            }
+                        }
+                        kept.extend(accessor);
+                    }
+                    i = property.next;
+                    continue;
+                }
+            }
+            _ => {}
+        }
+        kept.push(tokens[i].clone());
+        i += 1;
+    }
+    Ok(kept)
+}
+
+fn global_accessor_name(name: &str) -> Option<String> {
+    ["get", "set", "modify"].iter().find_map(|kind| {
+        name.strip_prefix(&format!("${kind}_"))
+            .map(|rest| format!("$g{kind}_{rest}"))
+    })
+}
+
 fn is_punct(token: &Token, text: &str) -> bool {
     matches!(token, Token::Punct(p) if p == text)
 }
@@ -1170,14 +1237,19 @@ fn accessor_function(
     result: Option<&[Spanned]>,
     body: &[Spanned],
     line: u32,
+    overriding: bool,
 ) -> Vec<Spanned> {
     let ident = |text: &str| Spanned::new(Token::Ident(text.to_string()), line);
     let punct = |text: &str| Spanned::new(Token::Punct(text.to_string()), line);
-    let mut tokens = vec![
+    let mut tokens = Vec::new();
+    if overriding {
+        tokens.push(ident("override"));
+    }
+    tokens.extend([
         ident("func"),
         ident(&format!("${prefix}_{name}")),
         punct("("),
-    ];
+    ]);
     if let Some((parameter, ty)) = parameter {
         tokens.push(ident("_"));
         tokens.push(ident(parameter));
@@ -1195,6 +1267,105 @@ fn accessor_function(
     tokens
 }
 
+struct YieldSplit {
+    line: u32,
+    before: Vec<Spanned>,
+    value: Vec<Spanned>,
+    after: Vec<Spanned>,
+}
+
+fn split_at_yield(body: &[Spanned]) -> Option<YieldSplit> {
+    let mut depth = 0usize;
+    for (i, token) in body.iter().enumerate() {
+        match token.token() {
+            Token::Punct(p) if p == "{" || p == "(" || p == "[" => depth += 1,
+            Token::Punct(p) if p == "}" || p == ")" || p == "]" => {
+                depth = depth.saturating_sub(1);
+            }
+            Token::Ident(k) if depth == 0 && k == "yield" => {
+                let end = static_statement_end(body, i);
+                let mut after = body[end..].to_vec();
+                if after.first().is_some_and(|t| is_punct(t.token(), ";")) {
+                    after.remove(0);
+                }
+                return Some(YieldSplit {
+                    line: token.line(),
+                    before: body[..i].to_vec(),
+                    value: body[i + 1..end].to_vec(),
+                    after,
+                });
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn read_getter(body: &[Spanned]) -> Vec<Spanned> {
+    let Some(split) = split_at_yield(body) else {
+        return body
+            .iter()
+            .map(|t| match t.token() {
+                Token::Ident(k) if k == "yield" => {
+                    Spanned::new(Token::Ident("return".into()), t.line())
+                }
+                _ => t.clone(),
+            })
+            .collect();
+    };
+    let ident = |text: &str| Spanned::new(Token::Ident(text.to_string()), split.line);
+    let punct = |text: &str| Spanned::new(Token::Punct(text.to_string()), split.line);
+    let mut out = split.before;
+    if split.after.is_empty() {
+        out.push(ident("return"));
+        out.extend(split.value);
+        return out;
+    }
+    out.extend([ident("let"), ident("$yielded"), punct("=")]);
+    out.extend(split.value);
+    out.push(punct(";"));
+    out.extend(split.after);
+    out.extend([punct(";"), ident("return"), ident("$yielded")]);
+    out
+}
+
+fn modify_body(body: &[Spanned], line: u32) -> Result<Vec<Spanned>, SplitError> {
+    let Some(split) = split_at_yield(body) else {
+        return Err(SplitError {
+            line,
+            message: "a '_modify' accessor needs a 'yield &value' statement of its own".to_string(),
+        });
+    };
+    let ident = |text: &str| Spanned::new(Token::Ident(text.to_string()), split.line);
+    let punct = |text: &str| Spanned::new(Token::Punct(text.to_string()), split.line);
+    let target: Vec<Spanned> = match split.value.split_first() {
+        Some((first, rest)) if is_punct(first.token(), "&") => rest.to_vec(),
+        _ => {
+            return Err(SplitError {
+                line,
+                message: "'_modify' yields an inout value: write 'yield &value'".to_string(),
+            });
+        }
+    };
+    let mut out = split.before;
+    out.extend(target.iter().cloned());
+    out.push(punct("="));
+    out.extend([ident("$apply"), punct("(")]);
+    out.extend(target);
+    out.push(punct(")"));
+    out.push(punct(";"));
+    out.extend(split.after);
+    Ok(out)
+}
+
+fn marked(mut tokens: Vec<Spanned>, modifier: Option<&str>) -> Vec<Spanned> {
+    if let Some(word) = modifier {
+        let line = tokens.first().map_or(1, Spanned::line);
+        tokens.insert(0, Spanned::new(Token::Ident(word.to_string()), line));
+    }
+    tokens
+}
+
 fn literal_type(value: &Spanned) -> Option<Vec<Spanned>> {
     let name = match value.token() {
         Token::Int(_) => "Int",
@@ -1208,14 +1379,24 @@ fn literal_type(value: &Spanned) -> Option<Vec<Spanned>> {
     )])
 }
 
-type AccessorBlock = (String, Option<String>, Vec<Spanned>, u32);
+type AccessorBlock = (String, Option<String>, Vec<Spanned>, u32, Option<String>);
 
 fn accessor_blocks(content: &[Spanned]) -> Result<Vec<AccessorBlock>, SplitError> {
     let mut found = Vec::new();
     let mut pos = 0;
     while pos < content.len() {
         let line = content[pos].line();
-        let Token::Ident(kind) = content[pos].token().clone() else {
+        let mut modifier = None;
+        while let Some(Token::Ident(word)) = content.get(pos).map(Spanned::token)
+            && (word == "mutating" || word == "nonmutating")
+        {
+            modifier = Some(word.clone());
+            pos += 1;
+        }
+        let Some(line) = content.get(pos).map(Spanned::line).or(Some(line)) else {
+            break;
+        };
+        let Some(Token::Ident(kind)) = content.get(pos).map(|t| t.token().clone()) else {
             return Err(SplitError {
                 line,
                 message: "expected an accessor".to_string(),
@@ -1240,8 +1421,232 @@ fn accessor_blocks(content: &[Spanned]) -> Result<Vec<AccessorBlock>, SplitError
             });
         }
         let end = closing_brace(content, pos)?;
-        found.push((kind, parameter, content[pos + 1..end].to_vec(), line));
+        found.push((
+            kind,
+            parameter,
+            content[pos + 1..end].to_vec(),
+            line,
+            modifier,
+        ));
         pos = end + 1;
+    }
+    Ok(found)
+}
+
+fn observing_setter(
+    name: &str,
+    header: &[Spanned],
+    content: &[Spanned],
+    line: u32,
+    next: usize,
+) -> Result<Property, SplitError> {
+    let ty: Vec<Spanned> = match header.first().map(Spanned::token) {
+        Some(Token::Punct(p)) if p == ":" => header[1..].to_vec(),
+        _ => {
+            return Err(SplitError {
+                line,
+                message: format!("give the property '{name}' a type"),
+            });
+        }
+    };
+    let ident = |text: &str| Spanned::new(Token::Ident(text.to_string()), line);
+    let punct = |text: &str| Spanned::new(Token::Punct(text.to_string()), line);
+    let super_property = || vec![ident("super"), punct("."), ident(name)];
+    let old_value = format!("$old_{name}");
+    let mut will: Option<(String, Vec<Spanned>)> = None;
+    let mut did: Option<(String, Vec<Spanned>)> = None;
+    for (kind, parameter, body, accessor_line, _) in accessor_blocks(content)? {
+        match kind.as_str() {
+            "willSet" => {
+                will = Some((parameter.unwrap_or_else(|| "newValue".to_string()), body));
+            }
+            "didSet" => {
+                did = Some((parameter.unwrap_or_else(|| "oldValue".to_string()), body));
+            }
+            _ => {
+                return Err(SplitError {
+                    line: accessor_line,
+                    message: "expected 'willSet' or 'didSet'".to_string(),
+                });
+            }
+        }
+    }
+    let mut body: Vec<Spanned> = Vec::new();
+    if let Some((parameter, observer)) = &will {
+        body.extend([ident("do"), punct("{")]);
+        if parameter != "newValue" {
+            body.extend([
+                ident("let"),
+                ident(parameter),
+                punct("="),
+                ident("newValue"),
+                punct(";"),
+            ]);
+        }
+        body.extend(observer.iter().cloned());
+        body.push(punct("}"));
+        body.push(punct(";"));
+    }
+    if did.is_some() {
+        body.extend([ident("let"), ident(&old_value), punct("=")]);
+        body.extend(super_property());
+        body.push(punct(";"));
+    }
+    body.extend(super_property());
+    body.extend([punct("="), ident("newValue"), punct(";")]);
+    if let Some((parameter, observer)) = &did {
+        body.extend([
+            ident("do"),
+            punct("{"),
+            ident("let"),
+            ident(parameter),
+            punct("="),
+            ident(&old_value),
+            punct(";"),
+        ]);
+        body.extend(observer.iter().cloned());
+        body.push(punct("}"));
+    }
+    Ok(Property {
+        accessors: vec![accessor_function(
+            "set",
+            name,
+            Some(("newValue", &ty)),
+            None,
+            &body,
+            line,
+            true,
+        )],
+        kept: Vec::new(),
+        next,
+    })
+}
+
+fn stored_type(tokens: &[Spanned], name: &str) -> Option<Vec<Spanned>> {
+    let mut depth = 0usize;
+    for (i, token) in tokens.iter().enumerate() {
+        match token.token() {
+            Token::Punct(p) if p == "{" => depth += 1,
+            Token::Punct(p) if p == "}" => depth = depth.saturating_sub(1),
+            Token::Ident(k)
+                if depth == 1
+                    && k == "var"
+                    && matches!(tokens.get(i + 1).map(Spanned::token), Some(Token::Ident(n)) if n == name) =>
+            {
+                let line = tokens[i].line();
+                return match tokens.get(i + 2).map(Spanned::token) {
+                    Some(Token::Punct(p)) if p == ":" => Some(
+                        tokens[i + 3..]
+                            .iter()
+                            .take_while(|t| {
+                                t.line() == line
+                                    && !is_punct(t.token(), "=")
+                                    && !is_punct(t.token(), ";")
+                                    && !is_punct(t.token(), "}")
+                            })
+                            .cloned()
+                            .collect(),
+                    ),
+                    Some(Token::Punct(p)) if p == "=" => tokens.get(i + 3).and_then(literal_type),
+                    _ => None,
+                };
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn superclass_name(tokens: &[Spanned]) -> Option<String> {
+    match (
+        tokens.get(2).map(Spanned::token),
+        tokens.get(3).map(Spanned::token),
+    ) {
+        (Some(Token::Punct(p)), Some(Token::Ident(parent))) if p == ":" => Some(parent.clone()),
+        _ => None,
+    }
+}
+
+fn stored_accessor_items(items: &[Item]) -> Result<Vec<Item>, SplitError> {
+    let class = |name: &str| {
+        items.iter().find(|item| {
+            item.kind == ItemKind::Struct
+                && item.name == name
+                && matches!(item.tokens.first().map(Spanned::token), Some(Token::Ident(k)) if k == "class")
+        })
+    };
+    let mut made: Vec<(String, String)> = Vec::new();
+    let mut found = Vec::new();
+    for item in items {
+        let (Some(owner), ItemKind::Method) = (item.owner.as_deref(), item.kind) else {
+            continue;
+        };
+        let overriding = matches!(item.tokens.first().map(Spanned::token), Some(Token::Ident(k)) if k == "override");
+        let local = item
+            .name
+            .strip_prefix(owner)
+            .and_then(|n| n.strip_prefix('.'));
+        let Some(property) = local
+            .filter(|_| overriding)
+            .and_then(|n| n.strip_prefix("$get_").or_else(|| n.strip_prefix("$set_")))
+        else {
+            continue;
+        };
+        let mut current = class(owner).and_then(|c| superclass_name(&c.tokens));
+        let mut steps = 0;
+        while let Some(name) = current {
+            steps += 1;
+            if steps > items.len() {
+                break;
+            }
+            let getter = format!("{name}.$get_{property}");
+            if items.iter().any(|i| i.name == getter) {
+                break;
+            }
+            let Some(parent) = class(&name) else { break };
+            let Some(ty) = stored_type(&parent.tokens, property) else {
+                current = superclass_name(&parent.tokens);
+                continue;
+            };
+            if matches!(parent.tokens.get(2).map(Spanned::token), Some(Token::Punct(p)) if p == "<")
+            {
+                return Err(SplitError {
+                    line: item.tokens[0].line(),
+                    message: "a stored property of a generic class cannot be overridden yet"
+                        .to_string(),
+                });
+            }
+            if !made.iter().any(|(c, p)| c == &name && p == property) {
+                let line = item.tokens[0].line();
+                let ident = |text: &str| Spanned::new(Token::Ident(text.to_string()), line);
+                let read = [ident("return"), ident(property)];
+                found.push(member_item(
+                    &name,
+                    accessor_function("get", property, None, Some(&ty), &read, line, false),
+                    false,
+                )?);
+                let write = [
+                    ident(property),
+                    Spanned::new(Token::Punct("=".to_string()), line),
+                    ident("newValue"),
+                ];
+                found.push(member_item(
+                    &name,
+                    accessor_function(
+                        "set",
+                        property,
+                        Some(("newValue", &ty)),
+                        None,
+                        &write,
+                        line,
+                        false,
+                    ),
+                    false,
+                )?);
+                made.push((name.clone(), property.to_string()));
+            }
+            break;
+        }
     }
     Ok(found)
 }
@@ -1250,6 +1655,7 @@ fn computed_property(
     slice: &[Spanned],
     at: usize,
     is_static: bool,
+    overriding: bool,
 ) -> Result<Option<Property>, SplitError> {
     let line = slice[at].line();
     let Some(Token::Ident(name)) = slice.get(at + 1).map(Spanned::token) else {
@@ -1284,11 +1690,18 @@ fn computed_property(
     let close = closing_brace(slice, open)?;
     let header = &slice[at + 2..open];
     let content = &slice[open + 1..close];
-    let first = match content.first().map(Spanned::token) {
+    let first = match content
+        .iter()
+        .map(Spanned::token)
+        .find(|t| !matches!(t, Token::Ident(w) if w == "mutating" || w == "nonmutating"))
+    {
         Some(Token::Ident(w)) => Some(w.as_str()),
         _ => None,
     };
     let observed = matches!(first, Some("willSet" | "didSet"));
+    if observed && overriding {
+        return observing_setter(name, header, content, line, close + 1).map(Some);
+    }
     if observed && is_static {
         return Err(SplitError {
             line,
@@ -1313,7 +1726,7 @@ fn computed_property(
             },
         };
         let mut accessors = Vec::new();
-        for (kind, parameter, body, accessor_line) in accessor_blocks(content)? {
+        for (kind, parameter, body, accessor_line, _) in accessor_blocks(content)? {
             let (prefix, default_name) = match kind.as_str() {
                 "willSet" => ("willSet", "newValue"),
                 "didSet" => ("didSet", "oldValue"),
@@ -1332,6 +1745,7 @@ fn computed_property(
                 None,
                 &body,
                 accessor_line,
+                false,
             ));
         }
         let kept = slice[at..open].to_vec();
@@ -1350,7 +1764,7 @@ fn computed_property(
     } else {
         ("get", "set")
     };
-    if !matches!(first, Some("get" | "set")) {
+    if !matches!(first, Some("get" | "set" | "_read" | "_modify")) {
         return Ok(Some(Property {
             accessors: vec![accessor_function(
                 getter,
@@ -1359,37 +1773,76 @@ fn computed_property(
                 Some(ty),
                 content,
                 line,
+                overriding,
             )],
             kept: Vec::new(),
             next: close + 1,
         }));
     }
     let mut accessors = Vec::new();
-    for (kind, parameter, body, accessor_line) in accessor_blocks(content)? {
+    for (kind, parameter, body, accessor_line, modifier) in accessor_blocks(content)? {
         match kind.as_str() {
-            "get" => accessors.push(accessor_function(
+            "get" => accessors.push(marked(
+                accessor_function(
+                    getter,
+                    name,
+                    None,
+                    Some(ty),
+                    &body,
+                    accessor_line,
+                    overriding,
+                ),
+                modifier.as_deref().filter(|_| !overriding),
+            )),
+            "set" => {
+                let parameter = parameter.unwrap_or_else(|| "newValue".to_string());
+                accessors.push(marked(
+                    accessor_function(
+                        setter,
+                        name,
+                        Some((&parameter, ty)),
+                        None,
+                        &body,
+                        accessor_line,
+                        false,
+                    ),
+                    modifier.as_deref().filter(|m| *m == "nonmutating"),
+                ));
+            }
+            "_read" => accessors.push(accessor_function(
                 getter,
                 name,
                 None,
                 Some(ty),
-                &body,
+                &read_getter(&body),
                 accessor_line,
+                overriding,
             )),
-            "set" => {
-                let parameter = parameter.unwrap_or_else(|| "newValue".to_string());
+            "_modify" if !is_static => {
+                let apply_ty: Vec<Spanned> = [Token::Punct("(".to_string())]
+                    .into_iter()
+                    .map(|t| Spanned::new(t, accessor_line))
+                    .chain(ty.iter().cloned())
+                    .chain([
+                        Spanned::new(Token::Punct(")".to_string()), accessor_line),
+                        Spanned::new(Token::Punct("->".to_string()), accessor_line),
+                    ])
+                    .chain(ty.iter().cloned())
+                    .collect();
                 accessors.push(accessor_function(
-                    setter,
+                    "modify",
                     name,
-                    Some((&parameter, ty)),
+                    Some(("$apply", &apply_ty)),
                     None,
-                    &body,
+                    &modify_body(&body, accessor_line)?,
                     accessor_line,
+                    false,
                 ));
             }
             _ => {
                 return Err(SplitError {
                     line: accessor_line,
-                    message: "expected 'get' or 'set'".to_string(),
+                    message: "expected 'get', 'set', '_read' or '_modify'".to_string(),
                 });
             }
         }
@@ -1404,7 +1857,7 @@ fn computed_property(
 fn modifier_count(member: &[Spanned]) -> usize {
     member
         .iter()
-        .take_while(|t| matches!(t.token(), Token::Ident(k) if k == "mutating" || k == "override"))
+        .take_while(|t| matches!(t.token(), Token::Ident(k) if k == "mutating" || k == "nonmutating" || k == "override"))
         .count()
 }
 
@@ -2098,6 +2551,158 @@ mod tests {
             digest_of("struct Box<T> { var v: T\n func get() -> T { return self.v } }"),
             digest_of("struct Box<T> { var v: T\n func get() -> T { let x = self.v\n return x } }")
         );
+    }
+
+    #[test]
+    fn an_overriding_computed_property_marks_its_getter_as_overriding() {
+        let found = items(
+            "class B: A {\n var y: Int\n override var x: Int {\n get { return 1 }\n set { y = newValue }\n }\n override var z: Int { return 2 }\n}",
+        );
+        let names: Vec<&str> = found.iter().map(Item::name).collect();
+        assert_eq!(names, vec!["B", "B.$get_x", "B.$set_x", "B.$get_z"]);
+        let starts_with_override = |item: &Item| matches!(item.tokens().first().map(Spanned::token), Some(Token::Ident(k)) if k == "override");
+        assert!(starts_with_override(&found[1]));
+        assert!(!starts_with_override(&found[2]));
+        assert!(starts_with_override(&found[3]));
+        assert!(
+            !found[0]
+                .tokens()
+                .iter()
+                .any(|t| matches!(t.token(), Token::Ident(k) if k == "override"))
+        );
+    }
+
+    #[test]
+    fn an_observer_on_an_inherited_property_becomes_an_overriding_setter() {
+        let found = items(
+            "class B: A {\n override var y: String {\n willSet { print(newValue) }\n didSet(old) { print(old) }\n }\n}",
+        );
+        let names: Vec<&str> = found.iter().map(Item::name).collect();
+        assert_eq!(names, vec!["B", "B.$set_y"]);
+        let words: Vec<String> = found[1]
+            .tokens()
+            .iter()
+            .filter_map(|t| match t.token() {
+                Token::Ident(k) => Some(k.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(&words[..3], ["override", "func", "$set_y"]);
+        assert!(words.contains(&"super".to_string()));
+    }
+
+    #[test]
+    fn a_stored_property_that_a_subclass_overrides_gets_accessor_items() {
+        let found = items(
+            "class A {\n var x = 1\n var other: Int = 2\n}\nclass B: A {\n override var x: Int {\n didSet { print(1) }\n }\n}",
+        );
+        let names: Vec<&str> = found.iter().map(Item::name).collect();
+        assert_eq!(names, vec!["A", "B", "B.$set_x", "A.$get_x", "A.$set_x"]);
+    }
+
+    #[test]
+    fn a_computed_property_in_between_needs_no_accessor_items() {
+        let found = items(
+            "class A {\n var x: Int { return 1 }\n}\nclass B: A {\n override var x: Int { return 2 }\n}\nclass C: B {\n override var x: Int { return 3 }\n}",
+        );
+        let names: Vec<&str> = found.iter().map(Item::name).collect();
+        assert_eq!(
+            names,
+            vec!["A", "A.$get_x", "B", "B.$get_x", "C", "C.$get_x"]
+        );
+    }
+
+    #[test]
+    fn a_mutating_or_nonmutating_mark_on_an_accessor_is_kept_on_its_item() {
+        let found = items(
+            "struct P {\n var x: Int {\n mutating get { return 1 }\n nonmutating set { }\n }\n var y: Int {\n get { return 1 }\n mutating\n set { }\n }\n}",
+        );
+        let names: Vec<&str> = found.iter().map(Item::name).collect();
+        assert_eq!(
+            names,
+            vec!["P", "P.$get_x", "P.$set_x", "P.$get_y", "P.$set_y"]
+        );
+        let first = |item: &Item| match item.tokens().first().map(Spanned::token) {
+            Some(Token::Ident(k)) => k.clone(),
+            _ => String::new(),
+        };
+        assert_eq!(first(&found[1]), "mutating");
+        assert_eq!(first(&found[2]), "nonmutating");
+        assert_eq!(first(&found[3]), "func");
+        assert_eq!(first(&found[4]), "func");
+    }
+
+    #[test]
+    fn a_read_accessor_becomes_a_getter_that_runs_the_code_after_the_yield_first() {
+        let found =
+            items("struct P {\n var x: Int {\n _read {\n print(1)\n yield 5\n print(2)\n }\n }\n}");
+        let names: Vec<&str> = found.iter().map(Item::name).collect();
+        assert_eq!(names, vec!["P", "P.$get_x"]);
+        let words: Vec<String> = found[1]
+            .tokens()
+            .iter()
+            .filter_map(|t| match t.token() {
+                Token::Ident(k) => Some(k.clone()),
+                _ => None,
+            })
+            .collect();
+        assert!(!words.contains(&"yield".to_string()));
+        assert!(words.contains(&"return".to_string()));
+    }
+
+    #[test]
+    fn a_modify_accessor_becomes_a_function_that_applies_a_closure_where_it_yields() {
+        let found = items(
+            "struct P {\n var s = 0\n var x: Int {\n get { return s }\n _modify {\n var t = s\n yield &t\n s = t\n }\n }\n}",
+        );
+        let names: Vec<&str> = found.iter().map(Item::name).collect();
+        assert_eq!(names, vec!["P", "P.$get_x", "P.$modify_x"]);
+        let words: Vec<String> = found[2]
+            .tokens()
+            .iter()
+            .filter_map(|t| match t.token() {
+                Token::Ident(k) => Some(k.clone()),
+                _ => None,
+            })
+            .collect();
+        assert!(!words.contains(&"yield".to_string()));
+        assert!(words.contains(&"$apply".to_string()));
+    }
+
+    #[test]
+    fn a_modify_accessor_needs_a_yield_of_its_own() {
+        assert!(
+            split_items(
+                &lex("struct P {\n var x: Int {\n get { return 1 }\n _modify { print(1) }\n }\n}")
+                    .unwrap()
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn a_computed_variable_at_the_top_level_becomes_functions_of_its_own() {
+        let found = items(
+            "var base = 1\nvar twice: Int {\n get { return base * 2 }\n set { base = newValue / 2 }\n}\nvar three: Int { return 3 }\nfunc main() { }",
+        );
+        let names: Vec<&str> = found.iter().map(Item::name).collect();
+        assert!(names.contains(&"$gget_twice"), "{names:?}");
+        assert!(names.contains(&"$gset_twice"), "{names:?}");
+        assert!(names.contains(&"$gget_three"), "{names:?}");
+        let top = found.iter().find(|i| i.is_top_level()).unwrap();
+        assert!(
+            !top.tokens()
+                .iter()
+                .any(|t| matches!(t.token(), Token::Ident(k) if k == "twice" || k == "three"))
+        );
+    }
+
+    #[test]
+    fn a_variable_with_a_value_or_inside_a_function_stays_where_it_is() {
+        let found = items(
+            "var a: Int = 1\nvar f: (Int) -> Int = { $0 + 1 }\nfunc main() {\n var inner: Int { return 1 }\n}",
+        );
+        assert!(found.iter().all(|i| !i.name().starts_with("$g")));
     }
 
     #[test]

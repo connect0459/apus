@@ -1236,7 +1236,11 @@ impl Signatures {
                     variadic: false,
                 });
             }
-            let ret = self.resolve_result(requirement.ret(), &scope, requirement.line())?;
+            let ret = if requirement.is_init() {
+                Ty::Param(0)
+            } else {
+                self.resolve_result(requirement.ret(), &scope, requirement.line())?
+            };
             requirements.push(Requirement {
                 name: requirement.name().to_string(),
                 params,
@@ -1642,6 +1646,49 @@ impl Signatures {
         })
     }
 
+    pub fn protocol_requirement(&self, protocol: &str, name: &str) -> Option<&Requirement> {
+        self.protocols.get(protocol)?.requirement(name)
+    }
+
+    pub fn matching_initializer(&self, ty: Ty, requirement: &Requirement) -> Option<String> {
+        let owner = self.owner_name(ty)?;
+        self.initializers(&owner)
+            .iter()
+            .find(|init| {
+                self.funcs.get(*init).is_some_and(|sig| {
+                    sig.params().len() == requirement.params().len()
+                        && sig
+                            .params()
+                            .iter()
+                            .zip(requirement.params())
+                            .all(|(have, want)| {
+                                have.label() == want.label()
+                                    && self.subst(want.ty(), &[ty], &[], 0).is_ok_and(|wanted| {
+                                        have.ty() == wanted || self.has_param(have.ty())
+                                    })
+                            })
+                })
+            })
+            .cloned()
+    }
+
+    pub fn init_requirements(&self, bound: &[String]) -> Vec<(&ProtocolSig, &Requirement)> {
+        let mut found = Vec::new();
+        for name in self.protocol_closure(bound) {
+            let Some(protocol) = self.protocols.get(name) else {
+                continue;
+            };
+            found.extend(
+                protocol
+                    .requirements()
+                    .iter()
+                    .filter(|r| r.name().starts_with("init("))
+                    .map(|r| (protocol, r)),
+            );
+        }
+        found
+    }
+
     pub fn find_requirement(
         &self,
         bound: &[String],
@@ -1939,6 +1986,26 @@ impl Signatures {
                     ),
                 )
             };
+            if requirement.name().starts_with("init(") {
+                let met =
+                    self.initializers(name).iter().any(|init| {
+                        self.funcs.get(init).is_some_and(|sig| {
+                            sig.params().len() == requirement.params().len()
+                                && sig.params().iter().zip(requirement.params()).all(
+                                    |(have, want)| {
+                                        have.label() == want.label()
+                                            && self
+                                                .subst(want.ty(), &[ty], &[], line)
+                                                .is_ok_and(|wanted| have.ty() == wanted)
+                                    },
+                                )
+                        })
+                    });
+                if !met {
+                    return Err(mismatch("no initializer has these labels and types"));
+                }
+                continue;
+            }
             let own = self.resolve_method(ty, requirement.name());
             if own.is_none()
                 && let Some((_, field)) = self.stored_property(ty, requirement.name())
@@ -2296,7 +2363,67 @@ impl Signatures {
         Ok(())
     }
 
+    fn check_init_override(&self, func: &FuncDecl, owner: &str) -> CResult<()> {
+        let line = func.line();
+        let (ty, _) = self.member_owner(func, owner)?;
+        if !ty.is_class() {
+            return Err(CheckError::at(
+                line,
+                format!("'override' applies only to initializers of a class, not of '{owner}'"),
+            ));
+        }
+        let Some(parent) = self.superclass(ty) else {
+            return Err(CheckError::at(
+                line,
+                format!("'init' is marked 'override', but '{owner}' has no superclass"),
+            ));
+        };
+        let Some(mine) = self.funcs.get(func.name()) else {
+            return Ok(());
+        };
+        let mut current = Some(parent);
+        let mut inherited = false;
+        while let Some(candidate) = current {
+            let Some(name) = self.owner_name(candidate) else {
+                break;
+            };
+            if self.has_init(&name) {
+                let args = self.type_arguments(candidate);
+                let seen = |ty: Ty| self.subst(ty, &args, &[], line).unwrap_or(ty);
+                inherited = self.initializers(&name).iter().any(|init| {
+                    self.funcs.get(init).is_some_and(|theirs| {
+                        mine.params.len() == theirs.params.len()
+                            && mine
+                                .params
+                                .iter()
+                                .zip(&theirs.params)
+                                .all(|(a, b)| a.ty == seen(b.ty) && a.label == b.label)
+                    })
+                });
+                break;
+            }
+            current = self.superclass(candidate);
+            inherited = mine.params.is_empty() && current.is_none();
+        }
+        if inherited {
+            Ok(())
+        } else {
+            Err(CheckError::at(
+                line,
+                format!(
+                    "'init' is marked 'override', but no initializer of a superclass of '{owner}' has these parameters"
+                ),
+            ))
+        }
+    }
+
     fn check_override(&self, func: &FuncDecl) -> CResult<()> {
+        if func.is_init()
+            && func.is_override()
+            && let Some(owner) = func.owner()
+        {
+            return self.check_init_override(func, owner);
+        }
         let Some(owner) = func
             .owner()
             .filter(|_| !func.is_init() && !func.is_deinit())
@@ -2325,6 +2452,7 @@ impl Signatures {
                 line,
                 format!("'{name}' is marked 'override', but no superclass of '{owner}' has it"),
             )),
+            (false, Some(_)) if name.starts_with("$set_") => Ok(()),
             (false, Some(_)) => Err(CheckError::at(
                 line,
                 format!("'{name}' overrides an inherited method: write 'override'"),

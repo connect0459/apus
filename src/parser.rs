@@ -21,7 +21,7 @@ impl ParseError {
 
 type PResult<T> = Result<T, ParseError>;
 
-const KEYWORDS: [&str; 38] = [
+const KEYWORDS: [&str; 39] = [
     "throws",
     "throw",
     "try",
@@ -34,6 +34,7 @@ const KEYWORDS: [&str; 38] = [
     "enum",
     "init",
     "mutating",
+    "nonmutating",
     "override",
     "deinit",
     "unowned",
@@ -81,7 +82,7 @@ struct Level {
     kind: LevelKind,
 }
 
-const BUILTIN_LEVELS: [Level; 8] = [
+const BUILTIN_LEVELS: [Level; 9] = [
     Level {
         rank: 1000,
         kind: LevelKind::Ops(0),
@@ -113,6 +114,10 @@ const BUILTIN_LEVELS: [Level; 8] = [
     Level {
         rank: 8000,
         kind: LevelKind::Ops(4),
+    },
+    Level {
+        rank: 9000,
+        kind: LevelKind::Ops(5),
     },
 ];
 
@@ -163,7 +168,7 @@ fn levels_for(tokens: &[Spanned]) -> Vec<Level> {
     levels
 }
 
-const BINARY_LEVELS: [&[(&str, BinOp)]; 5] = [
+const BINARY_LEVELS: [&[(&str, BinOp)]; 6] = [
     &[("||", BinOp::Or)],
     &[("&&", BinOp::And)],
     &[
@@ -176,17 +181,33 @@ const BINARY_LEVELS: [&[(&str, BinOp)]; 5] = [
         ("<", BinOp::Lt),
         (">", BinOp::Gt),
     ],
-    &[("+", BinOp::Add), ("-", BinOp::Sub)],
-    &[("*", BinOp::Mul), ("/", BinOp::Div), ("%", BinOp::Rem)],
+    &[
+        ("+", BinOp::Add),
+        ("-", BinOp::Sub),
+        ("|", BinOp::BitOr),
+        ("^", BinOp::BitXor),
+    ],
+    &[
+        ("*", BinOp::Mul),
+        ("/", BinOp::Div),
+        ("%", BinOp::Rem),
+        ("&", BinOp::BitAnd),
+    ],
+    &[("<<", BinOp::Shl), (">>", BinOp::Shr)],
 ];
 
-const ASSIGN_OPS: [(&str, Option<BinOp>); 6] = [
+const ASSIGN_OPS: [(&str, Option<BinOp>); 11] = [
     ("=", None),
     ("+=", Some(BinOp::Add)),
     ("-=", Some(BinOp::Sub)),
     ("*=", Some(BinOp::Mul)),
     ("/=", Some(BinOp::Div)),
     ("%=", Some(BinOp::Rem)),
+    ("&=", Some(BinOp::BitAnd)),
+    ("|=", Some(BinOp::BitOr)),
+    ("^=", Some(BinOp::BitXor)),
+    ("<<=", Some(BinOp::Shl)),
+    (">>=", Some(BinOp::Shr)),
 ];
 
 fn operator_function(text: &str) -> Option<BinOp> {
@@ -204,6 +225,11 @@ fn operator_function(text: &str) -> Option<BinOp> {
         "!=" => BinOp::Ne,
         "&&" => BinOp::And,
         "||" => BinOp::Or,
+        "&" => BinOp::BitAnd,
+        "|" => BinOp::BitOr,
+        "^" => BinOp::BitXor,
+        "<<" => BinOp::Shl,
+        ">>" => BinOp::Shr,
         _ => return None,
     })
 }
@@ -731,6 +757,11 @@ impl Parser<'_> {
                 self.end_of_statement()?;
                 continue;
             }
+            if self.eat_keyword("init") {
+                requirements.push(self.init_requirement(requirement_line)?);
+                self.end_of_statement()?;
+                continue;
+            }
             let mutating = self.eat_keyword("mutating");
             self.expect_keyword("func")?;
             let requirement = self.requirement(requirement_line)?;
@@ -786,6 +817,23 @@ impl Parser<'_> {
         Ok(found)
     }
 
+    fn init_requirement(&mut self, line: u32) -> PResult<FuncDecl> {
+        self.expect_punct("(")?;
+        let mut params = Vec::new();
+        while !self.is_punct(")") {
+            if !params.is_empty() {
+                self.expect_punct(",")?;
+            }
+            params.push(self.param(params.len())?);
+        }
+        self.expect_punct(")")?;
+        if self.is_punct("{") {
+            return self.fail("a protocol requirement cannot have a body");
+        }
+        let name = init_shape(&params);
+        Ok(FuncDecl::new(line, name, params, None, Vec::new()).as_init())
+    }
+
     fn requirement(&mut self, line: u32) -> PResult<FuncDecl> {
         let name = self.name()?;
         self.expect_punct("(")?;
@@ -811,11 +859,17 @@ impl Parser<'_> {
     fn decl(&mut self) -> PResult<Decl> {
         let line = self.line();
         if self.eat_keyword("override") {
+            if self.eat_keyword("init") {
+                return self.init_decl(line).map(|f| Decl::Func(f.as_override()));
+            }
             self.expect_keyword("func")?;
             self.func_decl(line).map(|f| Decl::Func(f.as_override()))
         } else if self.eat_keyword("mutating") {
             self.expect_keyword("func")?;
             self.func_decl(line).map(|f| Decl::Func(f.as_mutating()))
+        } else if self.eat_keyword("nonmutating") {
+            self.expect_keyword("func")?;
+            self.func_decl(line).map(|f| Decl::Func(f.as_nonmutating()))
         } else if self.eat_keyword("init") {
             self.init_decl(line).map(Decl::Func)
         } else if self.eat_keyword("deinit") {
@@ -871,6 +925,7 @@ impl Parser<'_> {
             self.block()?
         };
         let setter = name.starts_with("$set_")
+            || name.starts_with("$modify_")
             || name.starts_with("$willSet_")
             || name.starts_with("$didSet_");
         let decl = FuncDecl::new(line, name, params, ret, body)
@@ -1027,7 +1082,15 @@ impl Parser<'_> {
             } else {
                 None
             };
-            if default.is_some() && names.len() > 1 {
+            let implicit_nil = default.is_none()
+                && mutable
+                && declared.as_ref().is_some_and(|ty| ty.name() == "Optional");
+            let default = if implicit_nil {
+                Some(Expr::new(self.line(), ExprKind::Nil))
+            } else {
+                default
+            };
+            if default.is_some() && !implicit_nil && names.len() > 1 {
                 return self.fail("a member with a default value is declared with one name");
             }
             let ty = match (declared, &default) {
@@ -1883,7 +1946,7 @@ impl Parser<'_> {
                     || matches!(word.as_str(), "nil" | "true" | "false")
             }
             Some(Token::Int(_) | Token::Str(_) | Token::Interp(_) | Token::Operator(_)) => true,
-            Some(Token::Punct(p)) => p == "(" || p == "[" || p == "-" || p == "!",
+            Some(Token::Punct(p)) => p == "(" || p == "[" || p == "-" || p == "!" || p == "~",
             None => false,
         }
     }
@@ -2022,7 +2085,12 @@ impl Parser<'_> {
                 },
             ));
         }
-        if self.is_punct("&") {
+        if self.is_punct("&")
+            && !matches!(
+                self.peek_at(1),
+                Some(Token::Punct(next)) if next == ")" || next == ","
+            )
+        {
             self.pos += 1;
             self.enter()?;
             let operand = self.unary();
@@ -2055,6 +2123,8 @@ impl Parser<'_> {
             Some(UnaryOp::Neg)
         } else if self.is_punct("!") {
             Some(UnaryOp::Not)
+        } else if self.is_punct("~") {
+            Some(UnaryOp::BitNot)
         } else {
             None
         };
@@ -3165,6 +3235,41 @@ mod tests {
     }
 
     #[test]
+    fn a_var_member_of_an_optional_type_defaults_to_nil() {
+        let Decl::Struct(class) = try_parse(
+            "class A { var next: A?\n weak var back: A?\n var hops: Int??\n var n: Int }",
+        )
+        .unwrap() else {
+            panic!("expected a class");
+        };
+        let defaults: Vec<bool> = class
+            .fields()
+            .iter()
+            .map(|f| f.default().is_some_and(|d| d.kind() == &ExprKind::Nil))
+            .collect();
+        assert_eq!(defaults, [true, true, true, false]);
+    }
+
+    #[test]
+    fn a_let_member_of_an_optional_type_has_no_default() {
+        let Decl::Struct(s) = try_parse("struct S { let a: Int?\n var b: [Int?] }").unwrap() else {
+            panic!("expected a struct");
+        };
+        assert!(s.fields().iter().all(|f| f.default().is_none()));
+    }
+
+    #[test]
+    fn a_written_default_replaces_the_nil_default_of_an_optional_member() {
+        let Decl::Struct(s) = try_parse("struct S { var a: Int? = 3 }").unwrap() else {
+            panic!("expected a struct");
+        };
+        assert_eq!(
+            s.fields()[0].default().map(|d| d.kind()),
+            Some(&ExprKind::Int(3))
+        );
+    }
+
+    #[test]
     fn a_class_has_no_superclass_by_default() {
         let Decl::Struct(class) = try_parse("class A { var x: Int }").unwrap() else {
             panic!("expected a class");
@@ -3182,6 +3287,22 @@ mod tests {
     }
 
     #[test]
+    fn override_marks_an_initializer_as_overriding() {
+        let Decl::Func(f) = try_parse("override init(x: Int) { }").unwrap() else {
+            panic!("expected a function");
+        };
+        assert!(f.is_init() && f.is_override());
+        assert_eq!(f.params().len(), 1);
+    }
+
+    #[test]
+    fn nonmutating_marks_a_function_that_does_not_change_its_value() {
+        assert!(!func("nonmutating func f() { }").is_mutating());
+        assert!(func("mutating func f() { }").is_mutating());
+        assert!(try_parse("nonmutating f() { }").is_err());
+    }
+
+    #[test]
     fn override_marks_a_function_as_overriding() {
         let f = func("override func f() { }");
         assert!(f.is_override());
@@ -3189,8 +3310,9 @@ mod tests {
     }
 
     #[test]
-    fn override_must_be_followed_by_func() {
-        assert!(try_parse("override init() { }").is_err());
+    fn override_must_be_followed_by_func_or_init() {
+        assert!(try_parse("override var x: Int").is_err());
+        assert!(try_parse("override class C { }").is_err());
     }
 
     #[test]
@@ -3878,6 +4000,69 @@ mod tests {
     }
 
     #[test]
+    fn bitwise_and_binds_like_multiplication_and_or_and_xor_like_addition() {
+        assert_eq!(
+            expr("1 | 2 & 3"),
+            bin(BinOp::BitOr, int(1), bin(BinOp::BitAnd, int(2), int(3)))
+        );
+        assert_eq!(
+            expr("1 | 2 ^ 3"),
+            bin(BinOp::BitXor, bin(BinOp::BitOr, int(1), int(2)), int(3))
+        );
+        assert_eq!(
+            expr("1 + 2 & 3"),
+            bin(BinOp::Add, int(1), bin(BinOp::BitAnd, int(2), int(3)))
+        );
+    }
+
+    #[test]
+    fn a_shift_binds_tighter_than_multiplication_and_looser_than_the_operand() {
+        assert_eq!(
+            expr("1 + 2 << 3"),
+            bin(BinOp::Add, int(1), bin(BinOp::Shl, int(2), int(3)))
+        );
+        assert_eq!(
+            expr("2 * 3 >> 1"),
+            bin(BinOp::Mul, int(2), bin(BinOp::Shr, int(3), int(1)))
+        );
+    }
+
+    #[test]
+    fn bitwise_results_compare_after_the_bitwise_operation() {
+        assert_eq!(
+            expr("a & 1 == 0"),
+            bin(BinOp::Eq, bin(BinOp::BitAnd, id("a"), int(1)), int(0))
+        );
+    }
+
+    #[test]
+    fn bitwise_not_is_a_prefix_operator() {
+        assert_eq!(
+            expr("~a & b"),
+            bin(BinOp::BitAnd, unary(UnaryOp::BitNot, id("a")), id("b"))
+        );
+    }
+
+    #[test]
+    fn assignment_may_combine_with_a_bitwise_operator() {
+        assert_eq!(
+            body("a &= 1\na |= 2\na ^= 3\na <<= 4\na >>= 5"),
+            vec![
+                assign(id("a"), Some(BinOp::BitAnd), int(1)),
+                assign(id("a"), Some(BinOp::BitOr), int(2)),
+                assign(id("a"), Some(BinOp::BitXor), int(3)),
+                assign(id("a"), Some(BinOp::Shl), int(4)),
+                assign(id("a"), Some(BinOp::Shr), int(5)),
+            ]
+        );
+    }
+
+    #[test]
+    fn an_in_out_argument_is_not_a_bitwise_and() {
+        assert!(try_parse("func f() { g(&x) }").is_ok());
+    }
+
+    #[test]
     fn binary_operators_of_equal_precedence_associate_to_the_left() {
         assert_eq!(
             expr("1 - 2 - 3"),
@@ -4163,6 +4348,20 @@ mod tests {
             panic!("expected an enum");
         };
         assert_eq!(e.bound(0), ["P"]);
+    }
+
+    #[test]
+    fn a_protocol_may_require_initializers() {
+        let p = protocol("protocol P {\n  init()\n  init(n: Int, _ s: String)\n  func f()\n}");
+        let names: Vec<&str> = p.requirements().iter().map(FuncDecl::name).collect();
+        assert_eq!(names, ["init()", "init(n:Int,_:String)", "f"]);
+        assert!(p.requirements()[0].is_init());
+        assert!(!p.requirements()[2].is_init());
+    }
+
+    #[test]
+    fn a_protocol_initializer_requirement_has_no_body() {
+        assert!(try_parse("protocol P {\n  init() { }\n}").is_err());
     }
 
     #[test]

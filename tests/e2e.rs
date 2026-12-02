@@ -7597,6 +7597,410 @@ fn an_initializer_starts_from_the_default_values_of_its_type() {
 }
 
 #[test]
+fn an_optional_var_member_starts_as_nil() {
+    assert_eq!(
+        run(
+            "class Node {\n  var value: Int\n  var next: Node?\n  weak var back: Node?\n  init(value: Int) {\n    self.value = value\n  }\n}\nstruct P {\n  var x: Int?\n  var y: Int\n}\nstruct Pair<T> {\n  var a: T\n  var b: T?\n  init(a: T) {\n    self.a = a\n  }\n}\nclass Box<T> {\n  var value: T\n  var next: Box<T>?\n}\nlet n = Node(value: 1)\nprint(n.next == nil)\nprint(n.back == nil)\nlet p = P(y: 2)\nprint(p.x == nil)\nprint(P(x: 5, y: 2).x ?? 0)\nlet q = Pair(a: 3)\nprint(q.b == nil)\nlet a = Box(value: 1)\nlet b = Box(value: 2, next: a)\nprint(a.next == nil)\nprint(b.next == nil)"
+        ),
+        "true\ntrue\ntrue\n5\ntrue\ntrue\nfalse\n"
+    );
+}
+
+#[test]
+fn an_optional_var_member_is_not_given_a_value_twice_by_a_delegating_initializer() {
+    assert_eq!(
+        run(
+            "class C {\n  var a: Int\n  var link: C?\n  init(a: Int) {\n    self.a = a\n  }\n  convenience init() {\n    self.init(a: 9)\n  }\n}\nlet c = C()\nprint(c.a)\nprint(c.link == nil)"
+        ),
+        "9\ntrue\n"
+    );
+}
+
+#[test]
+fn an_initializer_must_still_set_an_optional_let_member() {
+    let message = build_error(
+        "class Node {\n  var value: Int\n  let next: Node?\n  init(value: Int) {\n    self.value = value\n  }\n}\nfunc main() {\n}",
+    );
+    assert!(message.contains("next"), "{message}");
+}
+
+#[test]
+fn bitwise_operators_combine_the_bits_of_integers() {
+    assert_eq!(
+        main_printing(
+            "let a = 12\nprint(a & 10)\nprint(a | 3)\nprint(a ^ 5)\nprint(~a)\nprint(~0)\nprint(-8 & 0xFF)\nprint(1 | 2 & 3)\nprint(1 + 2 << 3)\nprint(a & 1 == 0)"
+        ),
+        "8\n15\n9\n-13\n-1\n248\n3\n17\ntrue\n"
+    );
+}
+
+#[test]
+fn a_shift_by_too_many_bits_or_a_negative_amount_follows_swift() {
+    assert_eq!(
+        main_printing(
+            "let a = 12\nprint(a << 2)\nprint(a >> 1)\nprint(-8 >> 1)\nprint(1 << 63)\nprint(1 << 64)\nprint(1 << 100)\nprint(-1 >> 100)\nprint(5 >> 100)\nprint(8 << -1)\nprint(8 >> -1)\nprint(-8 << -100)"
+        ),
+        "48\n6\n-4\n-9223372036854775808\n0\n0\n-1\n0\n4\n16\n-1\n"
+    );
+}
+
+#[test]
+fn compound_assignment_applies_a_bitwise_operator_to_a_variable_and_a_member() {
+    assert_eq!(
+        main_printing(
+            "struct F {\n  var bits = 12\n}\nvar a = 12\na &= 6\nprint(a)\na |= 1\nprint(a)\na ^= 3\nprint(a)\na <<= 2\nprint(a)\na >>= 3\nprint(a)\nvar f = F()\nf.bits &= 4\nf.bits <<= 1\nprint(f.bits)"
+        ),
+        "4\n5\n6\n24\n3\n8\n"
+    );
+}
+
+#[test]
+fn a_bitwise_operator_is_a_function_value_and_a_generic_still_closes_with_two_angle_brackets() {
+    assert_eq!(
+        main_printing(
+            "let xs = [1, 2, 4]\nprint(xs.reduce(0, |))\nprint(xs.reduce(7, &))\nprint(xs.reduce(0, ^))\nlet nested: Array<Array<Int>> = [[1], [2, 3]]\nlet table: Dictionary<String, Array<Int>> = [\"a\": [1]]\nprint(nested.count + table.count)"
+        ),
+        "7\n0\n7\n3\n"
+    );
+}
+
+#[test]
+fn a_bitwise_operator_rejects_operands_that_are_not_integers() {
+    for body in [
+        "let x = true & false",
+        "let x = 1 | true",
+        "let x = ~true",
+        "let x = 1 << \"a\"",
+    ] {
+        let message = build_error(&format!("func main() {{\n{body}\n}}"));
+        assert!(
+            message.contains("Int") || message.contains("Bool"),
+            "{body}: {message}"
+        );
+    }
+}
+
+#[test]
+fn an_initializer_may_override_one_of_the_superclass() {
+    assert_eq!(
+        run(
+            "class A {\n  var x: Int\n  init() {\n    self.x = 1\n  }\n  init(x: Int) {\n    self.x = x\n  }\n}\nclass B: A {\n  var y: Int\n  override init() {\n    self.y = 2\n    super.init()\n  }\n  override init(x: Int) {\n    self.y = x + 10\n    super.init(x: x)\n  }\n}\nlet a = B()\nlet b = B(x: 5)\nprint(a.x)\nprint(a.y)\nprint(b.x)\nprint(b.y)"
+        ),
+        "1\n2\n5\n15\n"
+    );
+}
+
+#[test]
+fn an_initializer_may_override_the_one_a_superclass_without_initializers_has() {
+    assert_eq!(
+        run(
+            "class A {\n  var x = 7\n}\nclass B: A {\n  var y: Int\n  override init() {\n    self.y = 2\n    super.init()\n  }\n}\nclass C: B {\n  override init() {\n    super.init()\n  }\n}\nlet c = C()\nprint(c.x + c.y)"
+        ),
+        "9\n"
+    );
+}
+
+#[test]
+fn an_overriding_initializer_that_matches_no_initializer_of_the_superclass_is_rejected() {
+    for (source, message) in [
+        (
+            "class A {\n  var x: Int\n  init(x: Int) {\n    self.x = x\n  }\n}\nclass B: A {\n  override init(y: Int) {\n    super.init(x: y)\n  }\n}\nfunc main() {\n}",
+            "no initializer",
+        ),
+        (
+            "class A {\n  var x: Int\n  init(x: Int) {\n    self.x = x\n  }\n}\nclass B: A {\n  override init(x: String) {\n    super.init(x: 1)\n  }\n}\nfunc main() {\n}",
+            "no initializer",
+        ),
+        (
+            "class A {\n  var x = 1\n}\nclass B: A {\n  override init(x: Int) {\n    super.init()\n  }\n}\nfunc main() {\n}",
+            "no initializer",
+        ),
+        (
+            "class A {\n  var x: Int\n  override init() {\n    self.x = 1\n  }\n}\nfunc main() {\n}",
+            "no superclass",
+        ),
+        (
+            "struct S {\n  var x: Int\n  override init() {\n    self.x = 1\n  }\n}\nfunc main() {\n}",
+            "applies only to",
+        ),
+    ] {
+        assert!(build_error(source).contains(message), "{source}");
+    }
+}
+
+#[test]
+fn a_generic_function_builds_a_value_through_an_initializer_requirement() {
+    assert_eq!(
+        run(
+            "protocol Make {\n  init()\n  init(n: Int)\n  func value() -> Int\n}\nstruct S: Make {\n  var x: Int\n  init() {\n    x = 5\n  }\n  init(n: Int) {\n    x = n\n  }\n  func value() -> Int {\n    return x\n  }\n}\nclass C: Make {\n  var v: Int\n  init() {\n    v = 6\n  }\n  init(n: Int) {\n    v = n * 2\n  }\n  func value() -> Int {\n    return v\n  }\n}\nenum E: Make {\n  case a\n  init() {\n    self = .a\n  }\n  init(n: Int) {\n    self = .a\n  }\n  func value() -> Int {\n    return 7\n  }\n}\nfunc fresh<T: Make>(_ t: T) -> Int {\n  return T().value()\n}\nfunc sized<T: Make>(_ t: T) -> Int {\n  let made = T(n: 4)\n  return made.value()\n}\nprint(fresh(S()))\nprint(fresh(C()))\nprint(fresh(E.a))\nprint(sized(S()))\nprint(sized(C()))\nprint(sized(E.a))"
+        ),
+        "5\n6\n7\n4\n8\n7\n"
+    );
+}
+
+#[test]
+fn an_initializer_requirement_is_met_through_protocol_inheritance_and_a_generic_type() {
+    assert_eq!(
+        run(
+            "protocol Make {\n  init()\n}\nprotocol Named: Make {\n  func name() -> String\n}\nstruct Box<T>: Make {\n  var count = 0\n  init() {\n    count = 3\n  }\n}\nstruct N: Named {\n  init() {\n  }\n  func name() -> String {\n    return \"n\"\n  }\n}\nfunc build<T: Named>(_ t: T) -> String {\n  return T().name()\n}\nfunc count<T: Make>(_ t: T) -> Bool {\n  let x = T()\n  return true\n}\nprint(build(N()))\nprint(count(Box<Int>()))\nprint(Box<String>().count)"
+        ),
+        "n\ntrue\n3\n"
+    );
+}
+
+#[test]
+fn an_initializer_requirement_that_a_conforming_type_lacks_is_rejected() {
+    for (source, message) in [
+        (
+            "protocol P {\n  init()\n}\nstruct S: P {\n  var x = 1\n  init(n: Int) {\n    x = n\n  }\n}\nfunc main() {\n}",
+            "does not implement the requirement",
+        ),
+        (
+            "protocol P {\n  init(n: Int)\n}\nstruct S: P {\n  var x = 1\n  init(n: String) {\n  }\n}\nfunc main() {\n}",
+            "does not implement the requirement",
+        ),
+        (
+            "protocol P {\n  init()\n}\nclass C: P {\n  var x = 1\n}\nfunc main() {\n}",
+            "does not implement the requirement",
+        ),
+    ] {
+        assert!(build_error(source).contains(message), "{source}");
+    }
+}
+
+#[test]
+fn a_type_parameter_without_a_matching_initializer_requirement_cannot_be_built() {
+    for source in [
+        "func make<T>(_ t: T) -> T {\n  return T()\n}\nfunc main() {\n}",
+        "protocol P {\n  init(n: Int)\n}\nfunc make<T: P>(_ t: T) -> T {\n  return T()\n}\nfunc main() {\n}",
+        "protocol P {\n  init(n: Int)\n}\nfunc make<T: P>(_ t: T) -> T {\n  return T(m: 1)\n}\nfunc main() {\n}",
+        "protocol P {\n  init(n: Int)\n}\nfunc make<T: P>(_ t: T) -> T {\n  return T(n: true)\n}\nfunc main() {\n}",
+    ] {
+        let message = build_error(source);
+        assert!(
+            message.contains("initializer requirement") || message.contains("expected"),
+            "{source}: {message}"
+        );
+    }
+}
+
+#[test]
+fn a_subclass_overrides_a_computed_property_and_a_base_reference_reads_the_override() {
+    assert_eq!(
+        run(
+            "class A {\n  var base = 10\n  var x: Int {\n    get { return base }\n    set { base = newValue }\n  }\n  var y: Int { return 1 }\n}\nclass B: A {\n  override init() {\n    super.init()\n  }\n  override var x: Int {\n    get { return base * 2 }\n    set { base = newValue + 1 }\n  }\n  override var y: Int { return 2 }\n}\nclass C: A {\n  override init() {\n    super.init()\n  }\n  override var x: Int { return 99 }\n}\nlet a: A = B()\nprint(a.x)\nprint(a.y)\na.x = 5\nprint(a.base)\nprint(a.x)\nlet c = C()\nprint(c.x)\nc.x = 7\nprint(c.base)\nprint(A().x)"
+        ),
+        "20\n2\n6\n12\n99\n7\n10\n"
+    );
+}
+
+#[test]
+fn an_overriding_property_may_add_a_setter_to_a_read_only_one() {
+    assert_eq!(
+        run(
+            "class A {\n  var raw = 1\n  var v: Int { return raw }\n}\nclass B: A {\n  override init() {\n    super.init()\n  }\n  override var v: Int {\n    get { return raw + 1 }\n    set { raw = newValue }\n  }\n}\nlet b = B()\nb.v = 4\nprint(b.v)"
+        ),
+        "5\n"
+    );
+}
+
+#[test]
+fn an_overriding_property_is_checked_against_the_superclass() {
+    for (source, message) in [
+        (
+            "class A {\n  var x: Int { return 1 }\n}\nclass B: A {\n  override var y: Int { return 2 }\n}\nfunc main() {\n}",
+            "override",
+        ),
+        (
+            "class A {\n  var x: Int { return 1 }\n}\nclass B: A {\n  override var x: String { return \"a\" }\n}\nfunc main() {\n}",
+            "signature",
+        ),
+        (
+            "struct S {\n  override var x: Int { return 1 }\n}\nfunc main() {\n}",
+            "override",
+        ),
+    ] {
+        assert!(build_error(source).contains(message), "{source}");
+    }
+}
+
+#[test]
+fn an_observer_on_an_inherited_computed_property_wraps_the_inherited_setter() {
+    assert_eq!(
+        run(
+            "class Base {\n  var log = \"\"\n  var y: String {\n    get { return \"base\" }\n    set { log += \"[set \" + newValue + \"]\" }\n  }\n}\nclass Observed: Base {\n  override init() {\n    super.init()\n  }\n  override var y: String {\n    willSet { log += \"[will \" + y + \" to \" + newValue + \"]\" }\n    didSet { log += \"[did \" + oldValue + \" to \" + y + \"]\" }\n  }\n}\nlet o = Observed()\no.y = \"new\"\nprint(o.log)\nlet b: Base = Observed()\nb.y = \"via base\"\nprint(b.log)"
+        ),
+        "[will base to new][set new][did base to base]\n[will base to via base][set via base][did base to base]\n"
+    );
+}
+
+#[test]
+fn an_observer_on_an_inherited_stored_property_runs_when_it_is_assigned_through_the_base() {
+    assert_eq!(
+        run(
+            "class Base {\n  var log = \"\"\n  var n = 0\n}\nclass Sub: Base {\n  override init() {\n    super.init()\n  }\n  override var n: Int {\n    willSet { log += \"w\" }\n    didSet { log += \"d\" }\n  }\n}\nlet s = Sub()\ns.n = 3\nlet b: Base = s\nb.n = 4\nb.n += 1\nprint(s.log)\nprint(b.n == 5)\nprint(Base().log == \"\")"
+        ),
+        "wdwdwd\ntrue\ntrue\n"
+    );
+}
+
+#[test]
+fn observers_of_a_subclass_wrap_those_of_the_base_property() {
+    assert_eq!(
+        run(
+            "class Base {\n  var log = \"\"\n  var n = 0 {\n    willSet { log += \"bw\" }\n    didSet { log += \"bd\" }\n  }\n}\nclass Sub: Base {\n  override init() {\n    super.init()\n  }\n  override var n: Int {\n    willSet { log += \"sw\" }\n    didSet { log += \"sd\" }\n  }\n}\nlet s = Sub()\ns.n = 1\nprint(s.log)\nlet b = Base()\nb.n = 2\nprint(b.log)"
+        ),
+        "swbwbdsd\nbwbd\n"
+    );
+}
+
+#[test]
+fn a_subclass_overrides_a_stored_property_with_a_computed_one_that_uses_super() {
+    assert_eq!(
+        run(
+            "class Base {\n  var x = 1\n}\nclass Sub: Base {\n  override init() {\n    super.init()\n  }\n  override var x: Int {\n    get { return super.x + 10 }\n    set { super.x = newValue * 2 }\n  }\n}\nlet s = Sub()\nprint(s.x)\ns.x = 5\nprint(s.x)\nlet b: Base = s\nprint(b.x)\nb.x = 1\nprint(b.x)\nprint(Base().x)"
+        ),
+        "11\n20\n20\n12\n1\n"
+    );
+}
+
+#[test]
+fn a_base_initializer_stores_into_the_overridden_property_without_calling_the_override() {
+    assert_eq!(
+        run(
+            "class Base {\n  var log = \"\"\n  var n: Int\n  init(n: Int) {\n    self.n = n\n  }\n}\nclass Sub: Base {\n  override init(n: Int) {\n    super.init(n: n)\n    self.n = n + 1\n  }\n  override var n: Int {\n    didSet { log += \"d\" }\n  }\n}\nlet s = Sub(n: 1)\nprint(s.n)\nprint(s.log)"
+        ),
+        "2\nd\n"
+    );
+}
+
+#[test]
+fn an_observer_with_nothing_to_override_is_rejected() {
+    for source in [
+        "class A {\n  var x = 1\n}\nclass B: A {\n  override var y: Int {\n    didSet { }\n  }\n}\nfunc main() {\n}",
+        "class A {\n  var x: Int { return 1 }\n}\nclass B: A {\n  override var x: Int {\n    didSet { }\n  }\n}\nfunc main() {\n}",
+    ] {
+        let message = build_error(source);
+        assert!(
+            message.contains("override") || message.contains("set"),
+            "{source}: {message}"
+        );
+    }
+}
+
+#[test]
+fn an_accessor_may_be_marked_mutating_or_nonmutating() {
+    assert_eq!(
+        run(
+            "class Store {\n  var value = 0\n}\nstruct Handle {\n  var store: Store\n  var number: Int {\n    get { return store.value }\n    nonmutating set { store.value = newValue }\n  }\n}\nstruct Counter {\n  var n = 0\n  var next: Int {\n    mutating get {\n      n += 1\n      return n\n    }\n  }\n  var total: Int {\n    get { return n }\n    mutating\n    set { n = newValue }\n  }\n}\nlet h = Handle(store: Store())\nh.number = 7\nh.number += 1\nprint(h.number)\nvar c = Counter()\nprint(c.next)\nprint(c.next)\nc.total = 10\nprint(c.total)"
+        ),
+        "8\n1\n2\n10\n"
+    );
+}
+
+#[test]
+fn a_mutating_setter_cannot_assign_through_a_constant() {
+    let message = build_error(
+        "struct C {\n  var n = 0\n  var total: Int {\n    get { return n }\n    mutating set { n = newValue }\n  }\n}\nfunc main() {\n  let c = C()\n  c.total = 1\n}",
+    );
+    assert!(message.contains("constant"), "{message}");
+}
+
+#[test]
+fn a_computed_property_is_read_changed_and_written_back_when_a_part_of_it_is_assigned() {
+    assert_eq!(
+        run(
+            "struct Foo {\n  var _x: (Int, String, Int)\n  var x: (Int, String, Int) {\n    get { return _x }\n    set { _x = newValue }\n  }\n}\nstruct Bar {\n  var _foo: Foo\n  var foo: Foo {\n    get { return _foo }\n    set { _foo = newValue }\n  }\n}\nvar bar = Bar(_foo: Foo(_x: (1, \"two\", 3)))\nbar.foo.x.0 = 7\nbar.foo.x.1 = \"eight\"\nbar.foo.x.2 += 6\nprint(bar.foo.x.0)\nprint(bar.foo.x.1)\nprint(bar.foo.x.2)"
+        ),
+        "7\neight\n9\n"
+    );
+}
+
+#[test]
+fn a_computed_property_of_an_array_is_changed_in_place_through_its_setter() {
+    assert_eq!(
+        run(
+            "struct Box {\n  var store: [Int] = []\n  var items: [Int] {\n    get { return store }\n    set {\n      store = newValue\n      writes += 1\n    }\n  }\n  var writes = 0\n}\nvar b = Box()\nb.items.append(4)\nb.items.append(5)\nb.items[0] = 9\nb.items[1] += 1\nprint(b.store.count)\nprint(b.store[0] + b.store[1])\nprint(b.writes)"
+        ),
+        "2\n15\n4\n"
+    );
+}
+
+#[test]
+fn a_mutating_method_runs_on_a_computed_property_and_its_result_is_written_back() {
+    assert_eq!(
+        run(
+            "struct Counter {\n  var n = 0\n  mutating func bump() {\n    n += 1\n  }\n}\nstruct Holder {\n  var raw: Counter = Counter()\n  var counter: Counter {\n    get { return raw }\n    set { raw = newValue }\n  }\n}\nvar h = Holder()\nh.counter.bump()\nh.counter.bump()\nprint(h.raw.n)"
+        ),
+        "2\n"
+    );
+}
+
+#[test]
+fn a_computed_property_of_a_class_is_not_written_back() {
+    assert_eq!(
+        run(
+            "class Node {\n  var n = 0\n}\nstruct Holder {\n  var node: Node = Node()\n  var view: Node {\n    return node\n  }\n}\nlet h = Holder()\nh.view.n = 5\nh.view.n += 1\nprint(h.node.n)"
+        ),
+        "6\n"
+    );
+}
+
+#[test]
+fn a_part_of_a_get_only_property_cannot_be_assigned() {
+    let message = build_error(
+        "struct S {\n  var t: (Int, Int) {\n    return (1, 2)\n  }\n}\nfunc main() {\n  var s = S()\n  s.t.0 = 3\n}",
+    );
+    assert!(message.contains("get-only"), "{message}");
+}
+
+#[test]
+fn a_read_accessor_yields_the_value_and_runs_its_remaining_code() {
+    assert_eq!(
+        run(
+            "class Log {\n  var text = \"\"\n  var backing = 0\n  var x: Int {\n    _read {\n      text += \"r\"\n      yield backing\n      backing += 1\n    }\n  }\n}\nlet l = Log()\nprint(l.x)\nprint(l.x)\nprint(l.x)\nprint(l.text)"
+        ),
+        "0\n1\n2\nrrr\n"
+    );
+}
+
+#[test]
+fn a_modify_accessor_runs_its_code_around_the_change() {
+    assert_eq!(
+        run(
+            "class Cell {\n  var log = \"\"\n  var backing = 0\n  var x: Int {\n    get { return backing }\n    _modify {\n      var temp = backing\n      log += \"[current \" + String(temp) + \"]\"\n      yield &temp\n      log += \"[incoming \" + String(temp) + \"]\"\n      if temp >= backing {\n        backing = temp\n      } else {\n        log += \"[rejected]\"\n      }\n    }\n  }\n}\nlet c = Cell()\nc.x += 5\nc.x -= 10\nc.x = 9\nprint(c.x)\nprint(c.log)"
+        ),
+        "9\n[current 0][incoming 5][current 5][incoming -5][rejected][current 5][incoming 9]\n"
+    );
+}
+
+#[test]
+fn a_computed_variable_at_the_top_level_is_read_and_assigned_like_a_variable() {
+    assert_eq!(
+        run(
+            "var base = 10\nvar twice: Int {\n  get { return base * 2 }\n  set { base = newValue / 2 }\n}\nvar three: Int { return 3 }\nfunc show() {\n  print(twice + three)\n}\nprint(twice)\ntwice = 40\nprint(base)\ntwice += 2\nprint(twice)\nshow()"
+        ),
+        "20\n20\n42\n45\n"
+    );
+}
+
+#[test]
+fn a_computed_variable_at_the_top_level_may_use_read_and_modify() {
+    assert_eq!(
+        run(
+            "private var backing = 0\nvar x: Int {\n  _read {\n    print(\"read: yielding \" + String(backing))\n    yield backing\n    backing += 1\n  }\n  _modify {\n    var temp = backing\n    print(\"modify: current \" + String(temp))\n    yield &temp\n    print(\"modify: incoming \" + String(temp))\n    if temp >= backing {\n      backing = temp\n    }\n  }\n}\nprint(x)\nprint(x)\nx -= 10\nx += 10\nprint(x)"
+        ),
+        "read: yielding 0\n0\nread: yielding 1\n1\nmodify: current 2\nmodify: incoming -8\nmodify: current 2\nmodify: incoming 12\nread: yielding 12\n12\n"
+    );
+}
+
+#[test]
+fn a_get_only_computed_variable_cannot_be_assigned() {
+    let message = build_error("var three: Int { return 3 }\nthree = 4");
+    assert!(message.contains("get-only"), "{message}");
+}
+
+#[test]
 fn a_member_default_that_is_not_a_literal_needs_a_type_and_labels_stay_in_order() {
     for (source, message) in [
         (

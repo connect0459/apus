@@ -259,6 +259,7 @@ impl Encoder<'_> {
                 self.tag(match op {
                     UnaryOp::Neg => 0,
                     UnaryOp::Not => 1,
+                    UnaryOp::BitNot => 2,
                 });
                 self.expr(expr);
             }
@@ -585,6 +586,11 @@ fn bin_op_code(op: BinOp) -> u8 {
         BinOp::Or => 12,
         BinOp::Is => 13,
         BinOp::IsNot => 14,
+        BinOp::BitAnd => 15,
+        BinOp::BitOr => 16,
+        BinOp::BitXor => 17,
+        BinOp::Shl => 18,
+        BinOp::Shr => 19,
     }
 }
 

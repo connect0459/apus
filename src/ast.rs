@@ -273,6 +273,11 @@ impl FuncDecl {
         self
     }
 
+    pub fn as_nonmutating(mut self) -> Self {
+        self.mutating = false;
+        self
+    }
+
     pub fn as_deinit(mut self) -> Self {
         self.deinit = true;
         self
@@ -299,12 +304,7 @@ impl FuncDecl {
 
     pub fn with_owner(mut self, owner: &str) -> Self {
         self.name = if self.init {
-            let shape: Vec<String> = self
-                .params
-                .iter()
-                .map(|p| format!("{}:{}", p.label().unwrap_or("_"), p.ty()))
-                .collect();
-            format!("{owner}.init({})", shape.join(","))
+            format!("{owner}.{}", init_shape(&self.params))
         } else {
             format!("{owner}.{}", self.name)
         };
@@ -330,6 +330,7 @@ impl FuncDecl {
     pub fn is_setter(&self) -> bool {
         self.name.rsplit('.').next().is_some_and(|last| {
             last.starts_with("$set_")
+                || last.starts_with("$modify_")
                 || last.starts_with("$willSet_")
                 || last.starts_with("$didSet_")
         })
@@ -370,6 +371,14 @@ impl FuncDecl {
     pub fn body(&self) -> &[Stmt] {
         &self.body
     }
+}
+
+pub fn init_shape(params: &[Param]) -> String {
+    let shape: Vec<String> = params
+        .iter()
+        .map(|p| format!("{}:{}", p.label().unwrap_or("_"), p.ty()))
+        .collect();
+    format!("init({})", shape.join(","))
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1419,6 +1428,7 @@ impl Arg {
 pub enum UnaryOp {
     Neg,
     Not,
+    BitNot,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1438,6 +1448,11 @@ pub enum BinOp {
     Ge,
     And,
     Or,
+    BitAnd,
+    BitOr,
+    BitXor,
+    Shl,
+    Shr,
 }
 
 impl BinOp {
@@ -1458,6 +1473,11 @@ impl BinOp {
             BinOp::Ge => ">=",
             BinOp::And => "&&",
             BinOp::Or => "||",
+            BinOp::BitAnd => "&",
+            BinOp::BitOr => "|",
+            BinOp::BitXor => "^",
+            BinOp::Shl => "<<",
+            BinOp::Shr => ">>",
         }
     }
 }

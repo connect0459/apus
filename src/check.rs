@@ -2869,6 +2869,15 @@ impl<'a> FnCx<'a> {
     fn computed_read(&mut self, line: u32, base: &TExpr, name: &str) -> CResult<Option<TExpr>> {
         let sigs = self.sigs;
         let getter = format!("$get_{name}");
+        let reads_storage = matches!(base, TExpr::Local(local, _)
+            if self.lookup("self", 0).is_ok_and(|b| b.local == *local));
+        if reads_storage
+            && sigs.stored_property(base.ty(), &getter).is_some()
+            && (self.in_accessor("$get_", name)
+                || (self.init_self.is_some() && self.own_stored_member(base.ty(), name)))
+        {
+            return Ok(None);
+        }
         let own = sigs.resolve_method(base.ty(), &getter);
         let inherited = if own.is_none() && !self.property_requirement(base.ty(), &getter) {
             sigs.extension_method(base.ty(), &getter, &self.bounds)
@@ -2895,9 +2904,16 @@ impl<'a> FnCx<'a> {
             .func(&qualified)
             .ok_or_else(|| CheckError::at(line, format!("'{name}' has no getter")))?;
         let checked = self.check_values(line, sig, &sig.params()[1..], &[], vec![base.clone()])?;
-        Ok(Some(
-            self.finish_call(line, &qualified, sig, checked, None, None)?,
-        ))
+        let call = self.finish_call(line, &qualified, sig, checked, None, None)?;
+        let slot = if base.ty().is_class() && sigs.is_overridden_below(base.ty(), &getter) {
+            sigs.vtable_slot(base.ty(), &getter)
+        } else {
+            None
+        };
+        Ok(Some(match (call, slot) {
+            (TExpr::Call { args, ret, .. }, Some(slot)) => TExpr::VCall { slot, args, ret },
+            (other, _) => other,
+        }))
     }
 
     fn bound_of(&self, ty: Ty) -> Vec<String> {
@@ -3021,6 +3037,15 @@ impl<'a> FnCx<'a> {
         if !will && !did {
             return Ok(None);
         }
+        let setter_name = format!("$set_{name}");
+        if sigs.resolve_method(subject.ty(), &setter_name).is_some()
+            && sigs
+                .stored_property(subject.ty(), &format!("$get_{name}"))
+                .is_some()
+            && !self.in_accessor("$set_", &name)
+        {
+            return Ok(None);
+        }
         let in_observer = self
             .name
             .rsplit('.')
@@ -3102,6 +3127,79 @@ impl<'a> FnCx<'a> {
         }))
     }
 
+    fn global_assign(
+        &mut self,
+        line: u32,
+        target: &Expr,
+        op: Option<BinOp>,
+        value: &Expr,
+    ) -> CResult<Option<TStmt>> {
+        let ExprKind::Ident(name) = target.kind() else {
+            return Ok(None);
+        };
+        if self.lookup(name, line).is_ok() || self.sigs.func(&format!("$gget_{name}")).is_none() {
+            return Ok(None);
+        }
+        let setter = format!("$gset_{name}");
+        let modify = format!("$gmodify_{name}");
+        let has_setter = self.sigs.func(&setter).is_some();
+        let has_modify = self.sigs.func(&modify).is_some();
+        let call = if has_modify && (op.is_some() || !has_setter) {
+            let operand = Expr::new(line, ExprKind::Ident("$0".to_string()));
+            let produced = match op {
+                None => value.clone(),
+                Some(op) => Expr::new(
+                    line,
+                    ExprKind::Binary {
+                        op,
+                        lhs: Box::new(operand),
+                        rhs: Box::new(value.clone()),
+                    },
+                ),
+            };
+            let closure = Expr::new(
+                line,
+                ExprKind::Closure(Box::new(ClosureExpr::new(
+                    None,
+                    None,
+                    vec![Stmt::new(line, StmtKind::Return(Some(produced)))],
+                ))),
+            );
+            Expr::new(
+                line,
+                ExprKind::Call {
+                    callee: modify,
+                    args: vec![Arg::new(None, closure)],
+                },
+            )
+        } else if has_setter {
+            let new_value = match op {
+                None => value.clone(),
+                Some(op) => Expr::new(
+                    line,
+                    ExprKind::Binary {
+                        op,
+                        lhs: Box::new(target.clone()),
+                        rhs: Box::new(value.clone()),
+                    },
+                ),
+            };
+            Expr::new(
+                line,
+                ExprKind::Call {
+                    callee: setter,
+                    args: vec![Arg::new(None, new_value)],
+                },
+            )
+        } else {
+            return Err(CheckError::at(
+                line,
+                format!("cannot assign to '{name}': it is a get-only property"),
+            ));
+        };
+        self.expr_stmt(&call).map(Some)
+    }
+
     fn computed_assign(
         &mut self,
         line: u32,
@@ -3117,9 +3215,15 @@ impl<'a> FnCx<'a> {
             ),
             _ => return Ok(None),
         };
+        if self.raw_assign {
+            return Ok(None);
+        }
         let Ok(subject) = self.value(&base) else {
             return Ok(None);
         };
+        if self.stores_directly(&base, subject.ty(), "$set_", &name) {
+            return Ok(None);
+        }
         let sigs = self.sigs;
         let getter = format!("$get_{name}");
         let setter_name = format!("$set_{name}");
@@ -3131,7 +3235,46 @@ impl<'a> FnCx<'a> {
         {
             return Ok(None);
         }
+        let modify_name = format!("$modify_{name}");
+        let modify = sigs.resolve_method(subject.ty(), &modify_name);
         let setter = sigs.resolve_method(subject.ty(), &setter_name);
+        if modify.is_some() && (op.is_some() || setter.is_none()) {
+            if !subject.ty().is_class() && !self.is_mutable_variable(&base) {
+                return Err(CheckError::at(
+                    line,
+                    format!("cannot assign to the property '{name}': its owner is a constant"),
+                ));
+            }
+            let operand = Expr::new(line, ExprKind::Ident("$0".to_string()));
+            let produced = match op {
+                None => value.clone(),
+                Some(op) => Expr::new(
+                    line,
+                    ExprKind::Binary {
+                        op,
+                        lhs: Box::new(operand),
+                        rhs: Box::new(value.clone()),
+                    },
+                ),
+            };
+            let closure = Expr::new(
+                line,
+                ExprKind::Closure(Box::new(ClosureExpr::new(
+                    None,
+                    None,
+                    vec![Stmt::new(line, StmtKind::Return(Some(produced)))],
+                ))),
+            );
+            let call = Expr::new(
+                line,
+                ExprKind::MemberCall {
+                    base: Box::new(base),
+                    name: modify_name,
+                    args: vec![Arg::new(None, closure)],
+                },
+            );
+            return self.expr_stmt(&call).map(Some);
+        }
         if setter.is_none() && !self.property_requirement(subject.ty(), &setter_name) {
             return Err(CheckError::at(
                 line,
@@ -6072,6 +6215,14 @@ impl<'a> FnCx<'a> {
         op: Option<BinOp>,
         value: &Expr,
     ) -> CResult<TStmt> {
+        if let ExprKind::Member { base, name } = target.kind()
+            && self.is_super(base)
+        {
+            return self.super_member_assign(line, target, name, op, value);
+        }
+        if let Some(stmt) = self.global_assign(line, target, op, value)? {
+            return Ok(stmt);
+        }
         if let Some(stmt) = self.static_assign(line, target, op, value)? {
             return Ok(stmt);
         }
@@ -6142,7 +6293,128 @@ impl<'a> FnCx<'a> {
         })
     }
 
+    fn computed_kind(&mut self, node: &Expr) -> Option<bool> {
+        let ExprKind::Member { base, name } = node.kind() else {
+            return None;
+        };
+        if self.is_super(base) {
+            return None;
+        }
+        let Ok(subject) = self.value(base) else {
+            return None;
+        };
+        let sigs = self.sigs;
+        let getter = format!("$get_{name}");
+        if sigs.resolve_method(subject.ty(), &getter).is_none()
+            || sigs.stored_property(subject.ty(), &getter).is_some()
+            || self.stores_directly(base, subject.ty(), "$get_", name)
+        {
+            return None;
+        }
+        let held = self.value(node).ok()?;
+        let ty = held.ty();
+        if ty.is_param_like() {
+            return None;
+        }
+        let collection = sigs.array_element(ty).is_some() || sigs.table_parts(ty).is_some();
+        Some(!ty.is_class() || collection)
+    }
+
+    fn path_below(target: &Expr) -> Vec<&Expr> {
+        let mut nodes = vec![target];
+        let mut node = target;
+        while let ExprKind::Member { base, .. }
+        | ExprKind::Index { base, .. }
+        | ExprKind::IndexDefault { base, .. } = node.kind()
+        {
+            node = base;
+            nodes.push(node);
+        }
+        nodes
+    }
+
+    fn computed_in_path(&mut self, nodes: &[&Expr], include_target: bool) -> Option<(usize, bool)> {
+        let first = usize::from(!include_target);
+        (first..nodes.len())
+            .rev()
+            .find_map(|at| match self.computed_kind(nodes[at]) {
+                Some(true) => Some((at, true)),
+                Some(false) if at > 0 => Some((at, false)),
+                _ => None,
+            })
+    }
+
+    fn rebuilt_path(nodes: &[&Expr], at: usize, replacement: Expr) -> Expr {
+        let mut current = replacement;
+        for node in nodes[..at].iter().rev() {
+            let line = node.line();
+            current = match node.kind() {
+                ExprKind::Member { name, .. } => Expr::new(
+                    line,
+                    ExprKind::Member {
+                        base: Box::new(current),
+                        name: name.clone(),
+                    },
+                ),
+                ExprKind::Index { index, .. } => Expr::new(
+                    line,
+                    ExprKind::Index {
+                        base: Box::new(current),
+                        index: index.clone(),
+                    },
+                ),
+                ExprKind::IndexDefault { index, default, .. } => Expr::new(
+                    line,
+                    ExprKind::IndexDefault {
+                        base: Box::new(current),
+                        index: index.clone(),
+                        default: default.clone(),
+                    },
+                ),
+                _ => current,
+            };
+        }
+        current
+    }
+
+    fn written_back(
+        &mut self,
+        line: u32,
+        nodes: &[&Expr],
+        at: usize,
+        back: bool,
+        change: impl FnOnce(&mut Self, &Expr) -> CResult<Vec<TStmt>>,
+    ) -> CResult<Vec<TStmt>> {
+        let number = self.counter.get();
+        self.counter.set(number + 1);
+        let temp = format!("$wb{number}");
+        let held = nodes[at];
+        let mut stmts = vec![self.stmt(&Stmt::new(
+            line,
+            StmtKind::Let {
+                name: temp.clone(),
+                mutable: true,
+                ty: None,
+                init: Some(held.clone()),
+            },
+        ))?];
+        let named = Expr::new(line, ExprKind::Ident(temp));
+        let rewritten = Self::rebuilt_path(nodes, at, named.clone());
+        stmts.extend(change(self, &rewritten)?);
+        if back {
+            stmts.push(self.assign(line, held, None, &named)?);
+        }
+        Ok(stmts)
+    }
+
     fn update_stmts(&mut self, line: u32, target: &Expr, update: &Update) -> CResult<Vec<TStmt>> {
+        let nodes = Self::path_below(target);
+        let changes_whole = !matches!(update, Update::Assign { .. });
+        if let Some((at, back)) = self.computed_in_path(&nodes, changes_whole) {
+            return self.written_back(line, &nodes, at, back, |cx, rewritten| {
+                cx.update_stmts(line, rewritten, update)
+            });
+        }
         match target.kind() {
             ExprKind::Ident(name) => Ok(vec![self.assign_variable(line, name, update)?]),
             ExprKind::Member { base, name } => {
@@ -9908,6 +10180,41 @@ impl<'a> FnCx<'a> {
                 return self.update(expr.line(), base, &update);
             }
         }
+        if let Some((base, name, args, explicit)) = member_call {
+            let nodes = Self::path_below(base);
+            if let Some((at, back)) = self.computed_in_path(&nodes, true)
+                && self.is_mutating_call(base, name)
+            {
+                let line = expr.line();
+                let stmts = self.written_back(line, &nodes, at, back, |cx, rewritten| {
+                    let call = match explicit {
+                        Some(type_args) => Expr::new(
+                            line,
+                            ExprKind::GenericMemberCall {
+                                base: Box::new(rewritten.clone()),
+                                name: name.clone(),
+                                type_args: type_args.to_vec(),
+                                args: args.clone(),
+                            },
+                        ),
+                        None => Expr::new(
+                            line,
+                            ExprKind::MemberCall {
+                                base: Box::new(rewritten.clone()),
+                                name: name.clone(),
+                                args: args.clone(),
+                            },
+                        ),
+                    };
+                    Ok(vec![cx.expr_stmt(&call)?])
+                })?;
+                return Ok(TStmt::If {
+                    cond: TExpr::Bool(true),
+                    then_body: stmts,
+                    else_body: Vec::new(),
+                });
+            }
+        }
         if let Some((base, name, args, explicit)) = member_call
             && self.enum_target(base).is_none()
         {
@@ -9934,6 +10241,33 @@ impl<'a> FnCx<'a> {
         }
         let call = self.with_inout_writes(|cx| cx.call(expr.line(), callee, args, None))?;
         Ok(TStmt::Eval(self.unwrap_thrown(expr.line(), call)?))
+    }
+
+    fn is_mutating_call(&mut self, base: &Expr, name: &str) -> bool {
+        let Ok(subject) = self.value(base) else {
+            return false;
+        };
+        let ty = subject.ty();
+        if self.sigs.array_element(ty).is_some() || self.sigs.table_parts(ty).is_some() {
+            return matches!(
+                name,
+                "append"
+                    | "insert"
+                    | "remove"
+                    | "removeLast"
+                    | "removeAll"
+                    | "popLast"
+                    | "sort"
+                    | "formUnion"
+                    | "formIntersection"
+                    | "subtract"
+                    | "formSymmetricDifference"
+            );
+        }
+        self.sigs
+            .resolve_method(ty, name)
+            .and_then(|qualified| self.sigs.func(&qualified))
+            .is_some_and(FuncSig::is_mutating)
     }
 
     fn assertion(&mut self, line: u32, name: &str, args: &[Arg]) -> CResult<TStmt> {
@@ -10741,6 +11075,9 @@ impl<'a> FnCx<'a> {
                 Ok(binding) => Ok(TExpr::Local(binding.local, binding.ty)),
                 Err(error) => match self.implicit_member(line, name) {
                     None if let Some(read) = self.implicit_computed_read(line, name)? => Ok(read),
+                    None if self.sigs.func(&format!("$gget_{name}")).is_some() => {
+                        self.call(line, &format!("$gget_{name}"), &[], expected)
+                    }
                     Some((receiver, index, field)) => Ok(TExpr::Field {
                         base: Box::new(TExpr::Local(receiver.local, receiver.ty)),
                         index,
@@ -10754,6 +11091,7 @@ impl<'a> FnCx<'a> {
                 let symbol = match op {
                     UnaryOp::Neg => "-",
                     UnaryOp::Not => "!",
+                    UnaryOp::BitNot => "~",
                 };
                 if let Some(function) = self.sigs.operator_function(symbol, &[operand.ty()]) {
                     let function = function.to_string();
@@ -10762,6 +11100,7 @@ impl<'a> FnCx<'a> {
                 let wanted = match op {
                     UnaryOp::Neg => Ty::Int,
                     UnaryOp::Not => Ty::Bool,
+                    UnaryOp::BitNot => Ty::Int,
                 };
                 self.expect(line, wanted, operand.ty())?;
                 Ok(TExpr::Unary {
@@ -10941,6 +11280,9 @@ impl<'a> FnCx<'a> {
                 args,
             } => self.method_call(line, base, name, args, expected, Some(type_args)),
             ExprKind::Member { base, name } if name == "lazy" => self.lazy_of(line, base),
+            ExprKind::Member { base, name } if self.is_super(base) => {
+                self.super_member_read(line, name)
+            }
             ExprKind::Member { base, name } => {
                 let base = self.value(base)?;
                 self.field_of(line, base, name)
@@ -11283,6 +11625,108 @@ impl<'a> FnCx<'a> {
                 Ok(())
             }
         }
+    }
+
+    fn super_member_read(&mut self, line: u32, name: &str) -> CResult<TExpr> {
+        let (receiver, parent) = self.super_receiver(line)?;
+        let getter = format!("$get_{name}");
+        if self.sigs.resolve_method(parent, &getter).is_some() {
+            let call = Expr::new(
+                line,
+                ExprKind::MemberCall {
+                    base: Box::new(Expr::new(line, ExprKind::Ident(SUPER.to_string()))),
+                    name: getter,
+                    args: Vec::new(),
+                },
+            );
+            return self.value(&call);
+        }
+        let (index, field) = self.member_of(line, receiver.ty(), name)?;
+        Ok(TExpr::Field {
+            base: Box::new(receiver),
+            index,
+            ty: field.ty(),
+        })
+    }
+
+    fn super_member_assign(
+        &mut self,
+        line: u32,
+        target: &Expr,
+        name: &str,
+        op: Option<BinOp>,
+        value: &Expr,
+    ) -> CResult<TStmt> {
+        let (_, parent) = self.super_receiver(line)?;
+        let setter = format!("$set_{name}");
+        if let ExprKind::Member { base, .. } = target.kind()
+            && self.sigs.resolve_method(parent, &setter).is_some()
+        {
+            let new_value = match op {
+                None => value.clone(),
+                Some(op) => Expr::new(
+                    line,
+                    ExprKind::Binary {
+                        op,
+                        lhs: Box::new(target.clone()),
+                        rhs: Box::new(value.clone()),
+                    },
+                ),
+            };
+            let call = Expr::new(
+                line,
+                ExprKind::MemberCall {
+                    base: base.clone(),
+                    name: setter,
+                    args: vec![Arg::new(None, new_value)],
+                },
+            );
+            return self.expr_stmt(&call);
+        }
+        let own = Expr::new(
+            line,
+            ExprKind::Member {
+                base: Box::new(Expr::new(line, ExprKind::Ident("self".to_string()))),
+                name: name.to_string(),
+            },
+        );
+        let saved = std::mem::replace(&mut self.raw_assign, true);
+        let stored = self.assign(line, &own, op, value);
+        self.raw_assign = saved;
+        stored
+    }
+
+    fn in_accessor(&self, prefix: &str, name: &str) -> bool {
+        self.name
+            .rsplit('.')
+            .next()
+            .is_some_and(|last| last.strip_prefix(prefix) == Some(name))
+    }
+
+    fn own_stored_member(&self, ty: Ty, name: &str) -> bool {
+        let sigs = self.sigs;
+        let (Ty::Struct(id) | Ty::Class(id)) = ty else {
+            return false;
+        };
+        let inherited = match sigs.superclass(ty) {
+            Some(Ty::Class(parent)) => sigs.struct_sig(parent).map_or(0, |s| s.members().count()),
+            _ => 0,
+        };
+        sigs.struct_sig(id).is_some_and(|sig| {
+            sig.members()
+                .skip(inherited)
+                .any(|(_, field)| field.name() == name)
+        })
+    }
+
+    fn stores_directly(&self, base: &Expr, ty: Ty, prefix: &str, name: &str) -> bool {
+        let accessor = format!("$get_{name}");
+        if self.sigs.stored_property(ty, &accessor).is_none() {
+            return false;
+        }
+        let is_self = matches!(base.kind(), ExprKind::Ident(n) if n == "self");
+        self.in_accessor(prefix, name)
+            || (is_self && self.init_self.is_some() && self.own_stored_member(ty, name))
     }
 
     fn is_super(&self, base: &Expr) -> bool {
@@ -11877,6 +12321,43 @@ impl<'a> FnCx<'a> {
         })
     }
 
+    fn param_init(&mut self, line: u32, ty: Ty, args: &[Arg]) -> CResult<TExpr> {
+        let sigs = self.sigs;
+        let bound = self.bound_of(ty);
+        let found = sigs.init_requirements(&bound).into_iter().find(|(_, r)| {
+            r.params().len() == args.len()
+                && r.params()
+                    .iter()
+                    .zip(args)
+                    .all(|(param, arg)| param.label() == arg.label())
+        });
+        let Some((protocol, requirement)) = found else {
+            return Err(CheckError::at(
+                line,
+                format!(
+                    "{} has no initializer requirement for these arguments: constrain it to a protocol that declares one",
+                    self.name_of(ty)
+                ),
+            ));
+        };
+        let mut checked = Vec::with_capacity(args.len());
+        for (arg, param) in args.iter().zip(requirement.params()) {
+            let wanted = sigs.subst_with(param.ty(), &[ty], &self.scope, &self.rewrites, line)?;
+            if !sigs.has_param(wanted) {
+                self.expected = Some(wanted);
+            }
+            let value = self.value(arg.value())?;
+            checked.push(self.coerce(line, wanted, value)?);
+        }
+        Ok(TExpr::Witness {
+            protocol: protocol.name().to_string(),
+            method: requirement.name().to_string(),
+            self_ty: ty,
+            args: checked,
+            ret: ty,
+        })
+    }
+
     fn parameter_operator(
         &mut self,
         line: u32,
@@ -12098,6 +12579,11 @@ impl<'a> FnCx<'a> {
             | BinOp::Mul
             | BinOp::Div
             | BinOp::Rem
+            | BinOp::BitAnd
+            | BinOp::BitOr
+            | BinOp::BitXor
+            | BinOp::Shl
+            | BinOp::Shr
             | BinOp::Lt
             | BinOp::Gt
             | BinOp::Le
@@ -12175,6 +12661,18 @@ impl<'a> FnCx<'a> {
             let type_args = target.args().to_vec();
             let explicit = (!type_args.is_empty()).then_some(type_args.as_slice());
             return self.call_with(line, target.name(), args, expected, explicit);
+        }
+        if explicit.is_none()
+            && self.lookup(callee, line).is_err()
+            && let Some(ty) = self
+                .scope
+                .iter()
+                .rev()
+                .find(|(name, _)| name == callee)
+                .map(|(_, ty)| *ty)
+                .filter(|ty| ty.is_param_like())
+        {
+            return self.param_init(line, ty, args);
         }
         if matches!(callee, ARRAY | DICTIONARY | SET) {
             return self.collection_init(line, callee, explicit, args, expected);
@@ -12702,7 +13200,12 @@ impl<'a> FnCx<'a> {
             ));
         }
         let defaults = sigs.has_field_defaults(&base_name);
-        if defaults && inferring {
+        if inferring
+            && members.iter().any(|field| {
+                sigs.field_default(&base_name, field.name())
+                    .is_some_and(|value| !matches!(value.kind(), ExprKind::Nil))
+            })
+        {
             return Err(CheckError::at(
                 line,
                 "a member with a default value is not supported in a generic type yet",
@@ -12720,8 +13223,9 @@ impl<'a> FnCx<'a> {
             ));
         }
         let mut values = Vec::with_capacity(members.len());
+        let mut omitted = Vec::new();
         let mut given = args.iter().peekable();
-        for field in &members {
+        for (position, field) in members.iter().enumerate() {
             let wanted = given
                 .peek()
                 .is_some_and(|a| a.label() == Some(field.name()));
@@ -12740,6 +13244,10 @@ impl<'a> FnCx<'a> {
                 }
             };
             let Some(value) = value else { continue };
+            if inferring && !wanted {
+                omitted.push(position);
+                continue;
+            }
             if !inferring {
                 self.expected = Some(field.ty());
             }
@@ -12761,13 +13269,29 @@ impl<'a> FnCx<'a> {
             ));
         }
         let id = if inferring {
-            let patterns: Vec<Ty> = members.iter().map(|f| f.ty()).collect();
+            let patterns: Vec<Ty> = members
+                .iter()
+                .enumerate()
+                .filter(|(position, _)| !omitted.contains(position))
+                .map(|(_, f)| f.ty())
+                .collect();
             let context = expected.map(|e| (sigs.struct_ty(def, pattern_id), e));
             let type_args = self.infer(line, &base_name, generics, &patterns, &values, context)?;
             sigs.instantiate_struct(def, type_args, &self.scope, line)?
         } else {
             pattern_id
         };
+        if !omitted.is_empty() {
+            let concrete = sigs
+                .struct_sig(id)
+                .ok_or_else(|| CheckError::at(line, "internal error: unknown struct"))?;
+            let types: Vec<Ty> = concrete.members().map(|(_, f)| f.ty()).collect();
+            for position in omitted {
+                self.expected = Some(types[position]);
+                let nil = self.value(&Expr::new(line, ExprKind::Nil))?;
+                values.insert(position, self.coerce(line, types[position], nil)?);
+            }
+        }
         Ok(sigs.construct(sigs.struct_ty(def, id), values))
     }
 }
@@ -12809,6 +13333,79 @@ mod tests {
 
     fn main_rejected_at(body: &str) -> (u32, String) {
         rejected_at(&format!("func main() {{\n{body}\n}}"))
+    }
+
+    #[test]
+    fn an_optional_var_member_may_be_left_out_of_the_memberwise_initializer() {
+        check_all(
+            "class Node {\n  var value: Int\n  var next: Node?\n  weak var back: Node?\n}\nstruct P { var x: Int?\n var y: Int }\nfunc main() {\n  let n = Node(value: 1)\n  let m = Node(value: 2, next: n)\n  let p = P(y: 3)\n  let q = P(x: 1, y: 2)\n}",
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn an_optional_let_member_must_be_given_to_the_memberwise_initializer() {
+        let (line, message) = rejected_at(
+            "struct P { let x: Int?\n var y: Int }\nfunc main() {\n  let p = P(y: 3)\n}",
+        );
+        assert_eq!(line, 4);
+        assert!(message.contains("takes 2 member(s)"), "{message}");
+    }
+
+    #[test]
+    fn an_optional_var_member_of_a_generic_type_is_inferred_without_its_value() {
+        check_all(
+            "class Box<T> {\n  var value: T\n  var next: Box<T>?\n}\nclass Cell<T> {\n  var next: Cell<T>?\n  var value: T\n}\nfunc main() {\n  let a = Box(value: 1)\n  let b = Box(value: 2, next: a)\n  let c = Cell(value: \"s\")\n}",
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn an_optional_var_member_of_a_generic_type_only_taking_its_own_type_cannot_be_inferred() {
+        let (line, _) = rejected_at(
+            "class Box<T> {\n  var next: Box<T>?\n}\nfunc main() {\n  let a = Box()\n}",
+        );
+        assert_eq!(line, 5);
+    }
+
+    #[test]
+    fn bitwise_operators_work_on_integers() {
+        check_main(
+            "var a = 12\nlet b = a & 10\nlet c = a | 3\nlet d = a ^ 5\nlet e = ~a\nlet f = a << 2\nlet g = a >> 1\na &= 6\na |= 1\na ^= 3\na <<= 1\na >>= 1\nprint(b + c + d + e + f + g + a)",
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn bitwise_operators_reject_operands_that_are_not_integers() {
+        for body in [
+            "let x = true & false",
+            "let x = 1 | true",
+            "let x = ~true",
+            "let x = \"a\" << 1",
+            "var x = 1\nx <<= true",
+        ] {
+            let (line, message) = main_rejected_at(body);
+            assert!(line >= 2, "{body}");
+            assert!(
+                message.contains("Int") || message.contains("Bool"),
+                "{message}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_operator_function_may_define_a_bitwise_operator_for_a_struct() {
+        check_all(
+            "struct F { var bits: Int }\nfunc |(l: F, r: F) -> F { return F(bits: l.bits | r.bits) }\nprefix func ~(f: F) -> F { return F(bits: ~f.bits) }\nfunc main() {\nlet f = F(bits: 1) | F(bits: 2)\nprint((~f).bits)\n}",
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn a_bitwise_operator_is_a_function_where_a_closure_is_expected() {
+        check_main("let xs = [1, 2, 3]\nprint(xs.reduce(0, |))\nprint(xs.reduce(7, &))\nprint(xs.reduce(0, ^))")
+            .unwrap();
     }
 
     #[test]
