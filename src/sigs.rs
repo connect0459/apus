@@ -2296,7 +2296,67 @@ impl Signatures {
         Ok(())
     }
 
+    fn check_init_override(&self, func: &FuncDecl, owner: &str) -> CResult<()> {
+        let line = func.line();
+        let (ty, _) = self.member_owner(func, owner)?;
+        if !ty.is_class() {
+            return Err(CheckError::at(
+                line,
+                format!("'override' applies only to initializers of a class, not of '{owner}'"),
+            ));
+        }
+        let Some(parent) = self.superclass(ty) else {
+            return Err(CheckError::at(
+                line,
+                format!("'init' is marked 'override', but '{owner}' has no superclass"),
+            ));
+        };
+        let Some(mine) = self.funcs.get(func.name()) else {
+            return Ok(());
+        };
+        let mut current = Some(parent);
+        let mut inherited = false;
+        while let Some(candidate) = current {
+            let Some(name) = self.owner_name(candidate) else {
+                break;
+            };
+            if self.has_init(&name) {
+                let args = self.type_arguments(candidate);
+                let seen = |ty: Ty| self.subst(ty, &args, &[], line).unwrap_or(ty);
+                inherited = self.initializers(&name).iter().any(|init| {
+                    self.funcs.get(init).is_some_and(|theirs| {
+                        mine.params.len() == theirs.params.len()
+                            && mine
+                                .params
+                                .iter()
+                                .zip(&theirs.params)
+                                .all(|(a, b)| a.ty == seen(b.ty) && a.label == b.label)
+                    })
+                });
+                break;
+            }
+            current = self.superclass(candidate);
+            inherited = mine.params.is_empty() && current.is_none();
+        }
+        if inherited {
+            Ok(())
+        } else {
+            Err(CheckError::at(
+                line,
+                format!(
+                    "'init' is marked 'override', but no initializer of a superclass of '{owner}' has these parameters"
+                ),
+            ))
+        }
+    }
+
     fn check_override(&self, func: &FuncDecl) -> CResult<()> {
+        if func.is_init()
+            && func.is_override()
+            && let Some(owner) = func.owner()
+        {
+            return self.check_init_override(func, owner);
+        }
         let Some(owner) = func
             .owner()
             .filter(|_| !func.is_init() && !func.is_deinit())

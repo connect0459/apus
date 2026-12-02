@@ -7681,6 +7681,54 @@ fn a_bitwise_operator_rejects_operands_that_are_not_integers() {
 }
 
 #[test]
+fn an_initializer_may_override_one_of_the_superclass() {
+    assert_eq!(
+        run(
+            "class A {\n  var x: Int\n  init() {\n    self.x = 1\n  }\n  init(x: Int) {\n    self.x = x\n  }\n}\nclass B: A {\n  var y: Int\n  override init() {\n    self.y = 2\n    super.init()\n  }\n  override init(x: Int) {\n    self.y = x + 10\n    super.init(x: x)\n  }\n}\nlet a = B()\nlet b = B(x: 5)\nprint(a.x)\nprint(a.y)\nprint(b.x)\nprint(b.y)"
+        ),
+        "1\n2\n5\n15\n"
+    );
+}
+
+#[test]
+fn an_initializer_may_override_the_one_a_superclass_without_initializers_has() {
+    assert_eq!(
+        run(
+            "class A {\n  var x = 7\n}\nclass B: A {\n  var y: Int\n  override init() {\n    self.y = 2\n    super.init()\n  }\n}\nclass C: B {\n  override init() {\n    super.init()\n  }\n}\nlet c = C()\nprint(c.x + c.y)"
+        ),
+        "9\n"
+    );
+}
+
+#[test]
+fn an_overriding_initializer_that_matches_no_initializer_of_the_superclass_is_rejected() {
+    for (source, message) in [
+        (
+            "class A {\n  var x: Int\n  init(x: Int) {\n    self.x = x\n  }\n}\nclass B: A {\n  override init(y: Int) {\n    super.init(x: y)\n  }\n}\nfunc main() {\n}",
+            "no initializer",
+        ),
+        (
+            "class A {\n  var x: Int\n  init(x: Int) {\n    self.x = x\n  }\n}\nclass B: A {\n  override init(x: String) {\n    super.init(x: 1)\n  }\n}\nfunc main() {\n}",
+            "no initializer",
+        ),
+        (
+            "class A {\n  var x = 1\n}\nclass B: A {\n  override init(x: Int) {\n    super.init()\n  }\n}\nfunc main() {\n}",
+            "no initializer",
+        ),
+        (
+            "class A {\n  var x: Int\n  override init() {\n    self.x = 1\n  }\n}\nfunc main() {\n}",
+            "no superclass",
+        ),
+        (
+            "struct S {\n  var x: Int\n  override init() {\n    self.x = 1\n  }\n}\nfunc main() {\n}",
+            "applies only to",
+        ),
+    ] {
+        assert!(build_error(source).contains(message), "{source}");
+    }
+}
+
+#[test]
 fn a_member_default_that_is_not_a_literal_needs_a_type_and_labels_stay_in_order() {
     for (source, message) in [
         (

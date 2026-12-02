@@ -836,6 +836,9 @@ impl Parser<'_> {
     fn decl(&mut self) -> PResult<Decl> {
         let line = self.line();
         if self.eat_keyword("override") {
+            if self.eat_keyword("init") {
+                return self.init_decl(line).map(|f| Decl::Func(f.as_override()));
+            }
             self.expect_keyword("func")?;
             self.func_decl(line).map(|f| Decl::Func(f.as_override()))
         } else if self.eat_keyword("mutating") {
@@ -3257,6 +3260,15 @@ mod tests {
     }
 
     #[test]
+    fn override_marks_an_initializer_as_overriding() {
+        let Decl::Func(f) = try_parse("override init(x: Int) { }").unwrap() else {
+            panic!("expected a function");
+        };
+        assert!(f.is_init() && f.is_override());
+        assert_eq!(f.params().len(), 1);
+    }
+
+    #[test]
     fn override_marks_a_function_as_overriding() {
         let f = func("override func f() { }");
         assert!(f.is_override());
@@ -3264,8 +3276,9 @@ mod tests {
     }
 
     #[test]
-    fn override_must_be_followed_by_func() {
-        assert!(try_parse("override init() { }").is_err());
+    fn override_must_be_followed_by_func_or_init() {
+        assert!(try_parse("override var x: Int").is_err());
+        assert!(try_parse("override class C { }").is_err());
     }
 
     #[test]
