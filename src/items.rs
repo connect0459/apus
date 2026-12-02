@@ -683,6 +683,7 @@ pub fn split_items(tokens: &[Spanned]) -> Result<Vec<Item>, SplitError> {
     let nested = hoist_nested_types(&without_modifiers(tokens))?;
     let renamed = rename_operator_functions(&hoist_static_operators(&nested)?)?;
     let (tokens, hoisted) = hoist_static_properties(&renamed)?;
+    let tokens = hoist_global_properties(&tokens)?;
     let tokens = &tokens[..];
     let mut items = Vec::new();
     let mut top_level: Vec<Spanned> = hoisted.clone();
@@ -1154,6 +1155,51 @@ fn hoist_static_properties(tokens: &[Spanned]) -> Result<(Vec<Spanned>, Vec<Span
         k += 1;
     }
     Ok((rewritten, hoisted))
+}
+
+fn hoist_global_properties(tokens: &[Spanned]) -> Result<Vec<Spanned>, SplitError> {
+    let mut kept: Vec<Spanned> = Vec::with_capacity(tokens.len());
+    let mut depth = 0usize;
+    let mut i = 0;
+    while i < tokens.len() {
+        let token = tokens[i].token();
+        match token {
+            Token::Punct(p) if p == "{" || p == "(" || p == "[" => depth += 1,
+            Token::Punct(p) if p == "}" || p == ")" || p == "]" => {
+                depth = depth.saturating_sub(1);
+            }
+            Token::Ident(k) if k == "var" && depth == 0 && starts_declaration(tokens, i) => {
+                if let Some(property) = computed_property(tokens, i, false, false)?
+                    && property.kept.is_empty()
+                {
+                    for mut accessor in property.accessors {
+                        for token in &mut accessor {
+                            if let Token::Ident(name) = token.token()
+                                && let Some(renamed) = global_accessor_name(name)
+                            {
+                                *token = Spanned::new(Token::Ident(renamed), token.line());
+                                break;
+                            }
+                        }
+                        kept.extend(accessor);
+                    }
+                    i = property.next;
+                    continue;
+                }
+            }
+            _ => {}
+        }
+        kept.push(tokens[i].clone());
+        i += 1;
+    }
+    Ok(kept)
+}
+
+fn global_accessor_name(name: &str) -> Option<String> {
+    ["get", "set", "modify"].iter().find_map(|kind| {
+        name.strip_prefix(&format!("${kind}_"))
+            .map(|rest| format!("$g{kind}_{rest}"))
+    })
 }
 
 fn is_punct(token: &Token, text: &str) -> bool {
@@ -2632,6 +2678,31 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn a_computed_variable_at_the_top_level_becomes_functions_of_its_own() {
+        let found = items(
+            "var base = 1\nvar twice: Int {\n get { return base * 2 }\n set { base = newValue / 2 }\n}\nvar three: Int { return 3 }\nfunc main() { }",
+        );
+        let names: Vec<&str> = found.iter().map(Item::name).collect();
+        assert!(names.contains(&"$gget_twice"), "{names:?}");
+        assert!(names.contains(&"$gset_twice"), "{names:?}");
+        assert!(names.contains(&"$gget_three"), "{names:?}");
+        let top = found.iter().find(|i| i.is_top_level()).unwrap();
+        assert!(
+            !top.tokens()
+                .iter()
+                .any(|t| matches!(t.token(), Token::Ident(k) if k == "twice" || k == "three"))
+        );
+    }
+
+    #[test]
+    fn a_variable_with_a_value_or_inside_a_function_stays_where_it_is() {
+        let found = items(
+            "var a: Int = 1\nvar f: (Int) -> Int = { $0 + 1 }\nfunc main() {\n var inner: Int { return 1 }\n}",
+        );
+        assert!(found.iter().all(|i| !i.name().starts_with("$g")));
     }
 
     #[test]

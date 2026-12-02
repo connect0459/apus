@@ -7975,6 +7975,32 @@ fn a_modify_accessor_runs_its_code_around_the_change() {
 }
 
 #[test]
+fn a_computed_variable_at_the_top_level_is_read_and_assigned_like_a_variable() {
+    assert_eq!(
+        run(
+            "var base = 10\nvar twice: Int {\n  get { return base * 2 }\n  set { base = newValue / 2 }\n}\nvar three: Int { return 3 }\nfunc show() {\n  print(twice + three)\n}\nprint(twice)\ntwice = 40\nprint(base)\ntwice += 2\nprint(twice)\nshow()"
+        ),
+        "20\n20\n42\n45\n"
+    );
+}
+
+#[test]
+fn a_computed_variable_at_the_top_level_may_use_read_and_modify() {
+    assert_eq!(
+        run(
+            "private var backing = 0\nvar x: Int {\n  _read {\n    print(\"read: yielding \" + String(backing))\n    yield backing\n    backing += 1\n  }\n  _modify {\n    var temp = backing\n    print(\"modify: current \" + String(temp))\n    yield &temp\n    print(\"modify: incoming \" + String(temp))\n    if temp >= backing {\n      backing = temp\n    }\n  }\n}\nprint(x)\nprint(x)\nx -= 10\nx += 10\nprint(x)"
+        ),
+        "read: yielding 0\n0\nread: yielding 1\n1\nmodify: current 2\nmodify: incoming -8\nmodify: current 2\nmodify: incoming 12\nread: yielding 12\n12\n"
+    );
+}
+
+#[test]
+fn a_get_only_computed_variable_cannot_be_assigned() {
+    let message = build_error("var three: Int { return 3 }\nthree = 4");
+    assert!(message.contains("get-only"), "{message}");
+}
+
+#[test]
 fn a_member_default_that_is_not_a_literal_needs_a_type_and_labels_stay_in_order() {
     for (source, message) in [
         (

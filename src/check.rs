@@ -3127,6 +3127,79 @@ impl<'a> FnCx<'a> {
         }))
     }
 
+    fn global_assign(
+        &mut self,
+        line: u32,
+        target: &Expr,
+        op: Option<BinOp>,
+        value: &Expr,
+    ) -> CResult<Option<TStmt>> {
+        let ExprKind::Ident(name) = target.kind() else {
+            return Ok(None);
+        };
+        if self.lookup(name, line).is_ok() || self.sigs.func(&format!("$gget_{name}")).is_none() {
+            return Ok(None);
+        }
+        let setter = format!("$gset_{name}");
+        let modify = format!("$gmodify_{name}");
+        let has_setter = self.sigs.func(&setter).is_some();
+        let has_modify = self.sigs.func(&modify).is_some();
+        let call = if has_modify && (op.is_some() || !has_setter) {
+            let operand = Expr::new(line, ExprKind::Ident("$0".to_string()));
+            let produced = match op {
+                None => value.clone(),
+                Some(op) => Expr::new(
+                    line,
+                    ExprKind::Binary {
+                        op,
+                        lhs: Box::new(operand),
+                        rhs: Box::new(value.clone()),
+                    },
+                ),
+            };
+            let closure = Expr::new(
+                line,
+                ExprKind::Closure(Box::new(ClosureExpr::new(
+                    None,
+                    None,
+                    vec![Stmt::new(line, StmtKind::Return(Some(produced)))],
+                ))),
+            );
+            Expr::new(
+                line,
+                ExprKind::Call {
+                    callee: modify,
+                    args: vec![Arg::new(None, closure)],
+                },
+            )
+        } else if has_setter {
+            let new_value = match op {
+                None => value.clone(),
+                Some(op) => Expr::new(
+                    line,
+                    ExprKind::Binary {
+                        op,
+                        lhs: Box::new(target.clone()),
+                        rhs: Box::new(value.clone()),
+                    },
+                ),
+            };
+            Expr::new(
+                line,
+                ExprKind::Call {
+                    callee: setter,
+                    args: vec![Arg::new(None, new_value)],
+                },
+            )
+        } else {
+            return Err(CheckError::at(
+                line,
+                format!("cannot assign to '{name}': it is a get-only property"),
+            ));
+        };
+        self.expr_stmt(&call).map(Some)
+    }
+
     fn computed_assign(
         &mut self,
         line: u32,
@@ -6146,6 +6219,9 @@ impl<'a> FnCx<'a> {
             && self.is_super(base)
         {
             return self.super_member_assign(line, target, name, op, value);
+        }
+        if let Some(stmt) = self.global_assign(line, target, op, value)? {
+            return Ok(stmt);
         }
         if let Some(stmt) = self.static_assign(line, target, op, value)? {
             return Ok(stmt);
@@ -10999,6 +11075,9 @@ impl<'a> FnCx<'a> {
                 Ok(binding) => Ok(TExpr::Local(binding.local, binding.ty)),
                 Err(error) => match self.implicit_member(line, name) {
                     None if let Some(read) = self.implicit_computed_read(line, name)? => Ok(read),
+                    None if self.sigs.func(&format!("$gget_{name}")).is_some() => {
+                        self.call(line, &format!("$gget_{name}"), &[], expected)
+                    }
                     Some((receiver, index, field)) => Ok(TExpr::Field {
                         base: Box::new(TExpr::Local(receiver.local, receiver.ty)),
                         index,
