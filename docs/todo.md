@@ -136,7 +136,8 @@
     - [x] `subscript` declarations in structs, classes, enums and extensions: getter and setter, read-only body, several and labeled parameters, overloads, generic owners, write back through a part (see the subscript decision)
     - [x] variadic, static and parameterless subscripts (`Foo[]`, `Type[i]`, `Type[i] = x`), see the subscript decision
     - [x] subscript requirements in protocols (`subscript(i: Int) -> T { get set }`), through type parameters and protocol values, also overloaded, and subscripts in protocol extensions
-    - [ ] the next round, from the survey of the first errors after M12c: generic subscripts, metatypes
+    - [x] generic subscripts (`subscript<T: P>(x: T) -> T where ...`), with inference from the arguments
+    - [ ] the next round, from the survey of the first errors after M12c: metatypes
   - [ ] M12d: diagnostics tests (`-verify`, `expected-error`), after a `check` command exists
 
 ### Plan for M12
@@ -1238,4 +1239,6 @@ After M12b, 57 of the 62 applicable tests fail to build. The line of the first e
 
 **Protocols.** `subscript(params) -> T { get set }` in a protocol is the requirement `$get_subscript(params) -> T` and the mutating `$set_subscript(params, _ newValue: T)` (`Parser::subscript_requirement`; parameters are unlabeled unless a label is written). Both names are overloadable bases, so the renaming of methods applies to requirements as well, and `has_subscript_accessor` also accepts a requirement of the bound or the existential, so reads and writes go through `witness_call` and `dispatch_call` like a property. A protocol extension supplies a subscript as an ordinary member.
 
-**Consequences.** `x[(1, 2)]` with one tuple parameter reads as two arguments. Static subscripts cannot be overloaded (as static methods), a bare static name inside the type is not found (write `Type.name`), and a write back through a static subscript is not provided. `static` requirements, generic and `override` subscripts, `_modify` and `?.` writes through a subscript are not provided. Members declared as `var a = [1]` still need a type annotation, which the tests write. The upstream harness gains one test (19 of 62); `multiple_varargs` and `subscripting` stop at other features.
+**Generics.** `subscript<T: P>(...) -> R where ...` moves the type parameter list to both accessor functions and the `where` clause after the parameters (before the setter's body, after the getter's result); the type arguments are inferred, as Swift has no explicit ones for a subscript. Choosing among overloads now scores an exact type 3, a structured generic parameter (`[T]`) 2 and a bare type parameter 1, so `f(Int)` beats `f<T>(T)` and `f<T>([T])` beats `f<T>(T)`; bounds are still not part of the score.
+
+**Consequences.** `x[(1, 2)]` with one tuple parameter reads as two arguments. Static subscripts cannot be overloaded (as static methods), a bare static name inside the type is not found (write `Type.name`), and a write back through a static subscript is not provided. `static` and generic requirements, `override` subscripts, a closure argument to an overloaded method or subscript (its parameters have no expected type while the candidates are scored), two subscripts that differ only by a bound (they share one shape), `_modify` and `?.` writes through a subscript are not provided. Members declared as `var a = [1]` still need a type annotation, which the tests write. The upstream harness gains one test (19 of 62); `multiple_varargs` and `subscripting` stop at other features.
