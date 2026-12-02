@@ -1003,9 +1003,13 @@ fn extract_members(slice: &mut Vec<Spanned>) -> Result<Vec<Vec<Spanned>>, SplitE
             i = close + 1;
             continue;
         }
+        let static_subscript = depth == 1
+            && matches!(token, Token::Ident(k) if k == "static")
+            && matches!(slice.get(i + 1).map(Spanned::token), Some(Token::Ident(k)) if k == "subscript");
+        let subscript_at = if static_subscript { i + 1 } else { i };
         if depth == 1
-            && matches!(token, Token::Ident(k) if k == "subscript")
-            && let Some(property) = subscript_members(slice, i)?
+            && (static_subscript || matches!(token, Token::Ident(k) if k == "subscript"))
+            && let Some(property) = subscript_members(slice, subscript_at, static_subscript)?
         {
             members.extend(property.accessors);
             i = property.next;
@@ -1329,7 +1333,16 @@ fn subscript_function(
     tokens
 }
 
-fn subscript_members(slice: &[Spanned], at: usize) -> Result<Option<Property>, SplitError> {
+fn subscript_members(
+    slice: &[Spanned],
+    at: usize,
+    is_static: bool,
+) -> Result<Option<Property>, SplitError> {
+    let (getter, setter) = if is_static {
+        ("sget", "sset")
+    } else {
+        ("get", "set")
+    };
     let line = slice[at].line();
     let fail = |message: &str| SplitError {
         line,
@@ -1363,7 +1376,7 @@ fn subscript_members(slice: &[Spanned], at: usize) -> Result<Option<Property>, S
     let mut functions = Vec::new();
     if shorthand {
         functions.push(subscript_function(
-            "get",
+            getter,
             &parameters,
             None,
             Some(ty),
@@ -1374,11 +1387,11 @@ fn subscript_members(slice: &[Spanned], at: usize) -> Result<Option<Property>, S
         for (kind, name, body, block_line, modifier) in accessor_blocks(content)? {
             match kind.as_str() {
                 "get" => functions.push(marked(
-                    subscript_function("get", &parameters, None, Some(ty), &body, block_line),
+                    subscript_function(getter, &parameters, None, Some(ty), &body, block_line),
                     modifier.as_deref(),
                 )),
                 "_read" => functions.push(subscript_function(
-                    "get",
+                    getter,
                     &parameters,
                     None,
                     Some(ty),
@@ -1389,7 +1402,7 @@ fn subscript_members(slice: &[Spanned], at: usize) -> Result<Option<Property>, S
                     let name = name.unwrap_or_else(|| "newValue".to_string());
                     functions.push(marked(
                         subscript_function(
-                            "set",
+                            setter,
                             &parameters,
                             Some((&name, ty)),
                             None,

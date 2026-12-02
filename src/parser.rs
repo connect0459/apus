@@ -2375,6 +2375,9 @@ impl Parser<'_> {
     fn subscript_arguments(&mut self) -> PResult<(Vec<Expr>, Vec<Option<String>>)> {
         let mut items = Vec::new();
         let mut labels = Vec::new();
+        if self.is_punct("]") {
+            return Ok((items, labels));
+        }
         loop {
             let labeled = self.peek_word().is_some()
                 && matches!(self.peek_at(1), Some(Token::Punct(p)) if p == ":");

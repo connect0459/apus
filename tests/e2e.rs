@@ -9423,3 +9423,41 @@ fn a_subscript_read_accessor_and_a_custom_setter_name_are_accepted() {
         "7\n"
     );
 }
+
+#[test]
+fn a_variadic_subscript_collects_its_arguments() {
+    assert_eq!(
+        run(
+            "struct Sum {\n  subscript(xs: Int...) -> Int {\n    var t = 0\n    for x in xs { t += x }\n    return t\n  }\n}\nlet s = Sum()\nprint(s[1, 2, 3])\nprint(s[5])\nprint(s[])"
+        ),
+        "6\n5\n0\n"
+    );
+}
+
+#[test]
+fn a_subscript_without_parameters_is_indexed_with_empty_brackets() {
+    assert_eq!(
+        run(
+            "struct Foo {\n  subscript() -> String {\n    return \"instance\"\n  }\n}\nprint(Foo()[])"
+        ),
+        "instance\n"
+    );
+}
+
+#[test]
+fn a_static_subscript_is_read_and_assigned_on_the_type() {
+    assert_eq!(
+        run(
+            "struct Registry {\n  static var slots: [Int] = [0, 0, 0]\n  static subscript(i: Int) -> Int {\n    get { return Registry.slots[i] }\n    set { Registry.slots[i] = newValue }\n  }\n}\nstruct Name {\n  static subscript() -> String {\n    return \"static\"\n  }\n}\nRegistry[1] = 4\nRegistry[1] += 3\nRegistry[2] = Registry[1] * 2\nprint(Registry[1])\nprint(Registry[2])\nprint(Name[])"
+        ),
+        "7\n14\nstatic\n"
+    );
+}
+
+#[test]
+fn a_static_subscript_without_a_setter_is_read_only() {
+    let message = build_error(
+        "struct S {\n  static subscript(i: Int) -> Int {\n    return i\n  }\n}\nfunc main() {\n  S[1] = 2\n}",
+    );
+    assert!(message.contains("get-only"), "{message}");
+}

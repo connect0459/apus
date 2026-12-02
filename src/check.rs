@@ -8979,7 +8979,8 @@ impl<'a> FnCx<'a> {
 
     fn subscript_arguments(index: &Expr) -> Vec<Arg> {
         match index.kind() {
-            ExprKind::Tuple(items, labels) if !items.is_empty() => items
+            ExprKind::Tuple(items, _) if items.is_empty() => Vec::new(),
+            ExprKind::Tuple(items, labels) => items
                 .iter()
                 .zip(labels)
                 .map(|(item, label)| Arg::new(label.clone(), item.clone()))
@@ -8998,6 +8999,30 @@ impl<'a> FnCx<'a> {
         let ExprKind::Index { base, index } = target.kind() else {
             return Ok(None);
         };
+        if let Some(getter) = self.static_getter(base, "subscript") {
+            let setter = getter.replace(".$sget_", ".$sset_");
+            if self.sigs.func(&setter).is_none() {
+                return Err(CheckError::at(
+                    line,
+                    "cannot assign through a static subscript: it is get-only",
+                ));
+            }
+            let new_value = match op {
+                None => value.clone(),
+                Some(op) => Expr::new(
+                    line,
+                    ExprKind::Binary {
+                        op,
+                        lhs: Box::new(target.clone()),
+                        rhs: Box::new(value.clone()),
+                    },
+                ),
+            };
+            let mut args = Self::subscript_arguments(index);
+            args.push(Arg::new(None, new_value));
+            let call = self.call(line, &setter, &args, None)?;
+            return Ok(Some(TStmt::Eval(call)));
+        }
         let Ok(subject) = self.value(base) else {
             return Ok(None);
         };
@@ -9038,6 +9063,10 @@ impl<'a> FnCx<'a> {
     }
 
     fn subscript(&mut self, line: u32, base: &Expr, index: &Expr) -> CResult<TExpr> {
+        if let Some(getter) = self.static_getter(base, "subscript") {
+            let args = Self::subscript_arguments(index);
+            return self.call(line, &getter, &args, None);
+        }
         let array = self.value(base)?;
         if self.takes_user_subscript(array.ty(), index) {
             let args = Self::subscript_arguments(index);
