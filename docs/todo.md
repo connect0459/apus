@@ -135,7 +135,8 @@
     - [x] methods overloaded by their labels or parameter types, also through `override`, protocol requirements, bounds and existentials (see the method overload decision)
     - [x] `subscript` declarations in structs, classes, enums and extensions: getter and setter, read-only body, several and labeled parameters, overloads, generic owners, write back through a part (see the subscript decision)
     - [x] variadic, static and parameterless subscripts (`Foo[]`, `Type[i]`, `Type[i] = x`), see the subscript decision
-    - [ ] the next round, from the survey of the first errors after M12c: subscript requirements in protocols, generic subscripts, metatypes
+    - [x] subscript requirements in protocols (`subscript(i: Int) -> T { get set }`), through type parameters and protocol values, also overloaded, and subscripts in protocol extensions
+    - [ ] the next round, from the survey of the first errors after M12c: generic subscripts, metatypes
   - [ ] M12d: diagnostics tests (`-verify`, `expected-error`), after a `check` command exists
 
 ### Plan for M12
@@ -1235,4 +1236,6 @@ After M12b, 57 of the 62 applicable tests fail to build. The line of the first e
 
 **Later addition.** `static subscript` becomes `$sget_subscript` and `$sset_subscript` (receiver-less, like a static property), read and assigned as `Type[i]` where the base names a type; `x[]` is an index with no arguments, so a `()` argument cannot be passed to a subscript. Variadic parameters need no work of their own, since the accessors are ordinary functions.
 
-**Consequences.** `x[(1, 2)]` with one tuple parameter reads as two arguments. Static subscripts cannot be overloaded (as static methods), a bare static name inside the type is not found (write `Type.name`), and a write back through a static subscript is not provided. Generic and `override` subscripts, `_modify`, subscripts in protocols and `?.` writes through a subscript are not provided. Members declared as `var a = [1]` still need a type annotation, which the tests write. The upstream harness gains one test (19 of 62); `multiple_varargs` and `subscripting` stop at other features.
+**Protocols.** `subscript(params) -> T { get set }` in a protocol is the requirement `$get_subscript(params) -> T` and the mutating `$set_subscript(params, _ newValue: T)` (`Parser::subscript_requirement`; parameters are unlabeled unless a label is written). Both names are overloadable bases, so the renaming of methods applies to requirements as well, and `has_subscript_accessor` also accepts a requirement of the bound or the existential, so reads and writes go through `witness_call` and `dispatch_call` like a property. A protocol extension supplies a subscript as an ordinary member.
+
+**Consequences.** `x[(1, 2)]` with one tuple parameter reads as two arguments. Static subscripts cannot be overloaded (as static methods), a bare static name inside the type is not found (write `Type.name`), and a write back through a static subscript is not provided. `static` requirements, generic and `override` subscripts, `_modify` and `?.` writes through a subscript are not provided. Members declared as `var a = [1]` still need a type annotation, which the tests write. The upstream harness gains one test (19 of 62); `multiple_varargs` and `subscripting` stop at other features.
