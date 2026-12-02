@@ -13,7 +13,7 @@ use crate::sigs::{
     ARRAY, ARRAY_COUNT, CHARACTERS, COMPARABLE, CONTAINS, CResult, DICT_COUNT, DICT_USED,
     DICTIONARY, ENTRIES, ENUMERATED, EQUAL, EQUATABLE, ERROR, EnumSig, FATAL_ERROR, FROM_PAIRS,
     FieldSig, FuncSig, HASH, JOINED, KEYS, MethodCandidate, NONE_CASE, PRINT, ParamSig, RANGE,
-    REPEATING, SET, SOME_CASE, SPLIT, TO_SET, VALUES, ZIP, bound_includes, scope_of,
+    REPEATING, SET, SOME_CASE, SPLIT, TO_SET, TYPE_NAME, VALUES, ZIP, bound_includes, scope_of,
 };
 use crate::tir::{ArrayOp, DictOp, LocalId, StrOp, TExpr, TFunc, TStmt};
 use crate::types::{StructId, Ty};
@@ -2120,6 +2120,29 @@ pub fn set_from_array_function(sigs: &Signatures, array: Ty, name: String) -> CR
     ));
     body.push(TStmt::Return(Some(local(result, set))));
     Ok(TFunc::new(name, 1, set, cx.locals, body))
+}
+
+pub fn type_name_function(sigs: &Signatures, ty: Ty, name: String) -> CResult<TFunc> {
+    let cx = synthetic_cx(sigs, &name, Ty::Str);
+    let text = if let Some(element) = sigs.array_element(ty) {
+        format!("Array<{}>", sigs.type_name(element))
+    } else if let Some((key, value)) = sigs.table_parts(ty) {
+        if sigs.is_set(ty) {
+            format!("Set<{}>", sigs.type_name(key))
+        } else {
+            format!(
+                "Dictionary<{}, {}>",
+                sigs.type_name(key),
+                sigs.type_name(value)
+            )
+        }
+    } else if let Some(inner) = sigs.unwrapped(ty) {
+        format!("Optional<{}>", sigs.type_name(inner))
+    } else {
+        sigs.type_name(ty)
+    };
+    let body = vec![TStmt::Return(Some(TExpr::Str(text)))];
+    Ok(TFunc::new(name, 0, Ty::Str, cx.locals, body))
 }
 
 pub fn repeating_function(sigs: &Signatures, array: Ty, name: String) -> CResult<TFunc> {
@@ -10597,6 +10620,7 @@ impl<'a> FnCx<'a> {
                 after: vec![TStmt::Eval(value)],
             }),
             Ty::Enum(_) => Ok(self.enum_name(value)),
+            other if self.sigs.meta_target(other).is_some() => Ok(self.meta_text(other)),
             other if self.sigs.tuple_elements(other).is_some() => self.tuple_text(line, value),
             other => Err(CheckError::at(
                 line,
@@ -10606,6 +10630,71 @@ impl<'a> FnCx<'a> {
                 ),
             )),
         }
+    }
+
+    fn metatype_operand(&mut self, base: &Expr) -> Option<Ty> {
+        let held = self.value(base).ok()?;
+        self.sigs.meta_target(held.ty())
+    }
+
+    fn meta_init(
+        &mut self,
+        line: u32,
+        target: Ty,
+        args: &[Arg],
+        expected: Option<Ty>,
+    ) -> CResult<TExpr> {
+        if target.is_param_like() {
+            return self.param_init(line, target, args);
+        }
+        let sigs = self.sigs;
+        match sigs.owner_name(target) {
+            Some(owner) if sigs.type_arguments(target).is_empty() => {
+                self.call(line, &owner, args, expected)
+            }
+            _ => Err(CheckError::at(
+                line,
+                format!(
+                    "'init' through a metatype of {} is not supported",
+                    self.name_of(target)
+                ),
+            )),
+        }
+    }
+
+    fn meta_text(&self, meta: Ty) -> TExpr {
+        let target = self.sigs.meta_target(meta).unwrap_or(Ty::Void);
+        TExpr::Call {
+            callee: TYPE_NAME.to_string(),
+            type_args: vec![target],
+            args: Vec::new(),
+            ret: Ty::Str,
+        }
+    }
+
+    fn meta_value(&self, line: u32, target: Ty) -> CResult<TExpr> {
+        let ty = self
+            .sigs
+            .meta_of(target)
+            .map_err(|e| CheckError::at(line, e.message()))?;
+        Ok(TExpr::StructInit {
+            ty,
+            args: Vec::new(),
+        })
+    }
+
+    fn type_operand(&mut self, line: u32, expr: &Expr) -> Option<CResult<Ty>> {
+        let written = match expr.kind() {
+            ExprKind::Ident(name) => {
+                if self.lookup(name, line).is_ok() {
+                    return None;
+                }
+                TypeRef::from(name.as_str())
+            }
+            ExprKind::Member { .. } => TypeRef::from(self.type_path(expr)?.as_str()),
+            _ => crate::parser::expr_as_type(expr)?,
+        };
+        Some(self.sigs.resolve_type(&written, &self.scope, line))
     }
 
     fn tuple_text(&mut self, line: u32, value: TExpr) -> CResult<TExpr> {
@@ -11167,6 +11256,9 @@ impl<'a> FnCx<'a> {
         if self.sigs.tuple_elements(value.ty()).is_some() {
             return Ok(TStmt::Print(self.tuple_text(line, value)?));
         }
+        if self.sigs.meta_target(value.ty()).is_some() {
+            return Ok(TStmt::Print(self.meta_text(value.ty())));
+        }
         if !matches!(value.ty(), Ty::Int | Ty::Bool | Ty::Str) {
             return Err(CheckError::at(
                 line,
@@ -11498,7 +11590,9 @@ impl<'a> FnCx<'a> {
                 let getter = self.static_getter(base, name).unwrap_or_default();
                 self.call(line, &getter, &[], expected)
             }
-            ExprKind::Member { base, name } if self.enum_target(base).is_some() => {
+            ExprKind::Member { base, name }
+                if name != "self" && self.enum_target(base).is_some() =>
+            {
                 self.enum_case(line, base, name, expected)
             }
             ExprKind::MemberCall { base, name, args } if self.enum_target(base).is_some() => {
@@ -11510,6 +11604,12 @@ impl<'a> FnCx<'a> {
                 let qualified = self.nested_type_of(base, name).unwrap_or_default();
                 self.call(line, &qualified, args, expected)
             }
+            ExprKind::MemberCall { base, name, args }
+                if name == "init" && self.metatype_operand(base).is_some() =>
+            {
+                let target = self.metatype_operand(base).unwrap_or(Ty::Void);
+                self.meta_init(line, target, args, expected)
+            }
             ExprKind::MemberCall { base, name, args } => {
                 self.method_call(line, base, name, args, expected, None)
             }
@@ -11519,6 +11619,12 @@ impl<'a> FnCx<'a> {
                 type_args,
                 args,
             } => self.method_call(line, base, name, args, expected, Some(type_args)),
+            ExprKind::Member { base, name } if name == "self" => {
+                match self.type_operand(line, base) {
+                    Some(target) => self.meta_value(line, target?),
+                    None => self.value(base),
+                }
+            }
             ExprKind::Member { base, name } if name == "lazy" => self.lazy_of(line, base),
             ExprKind::Member { base, name } if self.is_super(base) => {
                 self.super_member_read(line, name)
@@ -12933,6 +13039,23 @@ impl<'a> FnCx<'a> {
         }
         if matches!(callee, ARRAY | DICTIONARY | SET) {
             return self.collection_init(line, callee, explicit, args, expected);
+        }
+        if callee == "type"
+            && explicit.is_none()
+            && self.lookup(callee, line).is_err()
+            && self.sigs.func(callee).is_none()
+        {
+            let [arg] = args else {
+                return Err(CheckError::at(line, "type(of:) takes one value"));
+            };
+            if arg.label() != Some("of") {
+                return Err(CheckError::at(
+                    line,
+                    "type(of:) takes one value labeled 'of'",
+                ));
+            }
+            let held = self.value(arg.value())?;
+            return self.meta_value(line, held.ty());
         }
         if callee == "zip" && self.lookup(callee, line).is_err() && self.sigs.func(callee).is_none()
         {

@@ -234,7 +234,7 @@ fn operator_function(text: &str) -> Option<BinOp> {
     })
 }
 
-fn expr_as_type(expr: &Expr) -> Option<TypeRef> {
+pub fn expr_as_type(expr: &Expr) -> Option<TypeRef> {
     match expr.kind() {
         ExprKind::Ident(name) => Some(TypeRef::from(name.as_str())),
         ExprKind::GenericName { name, type_args } => {
@@ -499,7 +499,10 @@ impl Parser<'_> {
             }
         } else {
             let mut name = self.name()?;
-            while self.is_punct(".") && !self.on_new_line_before_dot() {
+            while self.is_punct(".")
+                && !self.on_new_line_before_dot()
+                && !matches!(self.peek_at(1), Some(Token::Ident(w)) if w == "Type")
+            {
                 self.pos += 1;
                 name = format!("{name}.{}", self.name()?);
             }
@@ -519,6 +522,12 @@ impl Parser<'_> {
             ty = TypeRef::from(composition_name(&members).as_str());
         }
         loop {
+            if self.is_punct(".") && matches!(self.peek_at(1), Some(Token::Ident(w)) if w == "Type")
+            {
+                self.pos += 2;
+                ty = TypeRef::new("$Meta".to_string(), vec![ty]);
+                continue;
+            }
             let wraps = if self.eat_punct("??") {
                 2
             } else if self.eat_punct("?") {
@@ -2246,9 +2255,7 @@ impl Parser<'_> {
                     },
                 ));
             } else if self.eat_punct(".") {
-                let after_super =
-                    matches!(expr.kind(), ExprKind::Ident(n) if n == "super" || n == "self");
-                let name = if after_super && self.eat_keyword("init") {
+                let name = if self.eat_keyword("init") {
                     "init".to_string()
                 } else if let Some(Token::Int(position)) = self.peek() {
                     let text = position.to_string();
@@ -3465,8 +3472,9 @@ mod tests {
     }
 
     #[test]
-    fn init_cannot_follow_a_dot_on_other_values() {
-        assert!(try_parse("func f() { a.init() }").is_err());
+    fn init_after_a_dot_on_any_value_is_a_member_call_for_the_checker_to_judge() {
+        let e = expr("a.init()");
+        assert!(matches!(e.kind(), ExprKind::MemberCall { name, .. } if name == "init"));
     }
 
     fn declared(declarations: &str, src: &str) -> Result<Expr, ParseError> {
@@ -3735,6 +3743,28 @@ mod tests {
             panic!("expected an index");
         };
         assert_eq!(*index, ex(ExprKind::Int(1)));
+    }
+
+    #[test]
+    fn a_type_followed_by_dot_type_is_a_metatype() {
+        let found = func("func f(_ a: T.Type, _ b: [Int].Type?, _ c: Outer.Inner.Type) { }");
+        let shown: Vec<String> = found
+            .params()
+            .iter()
+            .map(|p| format!("{:?}", p.ty()))
+            .collect();
+        assert!(
+            shown[0].contains("$Meta") && shown[0].contains("\"T\""),
+            "{shown:?}"
+        );
+        assert!(
+            shown[1].contains("Optional") && shown[1].contains("$Meta"),
+            "{shown:?}"
+        );
+        assert!(
+            shown[2].contains("$Meta") && shown[2].contains("Outer.Inner"),
+            "{shown:?}"
+        );
     }
 
     #[test]

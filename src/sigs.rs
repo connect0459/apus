@@ -65,6 +65,9 @@ pub const CELL_DEF: usize = 4;
 pub const TUPLE_DEF: usize = 5;
 pub const WEAK_CELL_DEF: usize = TUPLE_DEF + MAX_TUPLE - 1;
 pub const UNOWNED_CELL_DEF: usize = WEAK_CELL_DEF + 1;
+pub const META: &str = "$Meta";
+pub const META_DEF: usize = UNOWNED_CELL_DEF + 1;
+pub const TYPE_NAME: &str = "$typeName";
 pub const DICTIONARY: &str = "Dictionary";
 pub const SET: &str = "Set";
 pub const DICT_COUNT: usize = 4;
@@ -166,6 +169,10 @@ fn unowned_cell_decl() -> StructDecl {
     )
     .with_generics(vec!["T".to_string()])
     .as_class()
+}
+
+fn meta_decl() -> StructDecl {
+    StructDecl::new(0, META.to_string(), Vec::new()).with_generics(vec!["T".to_string()])
 }
 
 fn cell_decl() -> StructDecl {
@@ -793,6 +800,7 @@ impl Signatures {
         }
         sigs.register_struct_def(&weak_cell_decl())?;
         sigs.register_struct_def(&unowned_cell_decl())?;
+        sigs.register_struct_def(&meta_decl())?;
         for decl in decls {
             match decl {
                 Decl::Struct(s) => sigs.register_struct_def(s)?,
@@ -3880,6 +3888,9 @@ impl Signatures {
             let shown: Vec<String> = params.iter().map(|p| self.display(*p, scope)).collect();
             return format!("({}) -> {}", shown.join(", "), self.display(ret, scope));
         }
+        if let Some(target) = self.meta_target(ty) {
+            return format!("{}.Type", self.display(target, scope));
+        }
         if let Some(element) = self.array_element(ty) {
             return format!("[{}]", self.display(element, scope));
         }
@@ -4056,6 +4067,18 @@ impl Signatures {
             .iter()
             .find(|(n, _, _)| n == name)
             .map(|(_, ty, mutable)| (*ty, *mutable))
+    }
+
+    pub fn meta_of(&self, ty: Ty) -> CResult<Ty> {
+        let id = self.instantiate_struct(META_DEF, vec![ty], &[], 0)?;
+        Ok(self.struct_ty(META_DEF, id))
+    }
+
+    pub fn meta_target(&self, ty: Ty) -> Option<Ty> {
+        match self.origin_of(ty)? {
+            (Kind::Struct, META_DEF, args) => args.first().copied(),
+            _ => None,
+        }
     }
 
     pub fn cell_value(&self, cell: Ty) -> Option<Ty> {

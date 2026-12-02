@@ -9531,3 +9531,70 @@ fn an_overload_with_a_concrete_parameter_beats_a_generic_one() {
         "int\ngeneric\n"
     );
 }
+
+#[test]
+fn a_metatype_prints_the_name_of_its_type() {
+    assert_eq!(
+        run(
+            "struct Box<T> {\n  var v: T\n}\nenum Color {\n  case red\n}\nprint(Int.self)\nprint(Box<Int>.self)\nprint(Color.self)\nprint([Int].self)\nprint([String: Int].self)\nprint((Int, String).self)\nprint(\"\\(String.self) and \\(Bool.self)\")"
+        ),
+        "Int\nBox<Int>\nColor\nArray<Int>\nDictionary<String, Int>\n(Int, String)\nString and Bool\n"
+    );
+}
+
+#[test]
+fn a_generic_function_infers_its_type_parameter_from_a_metatype() {
+    assert_eq!(
+        run(
+            "func name<T>(_ t: T.Type) -> String {\n  return \"\\(t)\"\n}\nfunc twice<T>(_ t: T.Type, _ x: T) -> [T] {\n  return [x, x]\n}\nprint(name(Int.self))\nprint(name([String].self))\nprint(twice(Int.self, 4).count)"
+        ),
+        "Int\nArray<String>\n2\n"
+    );
+}
+
+#[test]
+fn an_initializer_is_called_through_a_metatype_of_a_constrained_type_parameter() {
+    assert_eq!(
+        run(
+            "protocol Maker {\n  init()\n  var tag: Int { get }\n}\nstruct A: Maker {\n  init() {}\n  var tag: Int { return 1 }\n}\nclass B: Maker {\n  required init() {}\n  var tag: Int { return 2 }\n}\nfunc make<T: Maker>(_ t: T.Type) -> Int {\n  return t.init().tag\n}\nprint(make(A.self) + make(B.self) * 10)"
+        ),
+        "21\n"
+    );
+}
+
+#[test]
+fn type_of_gives_the_static_type_of_a_value() {
+    assert_eq!(
+        run(
+            "struct P {\n  var x: Int\n}\nlet p = P(x: 1)\nlet t = type(of: p)\nprint(t)\nprint(type(of: 3))\nprint(type(of: \"s\"))\nprint(type(of: [1, 2]))\nprint(type(of: (1, true)))"
+        ),
+        "P\nInt\nString\nArray<Int>\n(Int, Bool)\n"
+    );
+}
+
+#[test]
+fn a_metatype_is_stored_in_a_variable_a_member_and_a_parameter_of_its_own_type() {
+    assert_eq!(
+        run(
+            "struct Holder {\n  var kind: Int.Type\n}\nlet h = Holder(kind: Int.self)\nlet m: Int.Type = h.kind\nfunc show(_ t: Int.Type) {\n  print(t)\n}\nshow(m)\nshow(Int.self)"
+        ),
+        "Int\nInt\n"
+    );
+}
+
+#[test]
+fn a_metatype_of_one_type_is_not_a_metatype_of_another() {
+    let message = build_error("func main() {\n  let m: String.Type = Int.self\n}");
+    assert!(message.contains("Type"), "{message}");
+}
+
+#[test]
+fn a_name_that_is_a_variable_keeps_its_value_under_dot_self() {
+    assert_eq!(run("let n = 5\nprint(n.self + 1)"), "6\n");
+}
+
+#[test]
+fn init_called_on_a_value_that_is_not_a_metatype_is_rejected() {
+    let message = build_error("struct S {\n}\nfunc main() {\n  let s = S()\n  let t = s.init()\n}");
+    assert!(message.contains("init"), "{message}");
+}

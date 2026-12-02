@@ -8,10 +8,11 @@ use crate::check::{
     entry_function, env_drop_function, equality_function, hash_function, higher_order_function,
     joined_function, pairs_function, property_function, range_function, repeating_function,
     set_from_array_function, set_function, split_function, table_listing_function,
+    type_name_function,
 };
 use crate::sigs::{
     CHARACTERS, COMPARABLE, CONTAINS, Conformer, EQUAL, EQUATABLE, HASH, JOINED, RANGE, REPEATING,
-    SPLIT, Signatures, TO_SET,
+    SPLIT, Signatures, TO_SET, TYPE_NAME,
 };
 use crate::tir::{Descriptor, TFunc, Witnessed};
 use crate::types::Ty;
@@ -380,6 +381,13 @@ impl<'a> Instantiator<'a> {
             Rc::new(split_function(sigs, mangled.clone()).map_err(|e| e.message().to_string())?)
         } else if callee == JOINED {
             Rc::new(joined_function(sigs, mangled.clone()).map_err(|e| e.message().to_string())?)
+        } else if callee == TYPE_NAME {
+            Rc::new(
+                args.first()
+                    .map(|ty| type_name_function(sigs, *ty, mangled.clone()))
+                    .ok_or_else(|| "internal error: no type for a type name".to_string())?
+                    .map_err(|e| e.message().to_string())?,
+            )
         } else if callee == CONTAINS {
             Rc::new(
                 args.first()
