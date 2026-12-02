@@ -7907,6 +7907,54 @@ fn a_mutating_setter_cannot_assign_through_a_constant() {
 }
 
 #[test]
+fn a_computed_property_is_read_changed_and_written_back_when_a_part_of_it_is_assigned() {
+    assert_eq!(
+        run(
+            "struct Foo {\n  var _x: (Int, String, Int)\n  var x: (Int, String, Int) {\n    get { return _x }\n    set { _x = newValue }\n  }\n}\nstruct Bar {\n  var _foo: Foo\n  var foo: Foo {\n    get { return _foo }\n    set { _foo = newValue }\n  }\n}\nvar bar = Bar(_foo: Foo(_x: (1, \"two\", 3)))\nbar.foo.x.0 = 7\nbar.foo.x.1 = \"eight\"\nbar.foo.x.2 += 6\nprint(bar.foo.x.0)\nprint(bar.foo.x.1)\nprint(bar.foo.x.2)"
+        ),
+        "7\neight\n9\n"
+    );
+}
+
+#[test]
+fn a_computed_property_of_an_array_is_changed_in_place_through_its_setter() {
+    assert_eq!(
+        run(
+            "struct Box {\n  var store: [Int] = []\n  var items: [Int] {\n    get { return store }\n    set {\n      store = newValue\n      writes += 1\n    }\n  }\n  var writes = 0\n}\nvar b = Box()\nb.items.append(4)\nb.items.append(5)\nb.items[0] = 9\nb.items[1] += 1\nprint(b.store.count)\nprint(b.store[0] + b.store[1])\nprint(b.writes)"
+        ),
+        "2\n15\n4\n"
+    );
+}
+
+#[test]
+fn a_mutating_method_runs_on_a_computed_property_and_its_result_is_written_back() {
+    assert_eq!(
+        run(
+            "struct Counter {\n  var n = 0\n  mutating func bump() {\n    n += 1\n  }\n}\nstruct Holder {\n  var raw: Counter = Counter()\n  var counter: Counter {\n    get { return raw }\n    set { raw = newValue }\n  }\n}\nvar h = Holder()\nh.counter.bump()\nh.counter.bump()\nprint(h.raw.n)"
+        ),
+        "2\n"
+    );
+}
+
+#[test]
+fn a_computed_property_of_a_class_is_not_written_back() {
+    assert_eq!(
+        run(
+            "class Node {\n  var n = 0\n}\nstruct Holder {\n  var node: Node = Node()\n  var view: Node {\n    return node\n  }\n}\nlet h = Holder()\nh.view.n = 5\nh.view.n += 1\nprint(h.node.n)"
+        ),
+        "6\n"
+    );
+}
+
+#[test]
+fn a_part_of_a_get_only_property_cannot_be_assigned() {
+    let message = build_error(
+        "struct S {\n  var t: (Int, Int) {\n    return (1, 2)\n  }\n}\nfunc main() {\n  var s = S()\n  s.t.0 = 3\n}",
+    );
+    assert!(message.contains("get-only"), "{message}");
+}
+
+#[test]
 fn a_member_default_that_is_not_a_literal_needs_a_type_and_labels_stay_in_order() {
     for (source, message) in [
         (

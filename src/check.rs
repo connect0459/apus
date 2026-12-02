@@ -6178,7 +6178,128 @@ impl<'a> FnCx<'a> {
         })
     }
 
+    fn computed_kind(&mut self, node: &Expr) -> Option<bool> {
+        let ExprKind::Member { base, name } = node.kind() else {
+            return None;
+        };
+        if self.is_super(base) {
+            return None;
+        }
+        let Ok(subject) = self.value(base) else {
+            return None;
+        };
+        let sigs = self.sigs;
+        let getter = format!("$get_{name}");
+        if sigs.resolve_method(subject.ty(), &getter).is_none()
+            || sigs.stored_property(subject.ty(), &getter).is_some()
+            || self.stores_directly(base, subject.ty(), "$get_", name)
+        {
+            return None;
+        }
+        let held = self.value(node).ok()?;
+        let ty = held.ty();
+        if ty.is_param_like() {
+            return None;
+        }
+        let collection = sigs.array_element(ty).is_some() || sigs.table_parts(ty).is_some();
+        Some(!ty.is_class() || collection)
+    }
+
+    fn path_below(target: &Expr) -> Vec<&Expr> {
+        let mut nodes = vec![target];
+        let mut node = target;
+        while let ExprKind::Member { base, .. }
+        | ExprKind::Index { base, .. }
+        | ExprKind::IndexDefault { base, .. } = node.kind()
+        {
+            node = base;
+            nodes.push(node);
+        }
+        nodes
+    }
+
+    fn computed_in_path(&mut self, nodes: &[&Expr], include_target: bool) -> Option<(usize, bool)> {
+        let first = usize::from(!include_target);
+        (first..nodes.len())
+            .rev()
+            .find_map(|at| match self.computed_kind(nodes[at]) {
+                Some(true) => Some((at, true)),
+                Some(false) if at > 0 => Some((at, false)),
+                _ => None,
+            })
+    }
+
+    fn rebuilt_path(nodes: &[&Expr], at: usize, replacement: Expr) -> Expr {
+        let mut current = replacement;
+        for node in nodes[..at].iter().rev() {
+            let line = node.line();
+            current = match node.kind() {
+                ExprKind::Member { name, .. } => Expr::new(
+                    line,
+                    ExprKind::Member {
+                        base: Box::new(current),
+                        name: name.clone(),
+                    },
+                ),
+                ExprKind::Index { index, .. } => Expr::new(
+                    line,
+                    ExprKind::Index {
+                        base: Box::new(current),
+                        index: index.clone(),
+                    },
+                ),
+                ExprKind::IndexDefault { index, default, .. } => Expr::new(
+                    line,
+                    ExprKind::IndexDefault {
+                        base: Box::new(current),
+                        index: index.clone(),
+                        default: default.clone(),
+                    },
+                ),
+                _ => current,
+            };
+        }
+        current
+    }
+
+    fn written_back(
+        &mut self,
+        line: u32,
+        nodes: &[&Expr],
+        at: usize,
+        back: bool,
+        change: impl FnOnce(&mut Self, &Expr) -> CResult<Vec<TStmt>>,
+    ) -> CResult<Vec<TStmt>> {
+        let number = self.counter.get();
+        self.counter.set(number + 1);
+        let temp = format!("$wb{number}");
+        let held = nodes[at];
+        let mut stmts = vec![self.stmt(&Stmt::new(
+            line,
+            StmtKind::Let {
+                name: temp.clone(),
+                mutable: true,
+                ty: None,
+                init: Some(held.clone()),
+            },
+        ))?];
+        let named = Expr::new(line, ExprKind::Ident(temp));
+        let rewritten = Self::rebuilt_path(nodes, at, named.clone());
+        stmts.extend(change(self, &rewritten)?);
+        if back {
+            stmts.push(self.assign(line, held, None, &named)?);
+        }
+        Ok(stmts)
+    }
+
     fn update_stmts(&mut self, line: u32, target: &Expr, update: &Update) -> CResult<Vec<TStmt>> {
+        let nodes = Self::path_below(target);
+        let changes_whole = !matches!(update, Update::Assign { .. });
+        if let Some((at, back)) = self.computed_in_path(&nodes, changes_whole) {
+            return self.written_back(line, &nodes, at, back, |cx, rewritten| {
+                cx.update_stmts(line, rewritten, update)
+            });
+        }
         match target.kind() {
             ExprKind::Ident(name) => Ok(vec![self.assign_variable(line, name, update)?]),
             ExprKind::Member { base, name } => {
@@ -9944,6 +10065,41 @@ impl<'a> FnCx<'a> {
                 return self.update(expr.line(), base, &update);
             }
         }
+        if let Some((base, name, args, explicit)) = member_call {
+            let nodes = Self::path_below(base);
+            if let Some((at, back)) = self.computed_in_path(&nodes, true)
+                && self.is_mutating_call(base, name)
+            {
+                let line = expr.line();
+                let stmts = self.written_back(line, &nodes, at, back, |cx, rewritten| {
+                    let call = match explicit {
+                        Some(type_args) => Expr::new(
+                            line,
+                            ExprKind::GenericMemberCall {
+                                base: Box::new(rewritten.clone()),
+                                name: name.clone(),
+                                type_args: type_args.to_vec(),
+                                args: args.clone(),
+                            },
+                        ),
+                        None => Expr::new(
+                            line,
+                            ExprKind::MemberCall {
+                                base: Box::new(rewritten.clone()),
+                                name: name.clone(),
+                                args: args.clone(),
+                            },
+                        ),
+                    };
+                    Ok(vec![cx.expr_stmt(&call)?])
+                })?;
+                return Ok(TStmt::If {
+                    cond: TExpr::Bool(true),
+                    then_body: stmts,
+                    else_body: Vec::new(),
+                });
+            }
+        }
         if let Some((base, name, args, explicit)) = member_call
             && self.enum_target(base).is_none()
         {
@@ -9970,6 +10126,33 @@ impl<'a> FnCx<'a> {
         }
         let call = self.with_inout_writes(|cx| cx.call(expr.line(), callee, args, None))?;
         Ok(TStmt::Eval(self.unwrap_thrown(expr.line(), call)?))
+    }
+
+    fn is_mutating_call(&mut self, base: &Expr, name: &str) -> bool {
+        let Ok(subject) = self.value(base) else {
+            return false;
+        };
+        let ty = subject.ty();
+        if self.sigs.array_element(ty).is_some() || self.sigs.table_parts(ty).is_some() {
+            return matches!(
+                name,
+                "append"
+                    | "insert"
+                    | "remove"
+                    | "removeLast"
+                    | "removeAll"
+                    | "popLast"
+                    | "sort"
+                    | "formUnion"
+                    | "formIntersection"
+                    | "subtract"
+                    | "formSymmetricDifference"
+            );
+        }
+        self.sigs
+            .resolve_method(ty, name)
+            .and_then(|qualified| self.sigs.func(&qualified))
+            .is_some_and(FuncSig::is_mutating)
     }
 
     fn assertion(&mut self, line: u32, name: &str, args: &[Arg]) -> CResult<TStmt> {
