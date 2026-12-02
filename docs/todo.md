@@ -131,7 +131,8 @@
     - [x] accessor forms: `mutating`/`nonmutating` on accessors, changing a part of a computed property (`foo.x.0 = 4`, `items.append(x)`), `_read` and `_modify` (see the accessor forms decision)
     - [x] computed variables at the top level (see the top-level computed variable decision)
     - [x] top-level functions overloaded by their labels or parameter types (see the function overload decision)
-    - [ ] the next round, from the survey of the first errors after M12c: overloaded methods, a function name as a value (`var f: (Int) -> Int = double`), and subscripts
+    - [x] a function name as a value (`var f: (Int) -> Int = double`), also an overloaded or generic one, chosen by the expected type (see the function value decision)
+    - [ ] the next round, from the survey of the first errors after M12c: overloaded methods and subscripts
   - [ ] M12d: diagnostics tests (`-verify`, `expected-error`), after a `check` command exists
 
 ### Plan for M12
@@ -1200,3 +1201,13 @@ After M12b, 57 of the 62 applicable tests fail to build. The line of the first e
 **Decision.** `ast::disambiguate_overloads` runs in the driver after parsing: a top-level, non-initializer function whose name is shared gets the name `f(_:Int)` (label and written type per parameter, as `init_shape` does), and a function with a unique name is not touched, so its symbol and cache key stay the same. `Signatures` records, for every function whose name has a `(` and no owner, the base name and its candidates (`overloads`). `call_with` sends a call whose base name has candidates to `overload_call`: the candidates are the ones whose labels match after defaults and variadics are filled in; one candidate goes through the ordinary argument check, several are scored with the machinery of initializers (`best_candidate`, shared with `choose_initializer`: an exact or generic match counts, a conversion such as `Any` does not), and a tie or no fit is an error that lists the choices. With several candidates only the ones that take exactly the given arguments are scored, so defaulted parameters help only when the labels leave one candidate.
 
 **Consequences.** Adding an overload changes the header of a function and so the signature digest, as any header change does. A function with a unique name that later gains an overload is renamed, which changes its symbol. Not covered yet: overloaded methods and static members (the vtable, witnesses and `resolve_method` all key by `Type.name`), literals that could be several types (an `Int` literal against `Int` and `Double` has no second type here), and a function name used as a value, which is not supported for any function (`var f: (Int) -> Int = double` is `cannot find 'double' in scope`), so `selector_arguments` and `functions` still stop there. The end-to-end test was written on a machine that cannot run it (Linux x86_64) and has not been run; the checker tests cover the rules.
+
+### A function name used as a value is the closure that calls it (2026-12-02)
+
+**Problem.** A bare function name was `cannot find 'f' in scope` outside a call, so a function could not be stored, passed or compared with a function type, which `selector_arguments` needs.
+
+**Options.** Give a function its own typed IR value (a code pointer with an empty environment, new in the key and the backend); desugar the name to a closure whose body calls the function, which the existing closure machinery lifts and counts.
+
+**Decision.** When an identifier is neither a local nor a member, `function_reference` looks for a function of that name (or the candidates of an overloaded name). With an expected function type, the candidates are the ones with that arity whose parameter and result types are equal, and every generic function of that arity; without one, the non-generic ones. One candidate becomes the closure `{ f($0, $1) }` with the labels of its parameters, built in the syntax tree and checked by `closure_value` with the parameter and result types of the candidate (or the expected type, which instantiates a generic function); none is `no function 'f' has the type that is expected here`, several is `ambiguous use of 'f' as a value`.
+
+**Consequences.** A function value costs a closure environment like any closure, and calling it through the value is an indirect call. A function with an `inout` parameter and a method are not accepted as values, and a function that is not generic and not overloaded needs no annotation (`let f = double`), while an overloaded or generic one does. Function values do not compare, as before. `selector_arguments` now builds; the end-to-end test was written on a machine that cannot run it and has not been run.
