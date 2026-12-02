@@ -132,7 +132,8 @@
     - [x] computed variables at the top level (see the top-level computed variable decision)
     - [x] top-level functions overloaded by their labels or parameter types (see the function overload decision)
     - [x] a function name as a value (`var f: (Int) -> Int = double`), also an overloaded or generic one, chosen by the expected type (see the function value decision)
-    - [ ] the next round, from the survey of the first errors after M12c: overloaded methods and subscripts
+    - [x] methods overloaded by their labels or parameter types, also through `override`, protocol requirements, bounds and existentials (see the method overload decision)
+    - [ ] the next round, from the survey of the first errors after M12c: subscripts
   - [ ] M12d: diagnostics tests (`-verify`, `expected-error`), after a `check` command exists
 
 ### Plan for M12
@@ -1211,3 +1212,13 @@ After M12b, 57 of the 62 applicable tests fail to build. The line of the first e
 **Decision.** When an identifier is neither a local nor a member, `function_reference` looks for a function of that name (or the candidates of an overloaded name). With an expected function type, the candidates are the ones with that arity whose parameter and result types are equal, and every generic function of that arity; without one, the non-generic ones. One candidate becomes the closure `{ f($0, $1) }` with the labels of its parameters, built in the syntax tree and checked by `closure_value` with the parameter and result types of the candidate (or the expected type, which instantiates a generic function); none is `no function 'f' has the type that is expected here`, several is `ambiguous use of 'f' as a value`.
 
 **Consequences.** A function value costs a closure environment like any closure, and calling it through the value is an indirect call. A function with an `inout` parameter and a method are not accepted as values, and a function that is not generic and not overloaded needs no annotation (`let f = double`), while an overloaded or generic one does. Function values do not compare, as before. `selector_arguments` now builds; the end-to-end test was written on a machine that cannot run it and has not been run.
+
+### A method name shared anywhere is renamed after its parameters everywhere (2026-12-02)
+
+**Problem.** Methods, overrides, protocol requirements, witnesses and the vtable all find a member by `Type.name`, so overloading a method would have needed each of the 44 lookups to know about candidates, and an override of one overload in a subclass that declares only that one would no longer match the name in its base class.
+
+**Options.** Rename only the types that declare several members of one name (a subclass or a conformer with one member keeps the plain name and no longer matches); rename every member of that base name in the program, so a name that is the same text in a base class, a protocol, a conformer and an extension stays equal.
+
+**Decision.** `disambiguate_overloads` collects, per owner (a type, an extension target, a protocol with its requirements), the distinct parameter shapes of each base name. A base name that has two or more shapes for one owner is overloaded: every method, protocol requirement and extension method of that name, in any owner, is renamed `name(shape)` (label and written type per parameter). `Signatures` keeps the set of overloaded base names. `method_call` (also for implicit `self` and `super`) asks `method_member` first: it gathers the candidates for the receiver type from the class chain, the declared conformances and extensions, and the requirements of the bound or the existential, keeps those whose labels match, scores several with the machinery of initializers and replaces the base name by the chosen member name. The rest of the call, including the vtable slot and the witness, then runs on a member name that is an ordinary unique name.
+
+**Consequences.** A subclass, a conformer and the protocol must write the parameter types of an overloaded member the same way (`Int` against `Int`, not `Self` against the concrete type, nor `Array<Int>` against `[Int]`), because the shape is the written text. Names with a `.` in the shape (a nested type) are not listed as virtual candidates. A mutating overloaded method called through a computed property in a statement of its own is not written back (`is_mutating_call` does not know the member). Static methods are not overloadable, and a method of an overloaded name cannot be used as a value. The end-to-end test needs macOS arm64 to run its integers, but it prints strings only and was run here.
