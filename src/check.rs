@@ -13,9 +13,9 @@ use crate::sigs::{
     ARRAY, ARRAY_COUNT, CHARACTERS, COMPARABLE, CONTAINS, CResult, DICT_COUNT, DICT_USED,
     DICTIONARY, ENTRIES, ENUMERATED, EQUAL, EQUATABLE, ERROR, EnumSig, FATAL_ERROR, FROM_PAIRS,
     FieldSig, FuncSig, HASH, JOINED, KEYS, MethodCandidate, NONE_CASE, PRINT, ParamSig, RANGE,
-    REPEATING, SET, SOME_CASE, SPLIT, TO_SET, TYPE_NAME, VALUES, ZIP, bound_includes, scope_of,
+    REPEATING, SET, SOME_CASE, SPLIT, TO_SET, VALUES, ZIP, bound_includes, scope_of,
 };
-use crate::tir::{ArrayOp, DictOp, LocalId, StrOp, TExpr, TFunc, TStmt};
+use crate::tir::{ArrayOp, DESC_SLOT, DictOp, LocalId, StrOp, TExpr, TFunc, TStmt};
 use crate::types::{StructId, Ty};
 
 const SUPER: &str = "super";
@@ -2122,29 +2122,6 @@ pub fn set_from_array_function(sigs: &Signatures, array: Ty, name: String) -> CR
     Ok(TFunc::new(name, 1, set, cx.locals, body))
 }
 
-pub fn type_name_function(sigs: &Signatures, ty: Ty, name: String) -> CResult<TFunc> {
-    let cx = synthetic_cx(sigs, &name, Ty::Str);
-    let text = if let Some(element) = sigs.array_element(ty) {
-        format!("Array<{}>", sigs.type_name(element))
-    } else if let Some((key, value)) = sigs.table_parts(ty) {
-        if sigs.is_set(ty) {
-            format!("Set<{}>", sigs.type_name(key))
-        } else {
-            format!(
-                "Dictionary<{}, {}>",
-                sigs.type_name(key),
-                sigs.type_name(value)
-            )
-        }
-    } else if let Some(inner) = sigs.unwrapped(ty) {
-        format!("Optional<{}>", sigs.type_name(inner))
-    } else {
-        sigs.type_name(ty)
-    };
-    let body = vec![TStmt::Return(Some(TExpr::Str(text)))];
-    Ok(TFunc::new(name, 0, Ty::Str, cx.locals, body))
-}
-
 pub fn repeating_function(sigs: &Signatures, array: Ty, name: String) -> CResult<TFunc> {
     let element = sigs
         .array_element(array)
@@ -3791,6 +3768,15 @@ impl<'a> FnCx<'a> {
 
     fn coerce(&self, line: u32, expected: Ty, value: TExpr) -> CResult<TExpr> {
         let found = value.ty();
+        if expected != found
+            && let (Some(to), Some(from)) = (
+                self.sigs.meta_target(expected),
+                self.sigs.meta_target(found),
+            )
+            && self.sigs.meta_converts(from, to)
+        {
+            return Ok(TExpr::Retag(Box::new(value), expected));
+        }
         if expected == found || self.sigs.is_subclass(found, expected) {
             return Ok(value);
         }
@@ -10620,7 +10606,7 @@ impl<'a> FnCx<'a> {
                 after: vec![TStmt::Eval(value)],
             }),
             Ty::Enum(_) => Ok(self.enum_name(value)),
-            other if self.sigs.meta_target(other).is_some() => Ok(self.meta_text(other)),
+            other if self.sigs.meta_target(other).is_some() => Ok(self.meta_text(value)),
             other if self.sigs.tuple_elements(other).is_some() => self.tuple_text(line, value),
             other => Err(CheckError::at(
                 line,
@@ -10637,10 +10623,101 @@ impl<'a> FnCx<'a> {
         self.sigs.meta_target(held.ty())
     }
 
+    fn dynamic_init(
+        &mut self,
+        line: u32,
+        target: Ty,
+        protocol: &str,
+        meta: TExpr,
+        args: &[Arg],
+    ) -> CResult<TExpr> {
+        let sigs = self.sigs;
+        let own = [protocol.to_string()];
+        let found = sigs.init_requirements(&own).into_iter().find(|(_, r)| {
+            r.params().len() == args.len()
+                && r.params()
+                    .iter()
+                    .zip(args)
+                    .all(|(param, arg)| param.label() == arg.label())
+        });
+        let Some((owner, requirement)) = found else {
+            return Err(CheckError::at(
+                line,
+                format!(
+                    "{} has no initializer requirement for these arguments",
+                    self.name_of(target)
+                ),
+            ));
+        };
+        let (owner, requirement) = (owner.name().to_string(), requirement.clone());
+        let desc_name = self.fresh_name("$desc");
+        let desc = self.declare(line, &desc_name, Ty::Int, false)?;
+        self.prelude.push(TStmt::Let {
+            local: desc,
+            init: TExpr::Field {
+                base: Box::new(meta),
+                index: 0,
+                ty: Ty::Int,
+            },
+        });
+        let mut locals = Vec::with_capacity(args.len());
+        for (arg, param) in args.iter().zip(requirement.params()) {
+            self.expected = Some(param.ty());
+            let value = self.value(arg.value())?;
+            let value = self.coerce(line, param.ty(), value)?;
+            let name = self.fresh_name("$arg");
+            let local = self.declare(line, &name, param.ty(), false)?;
+            self.prelude.push(TStmt::Let { local, init: value });
+            locals.push(TExpr::Local(local, param.ty()));
+        }
+        let result_name = self.fresh_name("$made");
+        let result = self.declare(line, &result_name, target, true)?;
+        self.prelude.push(TStmt::Let {
+            local: result,
+            init: TExpr::Zero(target),
+        });
+        let mut chain = vec![TStmt::Fatal(
+            "Fatal error: no initializer for this metatype\n".to_string(),
+        )];
+        let conformers = sigs.existential_conformers(protocol)?;
+        for conformer in conformers.into_iter().rev() {
+            let (key, ty, boxed) = match conformer {
+                crate::sigs::Conformer::Class(ty) => (ty, ty, None),
+                crate::sigs::Conformer::Boxed { value, boxed } => (boxed, value, Some(boxed)),
+            };
+            let made = TExpr::Witness {
+                protocol: owner.clone(),
+                method: requirement.name().to_string(),
+                self_ty: ty,
+                args: locals.clone(),
+                ret: ty,
+            };
+            let made = match boxed {
+                Some(boxed) => sigs.construct(boxed, vec![made]),
+                None => made,
+            };
+            chain = vec![TStmt::If {
+                cond: TExpr::Binary {
+                    op: BinOp::Eq,
+                    lhs: Box::new(TExpr::Local(desc, Ty::Int)),
+                    rhs: Box::new(TExpr::ClassDesc(key)),
+                },
+                then_body: vec![TStmt::Assign {
+                    local: result,
+                    value: made,
+                }],
+                else_body: chain,
+            }];
+        }
+        self.prelude.extend(chain);
+        Ok(TExpr::Local(result, target))
+    }
+
     fn meta_init(
         &mut self,
         line: u32,
         target: Ty,
+        meta: TExpr,
         args: &[Arg],
         expected: Option<Ty>,
     ) -> CResult<TExpr> {
@@ -10648,6 +10725,9 @@ impl<'a> FnCx<'a> {
             return self.param_init(line, target, args);
         }
         let sigs = self.sigs;
+        if let Some(protocol) = sigs.existential_protocol(target) {
+            return self.dynamic_init(line, target, &protocol, meta, args);
+        }
         match sigs.owner_name(target) {
             Some(owner) if sigs.type_arguments(target).is_empty() => {
                 self.call(line, &owner, args, expected)
@@ -10662,24 +10742,35 @@ impl<'a> FnCx<'a> {
         }
     }
 
-    fn meta_text(&self, meta: Ty) -> TExpr {
-        let target = self.sigs.meta_target(meta).unwrap_or(Ty::Void);
-        TExpr::Call {
-            callee: TYPE_NAME.to_string(),
-            type_args: vec![target],
-            args: Vec::new(),
-            ret: Ty::Str,
-        }
+    fn meta_text(&self, value: TExpr) -> TExpr {
+        TExpr::DescName(Box::new(TExpr::Field {
+            base: Box::new(value),
+            index: 0,
+            ty: Ty::Int,
+        }))
     }
 
     fn meta_value(&self, line: u32, target: Ty) -> CResult<TExpr> {
+        if self.sigs.existential_protocol(target).is_some() {
+            return Err(CheckError::at(
+                line,
+                format!(
+                    "the metatype of the protocol {} is not supported",
+                    self.name_of(target)
+                ),
+            ));
+        }
+        self.meta_with(line, target, TExpr::ClassDesc(target))
+    }
+
+    fn meta_with(&self, line: u32, target: Ty, desc: TExpr) -> CResult<TExpr> {
         let ty = self
             .sigs
             .meta_of(target)
             .map_err(|e| CheckError::at(line, e.message()))?;
         Ok(TExpr::StructInit {
             ty,
-            args: Vec::new(),
+            args: vec![desc],
         })
     }
 
@@ -11257,7 +11348,7 @@ impl<'a> FnCx<'a> {
             return Ok(TStmt::Print(self.tuple_text(line, value)?));
         }
         if self.sigs.meta_target(value.ty()).is_some() {
-            return Ok(TStmt::Print(self.meta_text(value.ty())));
+            return Ok(TStmt::Print(self.meta_text(value)));
         }
         if !matches!(value.ty(), Ty::Int | Ty::Bool | Ty::Str) {
             return Err(CheckError::at(
@@ -11492,6 +11583,21 @@ impl<'a> FnCx<'a> {
                     });
                 }
                 if matches!(op, BinOp::Eq | BinOp::Ne)
+                    && self.sigs.meta_target(lhs.ty()).is_some()
+                    && self.sigs.meta_target(rhs.ty()).is_some()
+                {
+                    let word = |value: TExpr| TExpr::Field {
+                        base: Box::new(value),
+                        index: 0,
+                        ty: Ty::Int,
+                    };
+                    return Ok(TExpr::Binary {
+                        op: *op,
+                        lhs: Box::new(word(lhs)),
+                        rhs: Box::new(word(rhs)),
+                    });
+                }
+                if matches!(op, BinOp::Eq | BinOp::Ne)
                     && (self.sigs.unwrapped(lhs.ty()).is_some()
                         || self.sigs.unwrapped(rhs.ty()).is_some())
                 {
@@ -11607,8 +11713,9 @@ impl<'a> FnCx<'a> {
             ExprKind::MemberCall { base, name, args }
                 if name == "init" && self.metatype_operand(base).is_some() =>
             {
-                let target = self.metatype_operand(base).unwrap_or(Ty::Void);
-                self.meta_init(line, target, args, expected)
+                let meta = self.value(base)?;
+                let target = self.sigs.meta_target(meta.ty()).unwrap_or(Ty::Void);
+                self.meta_init(line, target, meta, args, expected)
             }
             ExprKind::MemberCall { base, name, args } => {
                 self.method_call(line, base, name, args, expected, None)
@@ -13055,7 +13162,16 @@ impl<'a> FnCx<'a> {
                 ));
             }
             let held = self.value(arg.value())?;
-            return self.meta_value(line, held.ty());
+            let ty = held.ty();
+            if ty.is_class() && !self.sigs.has_param(ty) {
+                let desc = TExpr::Field {
+                    base: Box::new(held),
+                    index: DESC_SLOT,
+                    ty: Ty::Int,
+                };
+                return self.meta_with(line, ty, desc);
+            }
+            return self.meta_value(line, ty);
         }
         if callee == "zip" && self.lookup(callee, line).is_err() && self.sigs.func(callee).is_none()
         {

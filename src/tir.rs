@@ -8,6 +8,7 @@ pub struct Descriptor {
     drop: String,
     parent: Option<Box<Descriptor>>,
     methods: Vec<String>,
+    type_name: String,
 }
 
 impl Descriptor {
@@ -24,7 +25,17 @@ impl Descriptor {
             drop,
             parent,
             methods,
+            type_name: String::new(),
         }
+    }
+
+    pub fn with_type_name(mut self, type_name: String) -> Self {
+        self.type_name = type_name;
+        self
+    }
+
+    pub fn type_name(&self) -> &str {
+        &self.type_name
     }
 
     pub fn name(&self) -> &str {
@@ -252,7 +263,8 @@ pub const TAG_SLOT: usize = 0;
 pub const RC_SLOT: usize = 1;
 pub const DESC_SLOT: usize = 2;
 pub const DESC_PARENT: usize = 1;
-pub const DESC_METHODS: usize = 2;
+pub const DESC_NAME: usize = 2;
+pub const DESC_METHODS: usize = 3;
 pub const UNOWNED_SLOT: usize = 3;
 pub const HEADER_SLOTS: usize = 4;
 
@@ -514,6 +526,7 @@ pub enum TExpr {
         drop: String,
     },
     EnvCount(Box<TExpr>),
+    DescName(Box<TExpr>),
     Retag(Box<TExpr>, Ty),
     CallValue {
         func: Box<TExpr>,
@@ -596,6 +609,7 @@ impl TExpr {
             TExpr::Bind { init, .. } => init.ty(),
             TExpr::Then { value, .. } => value.ty(),
             TExpr::HashMix { .. } | TExpr::EnvCount(_) => Ty::Int,
+            TExpr::DescName(_) => Ty::Str,
             TExpr::Closure { ty, .. }
             | TExpr::EnvCell { ty, .. }
             | TExpr::GlobalCell { ty, .. }
@@ -1011,6 +1025,7 @@ impl<E> Rewriter<'_, E> {
                 ty: (self.ty)(*ty)?,
             },
             TExpr::EnvCount(env) => TExpr::EnvCount(Box::new(self.expr(env)?)),
+            TExpr::DescName(desc) => TExpr::DescName(Box::new(self.expr(desc)?)),
             TExpr::Retag(inner, ty) => TExpr::Retag(Box::new(self.expr(inner)?), (self.ty)(*ty)?),
             TExpr::Closure {
                 func,

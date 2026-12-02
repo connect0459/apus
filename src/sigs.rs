@@ -67,7 +67,6 @@ pub const WEAK_CELL_DEF: usize = TUPLE_DEF + MAX_TUPLE - 1;
 pub const UNOWNED_CELL_DEF: usize = WEAK_CELL_DEF + 1;
 pub const META: &str = "$Meta";
 pub const META_DEF: usize = UNOWNED_CELL_DEF + 1;
-pub const TYPE_NAME: &str = "$typeName";
 pub const DICTIONARY: &str = "Dictionary";
 pub const SET: &str = "Set";
 pub const DICT_COUNT: usize = 4;
@@ -172,7 +171,12 @@ fn unowned_cell_decl() -> StructDecl {
 }
 
 fn meta_decl() -> StructDecl {
-    StructDecl::new(0, META.to_string(), Vec::new()).with_generics(vec!["T".to_string()])
+    StructDecl::new(
+        0,
+        META.to_string(),
+        vec![Field::new("desc".to_string(), false, TypeRef::from("Int"))],
+    )
+    .with_generics(vec!["T".to_string()])
 }
 
 fn cell_decl() -> StructDecl {
@@ -249,6 +253,7 @@ fn substitute_type(tr: &TypeRef, generics: &[String], args: &[TypeRef]) -> TypeR
 
 pub const CONTEXT_MARK: &str = "$owner:";
 pub const ANY: &str = "Any";
+pub const ANY_OBJECT: &str = "AnyObject";
 pub const ERROR: &str = "Error";
 pub const RESULT: &str = "$Result";
 pub const SUCCESS_CASE: usize = 0;
@@ -1175,6 +1180,7 @@ impl Signatures {
 
     fn is_protocol_type(&self, name: &str) -> bool {
         name == ANY
+            || name == ANY_OBJECT
             || self.protocols.contains_key(name)
             || composition_members(name)
                 .is_some_and(|members| members.iter().all(|m| self.protocols.contains_key(*m)))
@@ -1531,7 +1537,7 @@ impl Signatures {
     }
 
     pub fn existential(&self, protocol: &str, line: u32) -> CResult<Ty> {
-        let members: Vec<&str> = if protocol == ANY {
+        let members: Vec<&str> = if protocol == ANY || protocol == ANY_OBJECT {
             Vec::new()
         } else {
             composition_members(protocol).unwrap_or_else(|| vec![protocol])
@@ -1543,7 +1549,9 @@ impl Signatures {
                 .ok_or_else(|| CheckError::at(line, format!("unknown protocol '{member}'")))?;
             let standard = member == EQUATABLE || member == COMPARABLE;
             let mentions_self = sig.requirements().iter().any(|r| {
-                self.has_param(r.ret()) || r.params().iter().any(|p| self.has_param(p.ty()))
+                !r.name().starts_with("init(")
+                    && (self.has_param(r.ret())
+                        || r.params().iter().any(|p| self.has_param(p.ty())))
             });
             if standard || mentions_self || !sig.associated().is_empty() {
                 return Err(CheckError::at(
@@ -1640,6 +1648,7 @@ impl Signatures {
         }
         match protocol {
             ANY => true,
+            ANY_OBJECT => ty.is_class() && self.existential_protocol(ty).is_none(),
             EQUATABLE => {
                 matches!(ty, Ty::Int | Ty::Bool | Ty::Str | Ty::Char | Ty::Enum(_))
                     || self.declared_conformances(ty, caller).contains(&protocol)
@@ -2583,7 +2592,7 @@ impl Signatures {
             }
             other => {
                 if let Some(protocol) = self.existential_protocol(other) {
-                    let members = if protocol == ANY {
+                    let members = if protocol == ANY || protocol == ANY_OBJECT {
                         Vec::new()
                     } else {
                         composition_members(&protocol).unwrap_or_else(|| vec![protocol.as_str()])
@@ -3163,6 +3172,11 @@ impl Signatures {
         if name == "Void" {
             return self.reject_args(args_given, name, line).map(|()| Ty::Void);
         }
+        if name == "AnyClass" && !self.struct_def_ids.contains_key(name) {
+            self.reject_args(args_given, name, line)?;
+            let object = self.existential(ANY_OBJECT, line)?;
+            return self.meta_of(object);
+        }
         let qualified = self.qualify(name, scope);
         let name = qualified.as_deref().unwrap_or(name);
         if let Some(alias) = self.aliases.get(name) {
@@ -3507,6 +3521,9 @@ impl Signatures {
     pub fn is_subclass(&self, sub: Ty, sup: Ty) -> bool {
         if sub == sup {
             return true;
+        }
+        if let (Some(from), Some(to)) = (self.meta_target(sub), self.meta_target(sup)) {
+            return self.meta_converts(from, to);
         }
         if let Some(protocol) = self.existential_protocol(sup) {
             if let Some(held) = self.existential_protocol(sub) {
@@ -4072,6 +4089,41 @@ impl Signatures {
     pub fn meta_of(&self, ty: Ty) -> CResult<Ty> {
         let id = self.instantiate_struct(META_DEF, vec![ty], &[], 0)?;
         Ok(self.struct_ty(META_DEF, id))
+    }
+
+    pub fn box_target(&self, ty: Ty) -> Option<Ty> {
+        match self.origin_of(ty)? {
+            (Kind::Struct, 0, args) => args.first().copied(),
+            _ => None,
+        }
+    }
+
+    pub fn runtime_name(&self, ty: Ty) -> String {
+        if let Some(element) = self.array_element(ty) {
+            format!("Array<{}>", self.type_name(element))
+        } else if let Some((key, value)) = self.table_parts(ty) {
+            if self.is_set(ty) {
+                format!("Set<{}>", self.type_name(key))
+            } else {
+                format!(
+                    "Dictionary<{}, {}>",
+                    self.type_name(key),
+                    self.type_name(value)
+                )
+            }
+        } else if let Some(inner) = self.unwrapped(ty) {
+            format!("Optional<{}>", self.type_name(inner))
+        } else {
+            self.type_name(ty)
+        }
+    }
+
+    pub fn meta_converts(&self, from: Ty, to: Ty) -> bool {
+        from == to
+            || self.is_subclass(from, to)
+            || self
+                .existential_protocol(to)
+                .is_some_and(|protocol| self.conforms(from, &protocol))
     }
 
     pub fn meta_target(&self, ty: Ty) -> Option<Ty> {

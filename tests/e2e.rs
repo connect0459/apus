@@ -9598,3 +9598,69 @@ fn init_called_on_a_value_that_is_not_a_metatype_is_rejected() {
     let message = build_error("struct S {\n}\nfunc main() {\n  let s = S()\n  let t = s.init()\n}");
     assert!(message.contains("init"), "{message}");
 }
+
+#[test]
+fn any_type_holds_the_metatype_of_any_type() {
+    assert_eq!(
+        run(
+            "struct P {\n  var x: Int\n}\nlet t: Any.Type = Int.self\nvar u: Any.Type = String.self\nu = P.self\nfunc show(_ t: Any.Type) {\n  print(t)\n}\nfunc erase<T>(_ t: T.Type) -> Any.Type {\n  return t\n}\nprint(t)\nprint(u)\nshow(Bool.self)\nshow([Int].self)\nshow(erase(Character.self))"
+        ),
+        "Int\nP\nBool\nArray<Int>\nCharacter\n"
+    );
+}
+
+#[test]
+fn type_of_an_existential_gives_the_type_it_holds() {
+    assert_eq!(
+        run(
+            "class Animal {\n}\nclass Dog: Animal {\n}\nstruct P {\n  var x: Int\n}\nlet a: Any = 5\nlet b: Any = Dog()\nlet c: Any = P(x: 1)\nlet d: Animal = Dog()\nprint(type(of: a))\nprint(type(of: b))\nprint(type(of: c))\nprint(type(of: d))"
+        ),
+        "Int\nDog\nP\nDog\n"
+    );
+}
+
+#[test]
+fn metatypes_are_compared_by_the_type_they_name() {
+    assert_eq!(
+        run(
+            "class Animal {\n}\nclass Dog: Animal {\n}\nlet a: Any = 5\nlet b: Any = Dog()\nprint(type(of: a) == Int.self)\nprint(type(of: a) != String.self)\nprint(type(of: b) == Dog.self)\nprint(type(of: b) == Animal.self)\nlet x: Any.Type = Int.self\nprint(x == type(of: a))"
+        ),
+        "true\ntrue\ntrue\nfalse\ntrue\n"
+    );
+}
+
+#[test]
+fn an_initializer_is_called_through_the_metatype_of_a_protocol() {
+    assert_eq!(
+        run(
+            "protocol Shape {\n  init(side: Int)\n  func area() -> Int\n}\nstruct Square: Shape {\n  var side: Int\n  init(side: Int) { self.side = side }\n  func area() -> Int { return side * side }\n}\nstruct Tri: Shape {\n  var side: Int\n  init(side: Int) { self.side = side }\n  func area() -> Int { return side * side / 2 }\n}\nclass Circle: Shape {\n  var r: Int\n  required init(side: Int) { r = side }\n  func area() -> Int { return 3 * r * r }\n}\nfunc build(_ kinds: [Shape.Type], _ n: Int) {\n  for k in kinds {\n    print(k)\n    print(k.init(side: n).area())\n  }\n}\nbuild([Square.self, Tri.self, Circle.self], 4)"
+        ),
+        "Square\n16\nTri\n8\nCircle\n48\n"
+    );
+}
+
+#[test]
+fn any_class_holds_the_metatype_of_a_class() {
+    assert_eq!(
+        run(
+            "class Animal {\n}\nclass Dog: Animal {\n}\nlet a: AnyObject = Dog()\nlet k: AnyClass = Dog.self\nvar j: AnyClass = Animal.self\nprint(type(of: a))\nprint(k)\nprint(j == k)\nj = type(of: a)\nprint(j == k)"
+        ),
+        "Dog\nDog\nfalse\ntrue\n"
+    );
+}
+
+#[test]
+fn a_value_type_is_not_an_any_object_and_its_metatype_is_not_an_any_class() {
+    let value = build_error("func main() {\n  let a: AnyObject = 5\n}");
+    assert!(value.contains("AnyObject"), "{value}");
+    let meta = build_error("func main() {\n  let k: AnyClass = Int.self\n}");
+    assert!(meta.contains("Type"), "{meta}");
+}
+
+#[test]
+fn the_metatype_of_a_protocol_without_a_matching_initializer_cannot_build_a_value() {
+    let message = build_error(
+        "protocol Shape {\n  func area() -> Int\n}\nstruct S: Shape {\n  func area() -> Int { return 1 }\n}\nfunc make(_ t: Shape.Type) {\n  let s = t.init()\n}\nfunc main() { }",
+    );
+    assert!(message.contains("initializer"), "{message}");
+}

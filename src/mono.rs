@@ -8,11 +8,10 @@ use crate::check::{
     entry_function, env_drop_function, equality_function, hash_function, higher_order_function,
     joined_function, pairs_function, property_function, range_function, repeating_function,
     set_from_array_function, set_function, split_function, table_listing_function,
-    type_name_function,
 };
 use crate::sigs::{
     CHARACTERS, COMPARABLE, CONTAINS, Conformer, EQUAL, EQUATABLE, HASH, JOINED, RANGE, REPEATING,
-    SPLIT, Signatures, TO_SET, TYPE_NAME,
+    SPLIT, Signatures, TO_SET,
 };
 use crate::tir::{Descriptor, TFunc, Witnessed};
 use crate::types::Ty;
@@ -183,12 +182,22 @@ impl<'a> Instantiator<'a> {
         direct: &RefCell<Vec<usize>>,
     ) -> Result<Option<Box<Descriptor>>, String> {
         let sigs = self.sigs;
+        let class = if matches!(
+            class,
+            Ty::Int | Ty::Bool | Ty::Str | Ty::Char | Ty::Void | Ty::Struct(_) | Ty::Enum(_)
+        ) && !sigs.has_param(class)
+        {
+            sigs.box_of(class, 0).map_err(|e| e.message().to_string())?
+        } else {
+            class
+        };
         let Ty::Class(id) = class else {
             return Ok(None);
         };
         if sigs.has_param(class) || sigs.existential_protocol(class).is_some() {
             return Ok(None);
         }
+        let shown = sigs.box_target(class).unwrap_or(class);
         let parent = match sigs.superclass(class) {
             Some(parent) => self.describe(parent, direct)?,
             None => None,
@@ -213,13 +222,16 @@ impl<'a> Instantiator<'a> {
                 methods.push(self.funcs[instance].name().to_string());
             }
         }
-        Ok(Some(Box::new(Descriptor::new(
-            sigs.descriptor_name(class),
-            id,
-            sigs.drop_name(id),
-            parent,
-            methods,
-        ))))
+        Ok(Some(Box::new(
+            Descriptor::new(
+                sigs.descriptor_name(class),
+                id,
+                sigs.drop_name(id),
+                parent,
+                methods,
+            )
+            .with_type_name(sigs.runtime_name(shown)),
+        )))
     }
 
     fn dispatch_cases(
@@ -381,13 +393,6 @@ impl<'a> Instantiator<'a> {
             Rc::new(split_function(sigs, mangled.clone()).map_err(|e| e.message().to_string())?)
         } else if callee == JOINED {
             Rc::new(joined_function(sigs, mangled.clone()).map_err(|e| e.message().to_string())?)
-        } else if callee == TYPE_NAME {
-            Rc::new(
-                args.first()
-                    .map(|ty| type_name_function(sigs, *ty, mangled.clone()))
-                    .ok_or_else(|| "internal error: no type for a type name".to_string())?
-                    .map_err(|e| e.message().to_string())?,
-            )
         } else if callee == CONTAINS {
             Rc::new(
                 args.first()

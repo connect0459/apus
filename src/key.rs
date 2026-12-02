@@ -302,6 +302,7 @@ impl Encoder<'_> {
                 for link in chain {
                     self.str(link.name());
                     self.str(link.drop());
+                    self.str(link.type_name());
                     self.usize(link.methods().len());
                     for method in link.methods() {
                         self.str(method);
@@ -330,6 +331,10 @@ impl Encoder<'_> {
             TExpr::EnvCount(env) => {
                 self.tag(68);
                 self.expr(env);
+            }
+            TExpr::DescName(desc) => {
+                self.tag(72);
+                self.expr(desc);
             }
             TExpr::Closure {
                 func,

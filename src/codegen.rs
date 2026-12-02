@@ -29,8 +29,8 @@ use crate::sigs::{
 };
 mod table;
 use crate::tir::{
-    ArrayOp, DESC_METHODS, DESC_PARENT, DESC_SLOT, Descriptor, DictOp, HEADER_SLOTS, RC_SLOT,
-    StrOp, TAG_SLOT, TExpr, TFunc, TStmt, TStruct, UNOWNED_SLOT,
+    ArrayOp, DESC_METHODS, DESC_NAME, DESC_PARENT, DESC_SLOT, Descriptor, DictOp, HEADER_SLOTS,
+    RC_SLOT, StrOp, TAG_SLOT, TExpr, TFunc, TStmt, TStruct, UNOWNED_SLOT,
 };
 use crate::types::{StructId, Ty};
 
@@ -543,6 +543,12 @@ impl Emitter<'_, '_> {
     }
 
     fn string_address(&mut self, text: &str) -> Value {
+        let name = self.string_literal(text);
+        let base = self.data_address(&name);
+        self.builder.ins().iadd_imm_s(base, STRING_HEADER as i64)
+    }
+
+    fn string_literal(&mut self, text: &str) -> String {
         let mut bytes = Vec::with_capacity(STRING_HEADER + text.len() + 1);
         bytes.extend_from_slice(&IMMORTAL.to_le_bytes());
         bytes.extend_from_slice(&i64::try_from(text.len()).unwrap_or(i64::MAX).to_le_bytes());
@@ -554,8 +560,7 @@ impl Emitter<'_, '_> {
         if !self.literals.iter().any(|l| l.name() == name) {
             self.literals.push(Literal::new(name.clone(), bytes));
         }
-        let base = self.data_address(&name);
-        self.builder.ins().iadd_imm_s(base, STRING_HEADER as i64)
+        name
     }
 
     fn struct_fields(&self, ty: Ty) -> GResult<&[Ty]> {
@@ -2856,6 +2861,16 @@ impl Emitter<'_, '_> {
                     field_offset(HEADER_SLOTS + 1),
                 )
             }
+            TExpr::DescName(desc) => {
+                let desc = self.value(desc)?;
+                let name = self.builder.ins().load(
+                    types::I64,
+                    MemFlagsData::trusted(),
+                    desc,
+                    field_offset(DESC_NAME),
+                );
+                self.builder.ins().iadd_imm_s(name, STRING_HEADER as i64)
+            }
             TExpr::Capture(..) => {
                 return Err(CodegenError::from("a captured variable was not lowered"));
             }
@@ -3335,6 +3350,11 @@ impl Emitter<'_, '_> {
                 let offset = u32::try_from((DESC_METHODS + index) * 8).unwrap_or(0);
                 relocs.push((offset, SymbolRef::Func(symbol(method))));
             }
+            let text = self.string_literal(link.type_name());
+            relocs.push((
+                u32::try_from(DESC_NAME * 8).unwrap_or(0),
+                SymbolRef::Data(text),
+            ));
             self.literals.push(
                 Literal::new(link.name().to_string(), vec![0; slots * 8]).with_relocs(relocs),
             );
