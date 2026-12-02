@@ -7597,6 +7597,34 @@ fn an_initializer_starts_from_the_default_values_of_its_type() {
 }
 
 #[test]
+fn an_optional_var_member_starts_as_nil() {
+    assert_eq!(
+        run(
+            "class Node {\n  var value: Int\n  var next: Node?\n  weak var back: Node?\n  init(value: Int) {\n    self.value = value\n  }\n}\nstruct P {\n  var x: Int?\n  var y: Int\n}\nstruct Pair<T> {\n  var a: T\n  var b: T?\n  init(a: T) {\n    self.a = a\n  }\n}\nclass Box<T> {\n  var value: T\n  var next: Box<T>?\n}\nlet n = Node(value: 1)\nprint(n.next == nil)\nprint(n.back == nil)\nlet p = P(y: 2)\nprint(p.x == nil)\nprint(P(x: 5, y: 2).x ?? 0)\nlet q = Pair(a: 3)\nprint(q.b == nil)\nlet a = Box(value: 1)\nlet b = Box(value: 2, next: a)\nprint(a.next == nil)\nprint(b.next == nil)"
+        ),
+        "true\ntrue\ntrue\n5\ntrue\ntrue\nfalse\n"
+    );
+}
+
+#[test]
+fn an_optional_var_member_is_not_given_a_value_twice_by_a_delegating_initializer() {
+    assert_eq!(
+        run(
+            "class C {\n  var a: Int\n  var link: C?\n  init(a: Int) {\n    self.a = a\n  }\n  convenience init() {\n    self.init(a: 9)\n  }\n}\nlet c = C()\nprint(c.a)\nprint(c.link == nil)"
+        ),
+        "9\ntrue\n"
+    );
+}
+
+#[test]
+fn an_initializer_must_still_set_an_optional_let_member() {
+    let message = build_error(
+        "class Node {\n  var value: Int\n  let next: Node?\n  init(value: Int) {\n    self.value = value\n  }\n}\nfunc main() {\n}",
+    );
+    assert!(message.contains("next"), "{message}");
+}
+
+#[test]
 fn a_member_default_that_is_not_a_literal_needs_a_type_and_labels_stay_in_order() {
     for (source, message) in [
         (

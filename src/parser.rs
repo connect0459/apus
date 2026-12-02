@@ -1027,7 +1027,15 @@ impl Parser<'_> {
             } else {
                 None
             };
-            if default.is_some() && names.len() > 1 {
+            let implicit_nil = default.is_none()
+                && mutable
+                && declared.as_ref().is_some_and(|ty| ty.name() == "Optional");
+            let default = if implicit_nil {
+                Some(Expr::new(self.line(), ExprKind::Nil))
+            } else {
+                default
+            };
+            if default.is_some() && !implicit_nil && names.len() > 1 {
                 return self.fail("a member with a default value is declared with one name");
             }
             let ty = match (declared, &default) {
@@ -3162,6 +3170,41 @@ mod tests {
         };
         assert_eq!(class.superclass(), Some(&TypeRef::from("A")));
         assert_eq!(class.fields().len(), 1);
+    }
+
+    #[test]
+    fn a_var_member_of_an_optional_type_defaults_to_nil() {
+        let Decl::Struct(class) = try_parse(
+            "class A { var next: A?\n weak var back: A?\n var hops: Int??\n var n: Int }",
+        )
+        .unwrap() else {
+            panic!("expected a class");
+        };
+        let defaults: Vec<bool> = class
+            .fields()
+            .iter()
+            .map(|f| f.default().is_some_and(|d| d.kind() == &ExprKind::Nil))
+            .collect();
+        assert_eq!(defaults, [true, true, true, false]);
+    }
+
+    #[test]
+    fn a_let_member_of_an_optional_type_has_no_default() {
+        let Decl::Struct(s) = try_parse("struct S { let a: Int?\n var b: [Int?] }").unwrap() else {
+            panic!("expected a struct");
+        };
+        assert!(s.fields().iter().all(|f| f.default().is_none()));
+    }
+
+    #[test]
+    fn a_written_default_replaces_the_nil_default_of_an_optional_member() {
+        let Decl::Struct(s) = try_parse("struct S { var a: Int? = 3 }").unwrap() else {
+            panic!("expected a struct");
+        };
+        assert_eq!(
+            s.fields()[0].default().map(|d| d.kind()),
+            Some(&ExprKind::Int(3))
+        );
     }
 
     #[test]

@@ -12702,7 +12702,12 @@ impl<'a> FnCx<'a> {
             ));
         }
         let defaults = sigs.has_field_defaults(&base_name);
-        if defaults && inferring {
+        if inferring
+            && members.iter().any(|field| {
+                sigs.field_default(&base_name, field.name())
+                    .is_some_and(|value| !matches!(value.kind(), ExprKind::Nil))
+            })
+        {
             return Err(CheckError::at(
                 line,
                 "a member with a default value is not supported in a generic type yet",
@@ -12720,8 +12725,9 @@ impl<'a> FnCx<'a> {
             ));
         }
         let mut values = Vec::with_capacity(members.len());
+        let mut omitted = Vec::new();
         let mut given = args.iter().peekable();
-        for field in &members {
+        for (position, field) in members.iter().enumerate() {
             let wanted = given
                 .peek()
                 .is_some_and(|a| a.label() == Some(field.name()));
@@ -12740,6 +12746,10 @@ impl<'a> FnCx<'a> {
                 }
             };
             let Some(value) = value else { continue };
+            if inferring && !wanted {
+                omitted.push(position);
+                continue;
+            }
             if !inferring {
                 self.expected = Some(field.ty());
             }
@@ -12761,13 +12771,29 @@ impl<'a> FnCx<'a> {
             ));
         }
         let id = if inferring {
-            let patterns: Vec<Ty> = members.iter().map(|f| f.ty()).collect();
+            let patterns: Vec<Ty> = members
+                .iter()
+                .enumerate()
+                .filter(|(position, _)| !omitted.contains(position))
+                .map(|(_, f)| f.ty())
+                .collect();
             let context = expected.map(|e| (sigs.struct_ty(def, pattern_id), e));
             let type_args = self.infer(line, &base_name, generics, &patterns, &values, context)?;
             sigs.instantiate_struct(def, type_args, &self.scope, line)?
         } else {
             pattern_id
         };
+        if !omitted.is_empty() {
+            let concrete = sigs
+                .struct_sig(id)
+                .ok_or_else(|| CheckError::at(line, "internal error: unknown struct"))?;
+            let types: Vec<Ty> = concrete.members().map(|(_, f)| f.ty()).collect();
+            for position in omitted {
+                self.expected = Some(types[position]);
+                let nil = self.value(&Expr::new(line, ExprKind::Nil))?;
+                values.insert(position, self.coerce(line, types[position], nil)?);
+            }
+        }
         Ok(sigs.construct(sigs.struct_ty(def, id), values))
     }
 }
@@ -12809,6 +12835,39 @@ mod tests {
 
     fn main_rejected_at(body: &str) -> (u32, String) {
         rejected_at(&format!("func main() {{\n{body}\n}}"))
+    }
+
+    #[test]
+    fn an_optional_var_member_may_be_left_out_of_the_memberwise_initializer() {
+        check_all(
+            "class Node {\n  var value: Int\n  var next: Node?\n  weak var back: Node?\n}\nstruct P { var x: Int?\n var y: Int }\nfunc main() {\n  let n = Node(value: 1)\n  let m = Node(value: 2, next: n)\n  let p = P(y: 3)\n  let q = P(x: 1, y: 2)\n}",
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn an_optional_let_member_must_be_given_to_the_memberwise_initializer() {
+        let (line, message) = rejected_at(
+            "struct P { let x: Int?\n var y: Int }\nfunc main() {\n  let p = P(y: 3)\n}",
+        );
+        assert_eq!(line, 4);
+        assert!(message.contains("takes 2 member(s)"), "{message}");
+    }
+
+    #[test]
+    fn an_optional_var_member_of_a_generic_type_is_inferred_without_its_value() {
+        check_all(
+            "class Box<T> {\n  var value: T\n  var next: Box<T>?\n}\nclass Cell<T> {\n  var next: Cell<T>?\n  var value: T\n}\nfunc main() {\n  let a = Box(value: 1)\n  let b = Box(value: 2, next: a)\n  let c = Cell(value: \"s\")\n}",
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn an_optional_var_member_of_a_generic_type_only_taking_its_own_type_cannot_be_inferred() {
+        let (line, _) = rejected_at(
+            "class Box<T> {\n  var next: Box<T>?\n}\nfunc main() {\n  let a = Box()\n}",
+        );
+        assert_eq!(line, 5);
     }
 
     #[test]
