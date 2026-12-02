@@ -133,7 +133,8 @@
     - [x] top-level functions overloaded by their labels or parameter types (see the function overload decision)
     - [x] a function name as a value (`var f: (Int) -> Int = double`), also an overloaded or generic one, chosen by the expected type (see the function value decision)
     - [x] methods overloaded by their labels or parameter types, also through `override`, protocol requirements, bounds and existentials (see the method overload decision)
-    - [ ] the next round, from the survey of the first errors after M12c: subscripts
+    - [x] `subscript` declarations in structs, classes, enums and extensions: getter and setter, read-only body, several and labeled parameters, overloads, generic owners, write back through a part (see the subscript decision)
+    - [ ] the next round, from the survey of the first errors after M12c: variadic and static subscripts, subscript requirements in protocols, metatypes
   - [ ] M12d: diagnostics tests (`-verify`, `expected-error`), after a `check` command exists
 
 ### Plan for M12
@@ -1222,3 +1223,13 @@ After M12b, 57 of the 62 applicable tests fail to build. The line of the first e
 **Decision.** `disambiguate_overloads` collects, per owner (a type, an extension target, a protocol with its requirements), the distinct parameter shapes of each base name. A base name that has two or more shapes for one owner is overloaded: every method, protocol requirement and extension method of that name, in any owner, is renamed `name(shape)` (label and written type per parameter). `Signatures` keeps the set of overloaded base names. `method_call` (also for implicit `self` and `super`) asks `method_member` first: it gathers the candidates for the receiver type from the class chain, the declared conformances and extensions, and the requirements of the bound or the existential, keeps those whose labels match, scores several with the machinery of initializers and replaces the base name by the chosen member name. The rest of the call, including the vtable slot and the witness, then runs on a member name that is an ordinary unique name.
 
 **Consequences.** A subclass, a conformer and the protocol must write the parameter types of an overloaded member the same way (`Int` against `Int`, not `Self` against the concrete type, nor `Array<Int>` against `[Int]`), because the shape is the written text. Names with a `.` in the shape (a nested type) are not listed as virtual candidates. A mutating overloaded method called through a computed property in a statement of its own is not written back (`is_mutating_call` does not know the member). Static methods are not overloadable, and a method of an overloaded name cannot be used as a value. The end-to-end test needs macOS arm64 to run its integers, but it prints strings only and was run here.
+
+### A subscript is a pair of hidden accessor methods, and its arguments are an index tuple (2026-12-02)
+
+**Problem.** `subscript` was a parse error, and the checker handles `a[i]` only for `String`, arrays and dictionaries.
+
+**Options.** A new declaration node that the checker resolves itself (new paths for hashing, caching, inheritance and overloads); lowering to methods as for computed properties.
+
+**Decision.** `items::subscript_members` turns `subscript(params) -> T { get set }` (or a bare body, or `_read`) into `$get_subscript(params) -> T` and `$set_subscript(params, _ newValue: T)`; parameters without a label get `_`, as Swift subscripts have none by default. The setter is mutating through the existing `$set_` rule. The parser reads `x[a, label: b]` as an `Index` whose index is a tuple (one unlabeled argument stays a plain index). `subscript` in the checker sends a read to `method_call` with `$get_subscript`, `subscript_assign` sends an assignment or a compound assignment to `$set_subscript`, and `computed_kind` counts a user subscript as a computed place, so `p[1].x = 5` and `l[0].append(9)` are written back through the setter. Overloads reuse the method renaming: `$get_subscript` and `$set_subscript` are allowed as overloadable bases. Builtin types keep their own subscripts unless the index has a label.
+
+**Consequences.** `x[(1, 2)]` with one tuple parameter reads as two arguments. `static`, variadic, generic and `override` subscripts, `_modify`, subscripts in protocols and `?.` writes through a subscript are not provided. Members declared as `var a = [1]` still need a type annotation, which the tests write. The upstream harness gains one test (19 of 62); `multiple_varargs` and `subscripting` stop at other features.
