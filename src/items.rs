@@ -1297,36 +1297,41 @@ fn subscript_parameters(parameters: &[Spanned]) -> Vec<Spanned> {
     tokens
 }
 
+struct SubscriptHead {
+    generics: Vec<Spanned>,
+    parameters: Vec<Spanned>,
+    result: Vec<Spanned>,
+    constraint: Vec<Spanned>,
+}
+
 fn subscript_function(
     prefix: &str,
-    parameters: &[Spanned],
-    value: Option<(&str, &[Spanned])>,
-    result: Option<&[Spanned]>,
+    head: &SubscriptHead,
+    value: Option<&str>,
     body: &[Spanned],
     line: u32,
 ) -> Vec<Spanned> {
     let ident = |text: &str| Spanned::new(Token::Ident(text.to_string()), line);
     let punct = |text: &str| Spanned::new(Token::Punct(text.to_string()), line);
-    let mut tokens = vec![
-        ident("func"),
-        ident(&format!("${prefix}_subscript")),
-        punct("("),
-    ];
-    tokens.extend(parameters.iter().cloned());
-    if let Some((name, ty)) = value {
-        if !parameters.is_empty() {
+    let mut tokens = vec![ident("func"), ident(&format!("${prefix}_subscript"))];
+    tokens.extend(head.generics.iter().cloned());
+    tokens.push(punct("("));
+    tokens.extend(head.parameters.iter().cloned());
+    if let Some(name) = value {
+        if !head.parameters.is_empty() {
             tokens.push(punct(","));
         }
         tokens.push(ident("_"));
         tokens.push(ident(name));
         tokens.push(punct(":"));
-        tokens.extend(ty.iter().cloned());
+        tokens.extend(head.result.iter().cloned());
     }
     tokens.push(punct(")"));
-    if let Some(ty) = result {
+    if value.is_none() {
         tokens.push(punct("->"));
-        tokens.extend(ty.iter().cloned());
+        tokens.extend(head.result.iter().cloned());
     }
+    tokens.extend(head.constraint.iter().cloned());
     tokens.push(punct("{"));
     tokens.extend(body.iter().cloned());
     tokens.push(punct("}"));
@@ -1348,11 +1353,36 @@ fn subscript_members(
         line,
         message: message.to_string(),
     };
-    if !slice.get(at + 1).is_some_and(|t| is_punct(t.token(), "(")) {
-        return Err(fail("a generic subscript is not supported yet"));
+    let mut generics = Vec::new();
+    let mut open_parameters = at + 1;
+    if slice
+        .get(open_parameters)
+        .is_some_and(|t| is_punct(t.token(), "<"))
+    {
+        let mut depth = 0usize;
+        let end = slice[open_parameters..]
+            .iter()
+            .position(|t| {
+                if is_punct(t.token(), "<") {
+                    depth += 1;
+                } else if is_punct(t.token(), ">") {
+                    depth -= 1;
+                }
+                depth == 0
+            })
+            .map(|offset| open_parameters + offset)
+            .ok_or_else(|| fail("unbalanced '<'"))?;
+        generics = slice[open_parameters..=end].to_vec();
+        open_parameters = end + 1;
     }
-    let close = matching_close(slice, at + 1).ok_or_else(|| fail("unbalanced '('"))?;
-    let parameters = subscript_parameters(&slice[at + 2..close]);
+    if !slice
+        .get(open_parameters)
+        .is_some_and(|t| is_punct(t.token(), "("))
+    {
+        return Err(fail("expected '(' after 'subscript'"));
+    }
+    let close = matching_close(slice, open_parameters).ok_or_else(|| fail("unbalanced '('"))?;
+    let parameters = subscript_parameters(&slice[open_parameters + 1..close]);
     if !slice
         .get(close + 1)
         .is_some_and(|t| is_punct(t.token(), "->"))
@@ -1364,7 +1394,17 @@ fn subscript_members(
         .position(|t| is_punct(t.token(), "{"))
         .map(|offset| close + 2 + offset)
         .ok_or_else(|| fail("expected a body for this subscript"))?;
-    let ty = &slice[close + 2..open];
+    let declared = &slice[close + 2..open];
+    let split = declared
+        .iter()
+        .position(|t| matches!(t.token(), Token::Ident(w) if w == "where"))
+        .unwrap_or(declared.len());
+    let head = SubscriptHead {
+        generics,
+        parameters,
+        result: declared[..split].to_vec(),
+        constraint: declared[split..].to_vec(),
+    };
     let end = closing_brace(slice, open)?;
     let content = &slice[open + 1..end];
     let first = content
@@ -1375,40 +1415,25 @@ fn subscript_members(
         !matches!(first, Some(Token::Ident(w)) if w == "get" || w == "set" || w == "_read");
     let mut functions = Vec::new();
     if shorthand {
-        functions.push(subscript_function(
-            getter,
-            &parameters,
-            None,
-            Some(ty),
-            content,
-            line,
-        ));
+        functions.push(subscript_function(getter, &head, None, content, line));
     } else {
         for (kind, name, body, block_line, modifier) in accessor_blocks(content)? {
             match kind.as_str() {
                 "get" => functions.push(marked(
-                    subscript_function(getter, &parameters, None, Some(ty), &body, block_line),
+                    subscript_function(getter, &head, None, &body, block_line),
                     modifier.as_deref(),
                 )),
                 "_read" => functions.push(subscript_function(
                     getter,
-                    &parameters,
+                    &head,
                     None,
-                    Some(ty),
                     &read_getter(&body),
                     block_line,
                 )),
                 "set" => {
                     let name = name.unwrap_or_else(|| "newValue".to_string());
                     functions.push(marked(
-                        subscript_function(
-                            setter,
-                            &parameters,
-                            Some((&name, ty)),
-                            None,
-                            &body,
-                            block_line,
-                        ),
+                        subscript_function(setter, &head, Some(&name), &body, block_line),
                         modifier.as_deref().filter(|m| *m == "nonmutating"),
                     ));
                 }

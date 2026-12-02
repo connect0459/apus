@@ -9389,14 +9389,6 @@ fn a_subscript_may_be_read_inside_its_own_type() {
 }
 
 #[test]
-fn a_generic_subscript_is_rejected() {
-    let message = build_error(
-        "struct S {\n  subscript<T>(x: T) -> T {\n    return x\n  }\n}\nfunc main() { }",
-    );
-    assert!(message.contains("generic subscript"), "{message}");
-}
-
-#[test]
 fn a_subscript_without_a_result_type_is_rejected() {
     let message =
         build_error("struct S {\n  subscript(x: Int) {\n    return\n  }\n}\nfunc main() { }");
@@ -9497,5 +9489,45 @@ fn a_protocol_extension_may_supply_a_subscript() {
             "protocol Sized {\n  var size: Int { get }\n}\nextension Sized {\n  subscript(i: Int) -> Int {\n    return size + i\n  }\n}\nstruct Box: Sized {\n  var size: Int\n}\nprint(Box(size: 4)[3])"
         ),
         "7\n"
+    );
+}
+
+#[test]
+fn a_generic_subscript_infers_its_type_parameter_from_the_argument() {
+    assert_eq!(
+        run(
+            "struct Echo {\n  subscript<T>(x: T) -> T {\n    return x\n  }\n  subscript<A, B>(a: A, b: B) -> (B, A) {\n    return (b, a)\n  }\n}\nlet e = Echo()\nprint(e[41] + 1)\nprint(e[\"s\"])\nlet (x, y) = e[1, \"z\"]\nprint(x)\nprint(y)"
+        ),
+        "42\ns\nz\n1\n"
+    );
+}
+
+#[test]
+fn a_generic_subscript_may_have_a_bound_a_where_clause_and_a_setter() {
+    assert_eq!(
+        run(
+            "protocol Named {\n  var name: String { get }\n}\nstruct Person: Named {\n  var name: String\n}\nstruct Book {\n  var titles: [String] = []\n  subscript<T: Named>(who: T) -> Int {\n    get { return who.name.count }\n    set { titles.append(who.name) }\n  }\n  subscript<T>(xs: [T]) -> Int where T: Equatable {\n    return xs.count\n  }\n}\nvar b = Book()\nlet p = Person(name: \"ann\")\nb[p] = 0\nprint(b[p])\nprint(b.titles.count)\nprint(b[[7, 8]])"
+        ),
+        "3\n1\n2\n"
+    );
+}
+
+#[test]
+fn a_generic_subscript_of_a_generic_type_may_be_overloaded() {
+    assert_eq!(
+        run(
+            "struct Box<E> {\n  var item: E\n  subscript(i: Int) -> E {\n    return item\n  }\n  subscript<U>(u: U) -> (E, U) {\n    return (item, u)\n  }\n}\nlet b = Box(item: 5)\nprint(b[0])\nprint(b[\"s\"].1)"
+        ),
+        "5\ns\n"
+    );
+}
+
+#[test]
+fn an_overload_with_a_concrete_parameter_beats_a_generic_one() {
+    assert_eq!(
+        run(
+            "func pick(_ x: Int) -> String { return \"int\" }\nfunc pick<T>(_ x: T) -> String { return \"generic\" }\nprint(pick(1))\nprint(pick(\"s\"))"
+        ),
+        "int\ngeneric\n"
     );
 }

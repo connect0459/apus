@@ -13458,12 +13458,16 @@ impl<'a> FnCx<'a> {
         for (param, value) in params.iter().zip(values) {
             let found = value.ty();
             if param.ty() == found {
-                score += 1;
+                score += 3;
             } else if sigs.has_param(param.ty()) {
                 if !sigs.unify(param.ty(), found, &mut bound) {
                     return None;
                 }
-                score += 1;
+                score += if matches!(param.ty(), Ty::Param(_)) {
+                    1
+                } else {
+                    2
+                };
             } else if !self.convertible(param.ty(), found) {
                 return None;
             }
