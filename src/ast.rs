@@ -273,6 +273,11 @@ impl FuncDecl {
         self
     }
 
+    pub fn as_nonmutating(mut self) -> Self {
+        self.mutating = false;
+        self
+    }
+
     pub fn as_deinit(mut self) -> Self {
         self.deinit = true;
         self

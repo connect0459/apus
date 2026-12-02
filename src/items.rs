@@ -114,7 +114,7 @@ const IGNORED_ATTRIBUTES: [&str; 13] = [
 
 const ATTRIBUTES_WITH_ARGUMENTS: [&str; 4] = ["inline", "_optimize", "_semantics", "_effects"];
 
-const DECLARATION_WORDS: [&str; 20] = [
+const DECLARATION_WORDS: [&str; 21] = [
     "func",
     "var",
     "let",
@@ -127,6 +127,7 @@ const DECLARATION_WORDS: [&str; 20] = [
     "typealias",
     "extension",
     "mutating",
+    "nonmutating",
     "override",
     "static",
     "subscript",
@@ -882,7 +883,10 @@ fn take_statements(
         if depth == 0
             && first_on_line
             && let Token::Ident(word) = token.token()
-            && matches!(word.as_str(), "mutating" | "override" | "init" | "deinit")
+            && matches!(
+                word.as_str(),
+                "mutating" | "nonmutating" | "override" | "init" | "deinit"
+            )
         {
             return Err(SplitError {
                 line: token.line(),
@@ -937,7 +941,7 @@ fn top_level_item(statements: Vec<Spanned>) -> Item {
 }
 
 fn is_member_start(token: &Token) -> bool {
-    matches!(token, Token::Ident(k) if k == "func" || k == "init" || k == "deinit" || k == "mutating" || k == "override")
+    matches!(token, Token::Ident(k) if k == "func" || k == "init" || k == "deinit" || k == "mutating" || k == "nonmutating" || k == "override")
 }
 
 fn extract_members(slice: &mut Vec<Spanned>) -> Result<Vec<Vec<Spanned>>, SplitError> {
@@ -1217,6 +1221,14 @@ fn accessor_function(
     tokens
 }
 
+fn marked(mut tokens: Vec<Spanned>, modifier: Option<&str>) -> Vec<Spanned> {
+    if let Some(word) = modifier {
+        let line = tokens.first().map_or(1, Spanned::line);
+        tokens.insert(0, Spanned::new(Token::Ident(word.to_string()), line));
+    }
+    tokens
+}
+
 fn literal_type(value: &Spanned) -> Option<Vec<Spanned>> {
     let name = match value.token() {
         Token::Int(_) => "Int",
@@ -1230,14 +1242,24 @@ fn literal_type(value: &Spanned) -> Option<Vec<Spanned>> {
     )])
 }
 
-type AccessorBlock = (String, Option<String>, Vec<Spanned>, u32);
+type AccessorBlock = (String, Option<String>, Vec<Spanned>, u32, Option<String>);
 
 fn accessor_blocks(content: &[Spanned]) -> Result<Vec<AccessorBlock>, SplitError> {
     let mut found = Vec::new();
     let mut pos = 0;
     while pos < content.len() {
         let line = content[pos].line();
-        let Token::Ident(kind) = content[pos].token().clone() else {
+        let mut modifier = None;
+        while let Some(Token::Ident(word)) = content.get(pos).map(Spanned::token)
+            && (word == "mutating" || word == "nonmutating")
+        {
+            modifier = Some(word.clone());
+            pos += 1;
+        }
+        let Some(line) = content.get(pos).map(Spanned::line).or(Some(line)) else {
+            break;
+        };
+        let Some(Token::Ident(kind)) = content.get(pos).map(|t| t.token().clone()) else {
             return Err(SplitError {
                 line,
                 message: "expected an accessor".to_string(),
@@ -1262,7 +1284,13 @@ fn accessor_blocks(content: &[Spanned]) -> Result<Vec<AccessorBlock>, SplitError
             });
         }
         let end = closing_brace(content, pos)?;
-        found.push((kind, parameter, content[pos + 1..end].to_vec(), line));
+        found.push((
+            kind,
+            parameter,
+            content[pos + 1..end].to_vec(),
+            line,
+            modifier,
+        ));
         pos = end + 1;
     }
     Ok(found)
@@ -1290,7 +1318,7 @@ fn observing_setter(
     let old_value = format!("$old_{name}");
     let mut will: Option<(String, Vec<Spanned>)> = None;
     let mut did: Option<(String, Vec<Spanned>)> = None;
-    for (kind, parameter, body, accessor_line) in accessor_blocks(content)? {
+    for (kind, parameter, body, accessor_line, _) in accessor_blocks(content)? {
         match kind.as_str() {
             "willSet" => {
                 will = Some((parameter.unwrap_or_else(|| "newValue".to_string()), body));
@@ -1525,7 +1553,11 @@ fn computed_property(
     let close = closing_brace(slice, open)?;
     let header = &slice[at + 2..open];
     let content = &slice[open + 1..close];
-    let first = match content.first().map(Spanned::token) {
+    let first = match content
+        .iter()
+        .map(Spanned::token)
+        .find(|t| !matches!(t, Token::Ident(w) if w == "mutating" || w == "nonmutating"))
+    {
         Some(Token::Ident(w)) => Some(w.as_str()),
         _ => None,
     };
@@ -1557,7 +1589,7 @@ fn computed_property(
             },
         };
         let mut accessors = Vec::new();
-        for (kind, parameter, body, accessor_line) in accessor_blocks(content)? {
+        for (kind, parameter, body, accessor_line, _) in accessor_blocks(content)? {
             let (prefix, default_name) = match kind.as_str() {
                 "willSet" => ("willSet", "newValue"),
                 "didSet" => ("didSet", "oldValue"),
@@ -1611,27 +1643,33 @@ fn computed_property(
         }));
     }
     let mut accessors = Vec::new();
-    for (kind, parameter, body, accessor_line) in accessor_blocks(content)? {
+    for (kind, parameter, body, accessor_line, modifier) in accessor_blocks(content)? {
         match kind.as_str() {
-            "get" => accessors.push(accessor_function(
-                getter,
-                name,
-                None,
-                Some(ty),
-                &body,
-                accessor_line,
-                overriding,
+            "get" => accessors.push(marked(
+                accessor_function(
+                    getter,
+                    name,
+                    None,
+                    Some(ty),
+                    &body,
+                    accessor_line,
+                    overriding,
+                ),
+                modifier.as_deref().filter(|_| !overriding),
             )),
             "set" => {
                 let parameter = parameter.unwrap_or_else(|| "newValue".to_string());
-                accessors.push(accessor_function(
-                    setter,
-                    name,
-                    Some((&parameter, ty)),
-                    None,
-                    &body,
-                    accessor_line,
-                    false,
+                accessors.push(marked(
+                    accessor_function(
+                        setter,
+                        name,
+                        Some((&parameter, ty)),
+                        None,
+                        &body,
+                        accessor_line,
+                        false,
+                    ),
+                    modifier.as_deref().filter(|m| *m == "nonmutating"),
                 ));
             }
             _ => {
@@ -1652,7 +1690,7 @@ fn computed_property(
 fn modifier_count(member: &[Spanned]) -> usize {
     member
         .iter()
-        .take_while(|t| matches!(t.token(), Token::Ident(k) if k == "mutating" || k == "override"))
+        .take_while(|t| matches!(t.token(), Token::Ident(k) if k == "mutating" || k == "nonmutating" || k == "override"))
         .count()
 }
 
@@ -2405,6 +2443,26 @@ mod tests {
             names,
             vec!["A", "A.$get_x", "B", "B.$get_x", "C", "C.$get_x"]
         );
+    }
+
+    #[test]
+    fn a_mutating_or_nonmutating_mark_on_an_accessor_is_kept_on_its_item() {
+        let found = items(
+            "struct P {\n var x: Int {\n mutating get { return 1 }\n nonmutating set { }\n }\n var y: Int {\n get { return 1 }\n mutating\n set { }\n }\n}",
+        );
+        let names: Vec<&str> = found.iter().map(Item::name).collect();
+        assert_eq!(
+            names,
+            vec!["P", "P.$get_x", "P.$set_x", "P.$get_y", "P.$set_y"]
+        );
+        let first = |item: &Item| match item.tokens().first().map(Spanned::token) {
+            Some(Token::Ident(k)) => k.clone(),
+            _ => String::new(),
+        };
+        assert_eq!(first(&found[1]), "mutating");
+        assert_eq!(first(&found[2]), "nonmutating");
+        assert_eq!(first(&found[3]), "func");
+        assert_eq!(first(&found[4]), "func");
     }
 
     #[test]

@@ -21,7 +21,7 @@ impl ParseError {
 
 type PResult<T> = Result<T, ParseError>;
 
-const KEYWORDS: [&str; 38] = [
+const KEYWORDS: [&str; 39] = [
     "throws",
     "throw",
     "try",
@@ -34,6 +34,7 @@ const KEYWORDS: [&str; 38] = [
     "enum",
     "init",
     "mutating",
+    "nonmutating",
     "override",
     "deinit",
     "unowned",
@@ -866,6 +867,9 @@ impl Parser<'_> {
         } else if self.eat_keyword("mutating") {
             self.expect_keyword("func")?;
             self.func_decl(line).map(|f| Decl::Func(f.as_mutating()))
+        } else if self.eat_keyword("nonmutating") {
+            self.expect_keyword("func")?;
+            self.func_decl(line).map(|f| Decl::Func(f.as_nonmutating()))
         } else if self.eat_keyword("init") {
             self.init_decl(line).map(Decl::Func)
         } else if self.eat_keyword("deinit") {
@@ -3288,6 +3292,13 @@ mod tests {
         };
         assert!(f.is_init() && f.is_override());
         assert_eq!(f.params().len(), 1);
+    }
+
+    #[test]
+    fn nonmutating_marks_a_function_that_does_not_change_its_value() {
+        assert!(!func("nonmutating func f() { }").is_mutating());
+        assert!(func("mutating func f() { }").is_mutating());
+        assert!(try_parse("nonmutating f() { }").is_err());
     }
 
     #[test]

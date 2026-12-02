@@ -7889,6 +7889,24 @@ fn an_observer_with_nothing_to_override_is_rejected() {
 }
 
 #[test]
+fn an_accessor_may_be_marked_mutating_or_nonmutating() {
+    assert_eq!(
+        run(
+            "class Store {\n  var value = 0\n}\nstruct Handle {\n  var store: Store\n  var number: Int {\n    get { return store.value }\n    nonmutating set { store.value = newValue }\n  }\n}\nstruct Counter {\n  var n = 0\n  var next: Int {\n    mutating get {\n      n += 1\n      return n\n    }\n  }\n  var total: Int {\n    get { return n }\n    mutating\n    set { n = newValue }\n  }\n}\nlet h = Handle(store: Store())\nh.number = 7\nh.number += 1\nprint(h.number)\nvar c = Counter()\nprint(c.next)\nprint(c.next)\nc.total = 10\nprint(c.total)"
+        ),
+        "8\n1\n2\n10\n"
+    );
+}
+
+#[test]
+fn a_mutating_setter_cannot_assign_through_a_constant() {
+    let message = build_error(
+        "struct C {\n  var n = 0\n  var total: Int {\n    get { return n }\n    mutating set { n = newValue }\n  }\n}\nfunc main() {\n  let c = C()\n  c.total = 1\n}",
+    );
+    assert!(message.contains("constant"), "{message}");
+}
+
+#[test]
 fn a_member_default_that_is_not_a_literal_needs_a_type_and_labels_stay_in_order() {
     for (source, message) in [
         (
