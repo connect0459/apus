@@ -7825,6 +7825,70 @@ fn an_overriding_property_is_checked_against_the_superclass() {
 }
 
 #[test]
+fn an_observer_on_an_inherited_computed_property_wraps_the_inherited_setter() {
+    assert_eq!(
+        run(
+            "class Base {\n  var log = \"\"\n  var y: String {\n    get { return \"base\" }\n    set { log += \"[set \" + newValue + \"]\" }\n  }\n}\nclass Observed: Base {\n  override init() {\n    super.init()\n  }\n  override var y: String {\n    willSet { log += \"[will \" + y + \" to \" + newValue + \"]\" }\n    didSet { log += \"[did \" + oldValue + \" to \" + y + \"]\" }\n  }\n}\nlet o = Observed()\no.y = \"new\"\nprint(o.log)\nlet b: Base = Observed()\nb.y = \"via base\"\nprint(b.log)"
+        ),
+        "[will base to new][set new][did base to base]\n[will base to via base][set via base][did base to base]\n"
+    );
+}
+
+#[test]
+fn an_observer_on_an_inherited_stored_property_runs_when_it_is_assigned_through_the_base() {
+    assert_eq!(
+        run(
+            "class Base {\n  var log = \"\"\n  var n = 0\n}\nclass Sub: Base {\n  override init() {\n    super.init()\n  }\n  override var n: Int {\n    willSet { log += \"w\" }\n    didSet { log += \"d\" }\n  }\n}\nlet s = Sub()\ns.n = 3\nlet b: Base = s\nb.n = 4\nb.n += 1\nprint(s.log)\nprint(b.n == 5)\nprint(Base().log == \"\")"
+        ),
+        "wdwdwd\ntrue\ntrue\n"
+    );
+}
+
+#[test]
+fn observers_of_a_subclass_wrap_those_of_the_base_property() {
+    assert_eq!(
+        run(
+            "class Base {\n  var log = \"\"\n  var n = 0 {\n    willSet { log += \"bw\" }\n    didSet { log += \"bd\" }\n  }\n}\nclass Sub: Base {\n  override init() {\n    super.init()\n  }\n  override var n: Int {\n    willSet { log += \"sw\" }\n    didSet { log += \"sd\" }\n  }\n}\nlet s = Sub()\ns.n = 1\nprint(s.log)\nlet b = Base()\nb.n = 2\nprint(b.log)"
+        ),
+        "swbwbdsd\nbwbd\n"
+    );
+}
+
+#[test]
+fn a_subclass_overrides_a_stored_property_with_a_computed_one_that_uses_super() {
+    assert_eq!(
+        run(
+            "class Base {\n  var x = 1\n}\nclass Sub: Base {\n  override init() {\n    super.init()\n  }\n  override var x: Int {\n    get { return super.x + 10 }\n    set { super.x = newValue * 2 }\n  }\n}\nlet s = Sub()\nprint(s.x)\ns.x = 5\nprint(s.x)\nlet b: Base = s\nprint(b.x)\nb.x = 1\nprint(b.x)\nprint(Base().x)"
+        ),
+        "11\n20\n20\n12\n1\n"
+    );
+}
+
+#[test]
+fn a_base_initializer_stores_into_the_overridden_property_without_calling_the_override() {
+    assert_eq!(
+        run(
+            "class Base {\n  var log = \"\"\n  var n: Int\n  init(n: Int) {\n    self.n = n\n  }\n}\nclass Sub: Base {\n  override init(n: Int) {\n    super.init(n: n)\n    self.n = n + 1\n  }\n  override var n: Int {\n    didSet { log += \"d\" }\n  }\n}\nlet s = Sub(n: 1)\nprint(s.n)\nprint(s.log)"
+        ),
+        "2\nd\n"
+    );
+}
+
+#[test]
+fn an_observer_with_nothing_to_override_is_rejected() {
+    for source in [
+        "class A {\n  var x = 1\n}\nclass B: A {\n  override var y: Int {\n    didSet { }\n  }\n}\nfunc main() {\n}",
+        "class A {\n  var x: Int { return 1 }\n}\nclass B: A {\n  override var x: Int {\n    didSet { }\n  }\n}\nfunc main() {\n}",
+    ] {
+        let message = build_error(source);
+        assert!(
+            message.contains("override") || message.contains("set"),
+            "{source}: {message}"
+        );
+    }
+}
+
+#[test]
 fn a_member_default_that_is_not_a_literal_needs_a_type_and_labels_stay_in_order() {
     for (source, message) in [
         (

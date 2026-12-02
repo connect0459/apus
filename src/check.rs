@@ -2869,6 +2869,15 @@ impl<'a> FnCx<'a> {
     fn computed_read(&mut self, line: u32, base: &TExpr, name: &str) -> CResult<Option<TExpr>> {
         let sigs = self.sigs;
         let getter = format!("$get_{name}");
+        let reads_storage = matches!(base, TExpr::Local(local, _)
+            if self.lookup("self", 0).is_ok_and(|b| b.local == *local));
+        if reads_storage
+            && sigs.stored_property(base.ty(), &getter).is_some()
+            && (self.in_accessor("$get_", name)
+                || (self.init_self.is_some() && self.own_stored_member(base.ty(), name)))
+        {
+            return Ok(None);
+        }
         let own = sigs.resolve_method(base.ty(), &getter);
         let inherited = if own.is_none() && !self.property_requirement(base.ty(), &getter) {
             sigs.extension_method(base.ty(), &getter, &self.bounds)
@@ -3028,6 +3037,15 @@ impl<'a> FnCx<'a> {
         if !will && !did {
             return Ok(None);
         }
+        let setter_name = format!("$set_{name}");
+        if sigs.resolve_method(subject.ty(), &setter_name).is_some()
+            && sigs
+                .stored_property(subject.ty(), &format!("$get_{name}"))
+                .is_some()
+            && !self.in_accessor("$set_", &name)
+        {
+            return Ok(None);
+        }
         let in_observer = self
             .name
             .rsplit('.')
@@ -3124,9 +3142,15 @@ impl<'a> FnCx<'a> {
             ),
             _ => return Ok(None),
         };
+        if self.raw_assign {
+            return Ok(None);
+        }
         let Ok(subject) = self.value(&base) else {
             return Ok(None);
         };
+        if self.stores_directly(&base, subject.ty(), "$set_", &name) {
+            return Ok(None);
+        }
         let sigs = self.sigs;
         let getter = format!("$get_{name}");
         let setter_name = format!("$set_{name}");
@@ -6079,6 +6103,11 @@ impl<'a> FnCx<'a> {
         op: Option<BinOp>,
         value: &Expr,
     ) -> CResult<TStmt> {
+        if let ExprKind::Member { base, name } = target.kind()
+            && self.is_super(base)
+        {
+            return self.super_member_assign(line, target, name, op, value);
+        }
         if let Some(stmt) = self.static_assign(line, target, op, value)? {
             return Ok(stmt);
         }
@@ -10950,6 +10979,9 @@ impl<'a> FnCx<'a> {
                 args,
             } => self.method_call(line, base, name, args, expected, Some(type_args)),
             ExprKind::Member { base, name } if name == "lazy" => self.lazy_of(line, base),
+            ExprKind::Member { base, name } if self.is_super(base) => {
+                self.super_member_read(line, name)
+            }
             ExprKind::Member { base, name } => {
                 let base = self.value(base)?;
                 self.field_of(line, base, name)
@@ -11292,6 +11324,108 @@ impl<'a> FnCx<'a> {
                 Ok(())
             }
         }
+    }
+
+    fn super_member_read(&mut self, line: u32, name: &str) -> CResult<TExpr> {
+        let (receiver, parent) = self.super_receiver(line)?;
+        let getter = format!("$get_{name}");
+        if self.sigs.resolve_method(parent, &getter).is_some() {
+            let call = Expr::new(
+                line,
+                ExprKind::MemberCall {
+                    base: Box::new(Expr::new(line, ExprKind::Ident(SUPER.to_string()))),
+                    name: getter,
+                    args: Vec::new(),
+                },
+            );
+            return self.value(&call);
+        }
+        let (index, field) = self.member_of(line, receiver.ty(), name)?;
+        Ok(TExpr::Field {
+            base: Box::new(receiver),
+            index,
+            ty: field.ty(),
+        })
+    }
+
+    fn super_member_assign(
+        &mut self,
+        line: u32,
+        target: &Expr,
+        name: &str,
+        op: Option<BinOp>,
+        value: &Expr,
+    ) -> CResult<TStmt> {
+        let (_, parent) = self.super_receiver(line)?;
+        let setter = format!("$set_{name}");
+        if let ExprKind::Member { base, .. } = target.kind()
+            && self.sigs.resolve_method(parent, &setter).is_some()
+        {
+            let new_value = match op {
+                None => value.clone(),
+                Some(op) => Expr::new(
+                    line,
+                    ExprKind::Binary {
+                        op,
+                        lhs: Box::new(target.clone()),
+                        rhs: Box::new(value.clone()),
+                    },
+                ),
+            };
+            let call = Expr::new(
+                line,
+                ExprKind::MemberCall {
+                    base: base.clone(),
+                    name: setter,
+                    args: vec![Arg::new(None, new_value)],
+                },
+            );
+            return self.expr_stmt(&call);
+        }
+        let own = Expr::new(
+            line,
+            ExprKind::Member {
+                base: Box::new(Expr::new(line, ExprKind::Ident("self".to_string()))),
+                name: name.to_string(),
+            },
+        );
+        let saved = std::mem::replace(&mut self.raw_assign, true);
+        let stored = self.assign(line, &own, op, value);
+        self.raw_assign = saved;
+        stored
+    }
+
+    fn in_accessor(&self, prefix: &str, name: &str) -> bool {
+        self.name
+            .rsplit('.')
+            .next()
+            .is_some_and(|last| last.strip_prefix(prefix) == Some(name))
+    }
+
+    fn own_stored_member(&self, ty: Ty, name: &str) -> bool {
+        let sigs = self.sigs;
+        let (Ty::Struct(id) | Ty::Class(id)) = ty else {
+            return false;
+        };
+        let inherited = match sigs.superclass(ty) {
+            Some(Ty::Class(parent)) => sigs.struct_sig(parent).map_or(0, |s| s.members().count()),
+            _ => 0,
+        };
+        sigs.struct_sig(id).is_some_and(|sig| {
+            sig.members()
+                .skip(inherited)
+                .any(|(_, field)| field.name() == name)
+        })
+    }
+
+    fn stores_directly(&self, base: &Expr, ty: Ty, prefix: &str, name: &str) -> bool {
+        let accessor = format!("$get_{name}");
+        if self.sigs.stored_property(ty, &accessor).is_none() {
+            return false;
+        }
+        let is_self = matches!(base.kind(), ExprKind::Ident(n) if n == "self");
+        self.in_accessor(prefix, name)
+            || (is_self && self.init_self.is_some() && self.own_stored_member(ty, name))
     }
 
     fn is_super(&self, base: &Expr) -> bool {
