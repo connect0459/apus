@@ -134,7 +134,8 @@
     - [x] a function name as a value (`var f: (Int) -> Int = double`), also an overloaded or generic one, chosen by the expected type (see the function value decision)
     - [x] methods overloaded by their labels or parameter types, also through `override`, protocol requirements, bounds and existentials (see the method overload decision)
     - [x] `subscript` declarations in structs, classes, enums and extensions: getter and setter, read-only body, several and labeled parameters, overloads, generic owners, write back through a part (see the subscript decision)
-    - [ ] the next round, from the survey of the first errors after M12c: variadic and static subscripts, subscript requirements in protocols, metatypes
+    - [x] variadic, static and parameterless subscripts (`Foo[]`, `Type[i]`, `Type[i] = x`), see the subscript decision
+    - [ ] the next round, from the survey of the first errors after M12c: subscript requirements in protocols, generic subscripts, metatypes
   - [ ] M12d: diagnostics tests (`-verify`, `expected-error`), after a `check` command exists
 
 ### Plan for M12
@@ -1232,4 +1233,6 @@ After M12b, 57 of the 62 applicable tests fail to build. The line of the first e
 
 **Decision.** `items::subscript_members` turns `subscript(params) -> T { get set }` (or a bare body, or `_read`) into `$get_subscript(params) -> T` and `$set_subscript(params, _ newValue: T)`; parameters without a label get `_`, as Swift subscripts have none by default. The setter is mutating through the existing `$set_` rule. The parser reads `x[a, label: b]` as an `Index` whose index is a tuple (one unlabeled argument stays a plain index). `subscript` in the checker sends a read to `method_call` with `$get_subscript`, `subscript_assign` sends an assignment or a compound assignment to `$set_subscript`, and `computed_kind` counts a user subscript as a computed place, so `p[1].x = 5` and `l[0].append(9)` are written back through the setter. Overloads reuse the method renaming: `$get_subscript` and `$set_subscript` are allowed as overloadable bases. Builtin types keep their own subscripts unless the index has a label.
 
-**Consequences.** `x[(1, 2)]` with one tuple parameter reads as two arguments. `static`, variadic, generic and `override` subscripts, `_modify`, subscripts in protocols and `?.` writes through a subscript are not provided. Members declared as `var a = [1]` still need a type annotation, which the tests write. The upstream harness gains one test (19 of 62); `multiple_varargs` and `subscripting` stop at other features.
+**Later addition.** `static subscript` becomes `$sget_subscript` and `$sset_subscript` (receiver-less, like a static property), read and assigned as `Type[i]` where the base names a type; `x[]` is an index with no arguments, so a `()` argument cannot be passed to a subscript. Variadic parameters need no work of their own, since the accessors are ordinary functions.
+
+**Consequences.** `x[(1, 2)]` with one tuple parameter reads as two arguments. Static subscripts cannot be overloaded (as static methods), a bare static name inside the type is not found (write `Type.name`), and a write back through a static subscript is not provided. Generic and `override` subscripts, `_modify`, subscripts in protocols and `?.` writes through a subscript are not provided. Members declared as `var a = [1]` still need a type annotation, which the tests write. The upstream harness gains one test (19 of 62); `multiple_varargs` and `subscripting` stop at other features.
