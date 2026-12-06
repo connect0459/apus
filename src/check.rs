@@ -10,7 +10,7 @@ use crate::capture::EnvKind;
 use crate::init_check::{InitScope, check_enum_initialization, check_initialization};
 use crate::items::{operator_call_name, operator_of_call};
 use crate::sigs::{
-    ARRAY, ARRAY_COUNT, CHARACTERS, COMPARABLE, CONTAINS, CResult, DICT_COUNT, DICT_USED,
+    ANY, ARRAY, ARRAY_COUNT, CHARACTERS, COMPARABLE, CONTAINS, CResult, DICT_COUNT, DICT_USED,
     DICTIONARY, ENTRIES, ENUMERATED, EQUAL, EQUATABLE, ERROR, EnumSig, FATAL_ERROR, FROM_PAIRS,
     FieldSig, FuncSig, HASH, JOINED, KEYS, MethodCandidate, NONE_CASE, PRINT, ParamSig, RANGE,
     REPEATING, SET, SOME_CASE, SPLIT, TO_SET, VALUES, ZIP, bound_includes, scope_of,
@@ -3774,7 +3774,7 @@ impl<'a> FnCx<'a> {
             .existential_protocol(expected)
             .is_some_and(|protocol| {
                 !found.is_class()
-                    && self.sigs.type_arguments(found).is_empty()
+                    && (protocol == ANY || self.sigs.type_arguments(found).is_empty())
                     && self.sigs.conforms(found, &protocol)
             })
     }

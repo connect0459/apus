@@ -9744,3 +9744,21 @@ fn an_associated_type_that_no_requirement_mentions_still_needs_a_typealias() {
     );
     assert!(message.contains("associated type"), "{message}");
 }
+
+#[test]
+fn a_value_of_a_generic_type_is_stored_in_any() {
+    assert_eq!(
+        run(
+            "struct Box<T> {\n  var v: T\n}\nlet a: Any = Box<Int>(v: 3)\nlet b: Any = Box<Box<Int>>(v: Box<Int>(v: 1))\nlet c: Any = Box<Int>.self\nlet d: [Any] = [Box<String>(v: \"s\"), 5]\nprint(d.count)\nprint(Box<Int>.self)"
+        ),
+        "2\nBox<Int>\n"
+    );
+}
+
+#[test]
+fn a_generic_value_is_not_stored_in_a_protocol_with_requirements() {
+    let message = build_error(
+        "protocol P {\n  func go()\n}\nstruct Box<T>: P {\n  func go() { }\n}\nfunc main() {\n  let p: P = Box<Int>()\n}",
+    );
+    assert!(message.contains("generic"), "{message}");
+}
