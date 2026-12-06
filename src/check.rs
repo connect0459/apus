@@ -163,9 +163,10 @@ pub fn check_func(func: &FuncDecl, sigs: &Signatures) -> CResult<TFunc> {
             }
         }
     }
-    let init_body = func
-        .is_init()
-        .then(|| with_member_defaults(sigs, func, sig.ret()));
+    let init_body = func.is_init().then(|| {
+        let body = with_member_defaults(sigs, func, sig.ret());
+        with_implicit_super_init(sigs, func, sig.ret(), body)
+    });
     let statements: &[Stmt] = init_body.as_deref().unwrap_or(func.body());
     let prelude = if func.is_init() {
         init_prelude(&mut cx, func, sig.ret(), statements)?

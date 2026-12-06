@@ -431,3 +431,41 @@ fn a_type_parameter_without_a_matching_initializer_requirement_cannot_be_built()
         );
     }
 }
+
+#[test]
+fn an_initializer_calls_super_init_by_itself_when_the_superclass_has_one_without_arguments() {
+    assert_eq!(
+        run(
+            "class A {\n  var x: Int\n  init() { x = 7\n    print(\"A\") }\n}\nclass B: A {\n  var y: Int\n  init(y: Int) { self.y = y\n    print(\"B\") }\n}\nlet b = B(y: 2)\nprint(b.x + b.y)"
+        ),
+        "B\nA\n9\n"
+    );
+}
+
+#[test]
+fn an_empty_initializer_of_a_subclass_of_a_class_without_members_needs_no_super_init() {
+    assert_eq!(
+        run(
+            "class A {}\nclass B: A {\n  override init() { }\n}\nclass C: B {\n  var n: Int\n  override init() { n = 3 }\n}\nprint(C().n)"
+        ),
+        "3\n"
+    );
+}
+
+#[test]
+fn an_explicit_super_init_is_not_repeated() {
+    assert_eq!(
+        run(
+            "class A {\n  init() { print(\"A\") }\n}\nclass B: A {\n  var y: Int\n  init(y: Int) { self.y = y\n    super.init()\n    print(\"B\") }\n}\nlet b = B(y: 1)"
+        ),
+        "A\nB\n"
+    );
+}
+
+#[test]
+fn a_superclass_initializer_with_arguments_is_not_called_by_itself() {
+    assert!(
+        build_error("class A {\n  var x: Int\n  init(x: Int) { self.x = x }\n}\nclass B: A {\n  var y: Int\n  init() { y = 1 }\n}\nprint(1)")
+            .contains("super.init")
+    );
+}

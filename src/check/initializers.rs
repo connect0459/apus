@@ -99,6 +99,54 @@ pub(super) fn with_member_defaults(sigs: &Signatures, func: &FuncDecl, ty: Ty) -
     body
 }
 
+pub(super) fn with_implicit_super_init(
+    sigs: &Signatures,
+    func: &FuncDecl,
+    ty: Ty,
+    mut body: Vec<Stmt>,
+) -> Vec<Stmt> {
+    let Ty::Class(_) = ty else { return body };
+    let Some(parent) = sigs.superclass(ty) else {
+        return body;
+    };
+    let call = |base: &str| {
+        body.iter().any(|stmt| {
+            matches!(stmt.kind(), StmtKind::Expr(expr)
+                if matches!(expr.kind(), ExprKind::MemberCall { base: receiver, name, .. }
+                    if name == "init" && matches!(receiver.kind(), ExprKind::Ident(n) if n == base)))
+        })
+    };
+    if call("super") || call("self") {
+        return body;
+    }
+    let (Some(owner), Ty::Class(parent_id)) = (sigs.owner_name(parent), parent) else {
+        return body;
+    };
+    let takes_nothing = if sigs.has_init(&owner) {
+        sigs.initializers(&owner)
+            .iter()
+            .any(|name| sigs.func(name).is_some_and(|sig| sig.params().is_empty()))
+    } else {
+        sigs.struct_sig(parent_id)
+            .is_some_and(|sig| sig.members().count() == 0)
+    };
+    if takes_nothing {
+        let line = func.line();
+        body.push(Stmt::new(
+            line,
+            StmtKind::Expr(Expr::new(
+                line,
+                ExprKind::MemberCall {
+                    base: Box::new(Expr::new(line, ExprKind::Ident("super".to_string()))),
+                    name: "init".to_string(),
+                    args: Vec::new(),
+                },
+            )),
+        ));
+    }
+    body
+}
+
 pub(super) fn zero_struct(cx: &FnCx, func: &FuncDecl, id: StructId, ty: Ty) -> CResult<TExpr> {
     let sig = cx
         .sigs

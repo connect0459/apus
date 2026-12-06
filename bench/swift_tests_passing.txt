@@ -19,6 +19,7 @@ generic_tuple.swift
 hello_func.swift
 hello_toplevel.swift
 interpolation.swift
+issue-53000.swift
 issue-53332.swift
 nested_generics.swift
 object.swift
