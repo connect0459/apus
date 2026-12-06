@@ -444,8 +444,14 @@ impl<'a> FnCx<'a> {
                 line,
                 "a range can only be used in a for loop",
             )),
-            ExprKind::ArrayLiteral(items) => self.array_literal(line, items, expected),
-            ExprKind::DictLiteral(pairs) => self.dict_literal(line, pairs, expected),
+            ExprKind::ArrayLiteral(items) => {
+                let expected = self.through_optionals(expected);
+                self.array_literal(line, items, expected)
+            }
+            ExprKind::DictLiteral(pairs) => {
+                let expected = self.through_optionals(expected);
+                self.dict_literal(line, pairs, expected)
+            }
             ExprKind::Tuple(items, _) if items.is_empty() => Ok(TExpr::Zero(Ty::Void)),
             ExprKind::Tuple(items, labels) => self.tuple_literal(line, items, labels, expected),
             ExprKind::Apply { func, args } => self.apply_expr(line, func, args, expected),

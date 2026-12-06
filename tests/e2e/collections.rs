@@ -413,3 +413,13 @@ fn collection_initializers_check_their_arguments() {
     );
     assert!(build_error("func main() { let a = [1, 2]()\n }").contains("collection type"));
 }
+
+#[test]
+fn an_empty_literal_takes_its_type_through_an_optional() {
+    assert_eq!(
+        run(
+            "struct S { var m: [String: Int]?\n  var a: [Int]? }\nfunc f(_ d: [String: Int]?) -> Int { return d?.count ?? -1 }\nfunc g() -> [Int]? { return [] }\nvar t: [String: Int]? = [:]\nt![\"a\"] = 1\nprint(t!)\nvar a: [Int]? = []\na!.append(2)\nprint(a!)\nlet s: Set<Int>? = [3]\nprint(s!)\nprint(f([:]))\nprint(g()!.count)\nlet v = S(m: [:], a: [])\nprint(v.m!.count + v.a!.count)"
+        ),
+        "[\"a\": 1]\n[2]\n[3]\n0\n0\n0\n"
+    );
+}

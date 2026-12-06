@@ -195,6 +195,16 @@ impl<'a> FnCx<'a> {
         Ok(())
     }
 
+    pub(super) fn through_optionals(&self, expected: Option<Ty>) -> Option<Ty> {
+        let mut ty = expected?;
+        while let Some(inner) = self.sigs.unwrapped(ty) {
+            ty = inner;
+        }
+        let collection =
+            self.sigs.array_element(ty).is_some() || self.sigs.table_parts(ty).is_some();
+        Some(if collection { ty } else { expected? })
+    }
+
     pub(super) fn array_literal(
         &mut self,
         line: u32,
