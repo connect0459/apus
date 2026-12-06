@@ -2386,8 +2386,17 @@ impl Signatures {
                     ));
                 }
                 Constraint::SameType(target) => {
-                    let ty = self.resolve_type(target, &scope_of(&generics), func.line())?;
-                    if self.has_param(ty) || fixed.iter().any(|(i, _)| *i == index) {
+                    let others: Vec<(String, Ty)> = scope_of(&generics)
+                        .into_iter()
+                        .filter(|(name, _)| name != &generics[index])
+                        .collect();
+                    let ty = self.resolve_type(target, &others, func.line()).map_err(|_| {
+                        CheckError::at(
+                            func.line(),
+                            "a same-type requirement must name a type that does not mention the constrained parameter",
+                        )
+                    })?;
+                    if fixed.iter().any(|(i, _)| *i == index) {
                         return Err(CheckError::at(
                             func.line(),
                             "a same-type requirement must name one concrete type",

@@ -478,6 +478,72 @@ struct Frame {
     kind: FrameKind,
     name: String,
     depth: usize,
+    fixed: Vec<(String, Vec<Spanned>)>,
+}
+
+fn fixed_parameters(header: &[Spanned]) -> Vec<(String, Vec<Spanned>)> {
+    let Some(start) = header
+        .iter()
+        .position(|t| matches!(t.token(), Token::Ident(k) if k == "where"))
+    else {
+        return Vec::new();
+    };
+    let mut found = Vec::new();
+    for clause in header[start + 1..].split(|t| is_punct(t.token(), ",")) {
+        if let [first, equals, rest @ ..] = clause
+            && let Token::Ident(name) = first.token()
+            && is_punct(equals.token(), "==")
+            && !rest.is_empty()
+        {
+            found.push((name.clone(), rest.to_vec()));
+        }
+    }
+    found
+}
+
+fn substitute_parameters(block: &mut Vec<Spanned>, fixed: &[(String, Vec<Spanned>)]) {
+    if fixed.is_empty() {
+        return;
+    }
+    let mut out = Vec::with_capacity(block.len());
+    for (index, token) in block.iter().enumerate() {
+        let after_dot = index > 0 && is_punct(block[index - 1].token(), ".");
+        match token.token() {
+            Token::Ident(name) if !after_dot => {
+                match fixed.iter().find(|(parameter, _)| parameter == name) {
+                    Some((_, replacement)) => out.extend(replacement.iter().cloned()),
+                    None => out.push(token.clone()),
+                }
+            }
+            _ => out.push(token.clone()),
+        }
+    }
+    *block = out;
+}
+
+fn join_extension_names(tokens: &[Spanned]) -> Vec<Spanned> {
+    let mut out: Vec<Spanned> = Vec::with_capacity(tokens.len());
+    let mut i = 0;
+    while i < tokens.len() {
+        out.push(tokens[i].clone());
+        if is_word(tokens[i].token(), &["extension"])
+            && let Some(Token::Ident(first)) = tokens.get(i + 1).map(Spanned::token)
+        {
+            let mut name = first.clone();
+            let mut at = i + 2;
+            while tokens.get(at).is_some_and(|t| is_punct(t.token(), "."))
+                && let Some(Token::Ident(next)) = tokens.get(at + 1).map(Spanned::token)
+            {
+                name = format!("{name}${next}");
+                at += 2;
+            }
+            out.push(Spanned::new(Token::Ident(name), tokens[i + 1].line()));
+            i = at;
+            continue;
+        }
+        i += 1;
+    }
+    out
 }
 
 fn hoist_nested_types(tokens: &[Spanned]) -> Result<Vec<Spanned>, SplitError> {
@@ -485,6 +551,7 @@ fn hoist_nested_types(tokens: &[Spanned]) -> Result<Vec<Spanned>, SplitError> {
     let mut hoisted: Vec<Spanned> = Vec::new();
     let mut frames: Vec<Frame> = Vec::new();
     let mut pending: Option<(FrameKind, String)> = None;
+    let mut extension_fixed: Vec<(String, Vec<Spanned>)> = Vec::new();
     let mut depth = 0usize;
     let mut i = 0;
     while i < tokens.len() {
@@ -514,6 +581,9 @@ fn hoist_nested_types(tokens: &[Spanned]) -> Result<Vec<Spanned>, SplitError> {
                     let close = closing_brace(tokens, open)?;
                     let mut block: Vec<Spanned> = tokens[i..=close].to_vec();
                     block[1] = Spanned::new(Token::Ident(qualified), block[1].line());
+                    if let Some(frame) = frames.last() {
+                        substitute_parameters(&mut block, &frame.fixed);
+                    }
                     if kept
                         .last()
                         .is_some_and(|t| is_word(t.token(), &["indirect"]))
@@ -549,6 +619,11 @@ fn hoist_nested_types(tokens: &[Spanned]) -> Result<Vec<Spanned>, SplitError> {
             }
             Token::Ident(k) if k == "extension" => {
                 if let Some(Token::Ident(name)) = tokens.get(i + 1).map(Spanned::token) {
+                    let header_end = tokens[i..]
+                        .iter()
+                        .position(|t| is_punct(t.token(), "{"))
+                        .map_or(tokens.len(), |offset| i + offset);
+                    extension_fixed = fixed_parameters(&tokens[i..header_end]);
                     pending = Some((FrameKind::Type, name.clone()));
                 }
             }
@@ -575,7 +650,17 @@ fn hoist_nested_types(tokens: &[Spanned]) -> Result<Vec<Spanned>, SplitError> {
             Token::Punct(p) if p == "{" => {
                 depth += 1;
                 if let Some((kind, name)) = pending.take() {
-                    frames.push(Frame { kind, name, depth });
+                    let fixed = if kind == FrameKind::Type {
+                        std::mem::take(&mut extension_fixed)
+                    } else {
+                        Vec::new()
+                    };
+                    frames.push(Frame {
+                        kind,
+                        name,
+                        depth,
+                        fixed,
+                    });
                 }
             }
             Token::Punct(p) if p == "}" => {
@@ -680,7 +765,7 @@ fn hoist_static_operators(tokens: &[Spanned]) -> Result<Vec<Spanned>, SplitError
 }
 
 pub fn split_items(tokens: &[Spanned]) -> Result<Vec<Item>, SplitError> {
-    let nested = hoist_nested_types(&without_modifiers(tokens))?;
+    let nested = hoist_nested_types(&join_extension_names(&without_modifiers(tokens)))?;
     let renamed = rename_operator_functions(&hoist_static_operators(&nested)?)?;
     let (tokens, hoisted) = hoist_static_properties(&renamed)?;
     let tokens = hoist_global_properties(&tokens)?;

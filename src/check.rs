@@ -11996,6 +11996,15 @@ impl<'a> FnCx<'a> {
                 name,
                 type_args,
                 args,
+            } if self.nested_type_of(base, name).is_some() => {
+                let qualified = self.nested_type_of(base, name).unwrap_or_default();
+                self.generic_call(line, &qualified, type_args, args, expected)
+            }
+            ExprKind::GenericMemberCall {
+                base,
+                name,
+                type_args,
+                args,
             } => self.method_call(line, base, name, args, expected, Some(type_args)),
             ExprKind::Member { base, name } if name == "self" => {
                 match self.type_operand(line, base) {
@@ -12651,6 +12660,16 @@ impl<'a> FnCx<'a> {
         values: &[TExpr],
         context: Option<(Ty, Ty)>,
     ) -> CResult<Vec<Ty>> {
+        let mut pending: Vec<(usize, Ty)> = Vec::new();
+        for (index, slot) in bound.iter_mut().enumerate() {
+            if let Some(ty) = *slot
+                && !matches!(ty, Ty::Param(_))
+                && self.sigs.has_param(ty)
+            {
+                pending.push((index, ty));
+                *slot = None;
+            }
+        }
         if let Some((result, expected)) = context {
             let mut attempt = bound.clone();
             if self.sigs.unify(result, expected, &mut attempt) {
@@ -12690,6 +12709,21 @@ impl<'a> FnCx<'a> {
                     line,
                     format!("expected {shown}, but found {}", self.name_of(value.ty())),
                 ));
+            }
+        }
+        for _ in 0..pending.len() {
+            let args: Vec<Ty> = bound
+                .iter()
+                .enumerate()
+                .map(|(index, ty)| ty.unwrap_or(Ty::Param(index)))
+                .collect();
+            for (index, ty) in &pending {
+                if bound[*index].is_none() {
+                    let resolved = self.sigs.subst(*ty, &args, &[], line)?;
+                    if !self.sigs.has_param(resolved) {
+                        bound[*index] = Some(resolved);
+                    }
+                }
             }
         }
         bound

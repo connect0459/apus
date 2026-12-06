@@ -3,6 +3,7 @@ RosettaCode.swift
 array_of_optional.swift
 break_continue.swift
 capture_inout.swift
+conditional_conformances_runtime.swift
 conditional_conformances_smoke.swift
 conversions.swift
 dependent_reabstraction.swift

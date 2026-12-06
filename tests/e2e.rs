@@ -9929,3 +9929,29 @@ fn a_witness_call_passes_arguments_and_reads_inherited_requirements() {
     let source = "protocol Named {\n  func name() -> String\n}\nprotocol Scaled: Named {\n  func scale(_ k: Int) -> Int\n}\nstruct Pair<T>: Scaled {\n  var a: T\n  func name() -> String { return \"pair\" }\n  func scale(_ k: Int) -> Int { return k * 3 }\n}\nstruct Solo: Scaled {\n  func name() -> String { return \"solo\" }\n  func scale(_ k: Int) -> Int { return k + 1 }\n}\nlet all: [Scaled] = [Pair(a: 1), Solo()]\nfor s in all {\n  print(s.name())\n  print(s.scale(4))\n}";
     assert_eq!(run(source), "pair\n12\nsolo\n5\n");
 }
+
+#[test]
+fn a_same_type_requirement_may_name_a_type_built_from_another_parameter() {
+    let source = "protocol P {\n  func foo() -> Int\n}\nstruct Pair<A, B> {\n  var a: A\n  var b: B\n}\nextension Pair: P where B == (A) -> Int {\n  func foo() -> Int { return self.b(a) }\n}\nextension Dictionary: P where Value == (Key) -> Bool {\n  func foo() -> Int { return 2 }\n}\nfunc probe(_ value: Any) -> Int {\n  if let p = value as? P { return p.foo() }\n  return 0\n}\nlet pair = Pair(a: 4, b: { (x: Int) -> Int in x * 5 })\nlet dict: [Int: (Int) -> Bool] = [:]\nlet plain: [Int: Int] = [:]\nprint(pair.foo())\nprint(probe(pair))\nprint(probe(dict))\nprint(probe(plain))\nprint(dict.foo())";
+    assert_eq!(run(source), "20\n20\n2\n0\n2\n");
+}
+
+#[test]
+fn a_same_type_requirement_cannot_mention_the_constrained_parameter() {
+    let message = build_error(
+        "protocol P {\n  func foo() -> Int\n}\nstruct Pair<A, B> {\n  var a: A\n  var b: B\n}\nextension Pair: P where B == [B] {\n  func foo() -> Int { return 1 }\n}\nfunc main() { }",
+    );
+    assert!(message.contains("same-type"), "{message}");
+}
+
+#[test]
+fn a_type_nested_in_an_extension_with_a_same_type_requirement_uses_the_fixed_parameter() {
+    let source = "struct Outer<T> {\n}\nextension Outer where T == Int {\n  struct Inner<U> {\n    var a: T?\n    var b: U?\n  }\n}\nlet i = Outer.Inner<String>()\nprint(i.a == nil)\nprint(i.b == nil)";
+    assert_eq!(run(source), "true\ntrue\n");
+}
+
+#[test]
+fn an_extension_may_name_a_nested_type_by_its_path_and_constrain_its_parameter() {
+    let source = "protocol P {\n  func foo() -> Int\n}\nstruct Outer<T> {\n}\nextension Outer where T == Int {\n  struct Inner<U> {\n    var b: U?\n  }\n}\nextension Outer.Inner: P where U == String {\n  func foo() -> Int { return 1 }\n}\nfunc probe(_ value: Any) -> Bool {\n  return value is P\n}\nlet yes: Any = Outer.Inner<String>()\nlet no: Any = Outer.Inner<Int>()\nprint(probe(yes))\nprint(probe(no))\nprint(Outer.Inner<String>().foo())";
+    assert_eq!(run(source), "true\nfalse\n1\n");
+}
