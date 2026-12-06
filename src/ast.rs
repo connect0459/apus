@@ -350,10 +350,9 @@ impl FuncDecl {
     }
 
     pub fn is_static(&self) -> bool {
-        self.name
-            .rsplit('.')
-            .next()
-            .is_some_and(|last| last.starts_with("$sget_") || last.starts_with("$sset_"))
+        self.name.rsplit('.').next().is_some_and(|last| {
+            last.starts_with("$sget_") || last.starts_with("$sset_") || last.starts_with("$sfn_")
+        })
     }
 
     pub fn is_setter(&self) -> bool {

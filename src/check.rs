@@ -10545,6 +10545,21 @@ impl<'a> FnCx<'a> {
     }
 
     fn expr_stmt(&mut self, expr: &Expr) -> CResult<TStmt> {
+        if let ExprKind::MemberCall { base, name, args } = expr.kind()
+            && self.is_swift_module(base)
+        {
+            if name == PRINT {
+                return self.print(expr.line(), args);
+            }
+            let call = Expr::new(
+                expr.line(),
+                ExprKind::Call {
+                    callee: name.clone(),
+                    args: args.clone(),
+                },
+            );
+            return self.expr_stmt(&call);
+        }
         if let ExprKind::Try { kind, expr: inner } = expr.kind() {
             if *kind == TryKind::Optional {
                 return Ok(TStmt::Eval(self.expr(expr)?));
@@ -10914,6 +10929,11 @@ impl<'a> FnCx<'a> {
         }
         self.prelude.extend(chain);
         Ok(TExpr::Local(result, target))
+    }
+
+    #[inline(never)]
+    fn is_swift_module(&self, base: &Expr) -> bool {
+        matches!(base.kind(), ExprKind::Ident(n) if n == "Swift" && self.lookup(n, base.line()).is_err())
     }
 
     #[inline(never)]
@@ -12086,6 +12106,9 @@ impl<'a> FnCx<'a> {
             {
                 self.type_init_call(line, base, args)
             }
+            ExprKind::MemberCall { base, name, args } if self.is_swift_module(base) => {
+                self.call(line, name, args, expected)
+            }
             ExprKind::MemberCall { base, name, args } => {
                 self.method_call(line, base, name, args, expected, None)
             }
@@ -12188,6 +12211,23 @@ impl<'a> FnCx<'a> {
         }
     }
 
+    fn static_method_target(
+        &self,
+        base: &Expr,
+        name: &str,
+    ) -> Option<(String, Option<Vec<TypeRef>>)> {
+        let (path, args) = match base.kind() {
+            ExprKind::GenericName {
+                name: written,
+                type_args,
+            } => (written.clone(), Some(type_args.clone())),
+            _ => (self.type_path(base)?, None),
+        };
+        let owner = self.sigs.qualify(&path, &self.scope).unwrap_or(path);
+        let qualified = format!("{owner}.$sfn_{name}");
+        self.sigs.func(&qualified).map(|_| (qualified, args))
+    }
+
     fn method_call(
         &mut self,
         line: u32,
@@ -12197,6 +12237,15 @@ impl<'a> FnCx<'a> {
         expected: Option<Ty>,
         explicit: Option<&[TypeRef]>,
     ) -> CResult<TExpr> {
+        if let Some((qualified, written)) = self.static_method_target(base, name) {
+            return self.call_with(
+                line,
+                &qualified,
+                args,
+                expected,
+                written.as_deref().or(explicit),
+            );
+        }
         let sigs = self.sigs;
         let picked;
         let name = if sigs.is_overloaded_method(name) {
@@ -13913,7 +13962,10 @@ impl<'a> FnCx<'a> {
             .func(&name)
             .ok_or_else(|| CheckError::at(line, "internal error: unknown initializer"))?;
         let explicit = match explicit {
-            Some(given) => Some(self.explicit_args(line, owner, sig.generics().len(), given)?),
+            Some(given) => {
+                let owned = sigs.owner_generics(owner).min(sig.generics().len());
+                Some(self.explicit_args(line, owner, owned, given)?)
+            }
             None => None,
         };
         self.finish_call(line, &name, sig, checked, expected, explicit)
@@ -14203,9 +14255,16 @@ impl<'a> FnCx<'a> {
         let inout = sig.params().iter().any(ParamSig::is_inout);
         let type_args = if sig.generics().is_empty() {
             Vec::new()
-        } else if let Some(given) = explicit {
+        } else if let Some(given) = explicit
+            .clone()
+            .filter(|given| given.len() == sig.generics().len())
+        {
             given
         } else {
+            let mut preset = sig.preset();
+            for (slot, ty) in preset.iter_mut().zip(explicit.iter().flatten()) {
+                *slot = Some(*ty);
+            }
             let context = expected.map(|e| (sig.ret(), e));
             let seen: Vec<TExpr>;
             let values = if inout {
@@ -14225,7 +14284,7 @@ impl<'a> FnCx<'a> {
                 &checked
             };
             self.infer_from(
-                sig.preset(),
+                preset,
                 line,
                 callee,
                 sig.generics(),
@@ -14293,6 +14352,10 @@ impl<'a> FnCx<'a> {
         let callee = type_callee.as_deref().unwrap_or(callee);
         let is_type =
             self.sigs.struct_def(callee).is_some() || self.sigs.enum_def(callee).is_some();
+        let completed = self
+            .sigs
+            .with_outer_arguments(callee, type_args, &self.scope);
+        let type_args = completed.as_deref().unwrap_or(type_args);
         if is_type && self.sigs.has_init(callee) {
             return self.init_call(line, callee, args, None, Some(type_args));
         }
@@ -14300,6 +14363,78 @@ impl<'a> FnCx<'a> {
             Some(def) => self.struct_init(line, def, Some(type_args), args, None),
             None => self.call_with(line, callee, args, expected, Some(type_args)),
         }
+    }
+
+    fn inherited_init(
+        &mut self,
+        line: u32,
+        ty: Ty,
+        base_name: &str,
+        args: &[Arg],
+    ) -> CResult<TExpr> {
+        let sigs = self.sigs;
+        let (Some(parent), Ty::Class(id)) = (sigs.superclass(ty), ty) else {
+            return Err(CheckError::at(
+                line,
+                "internal error: a class has a superclass",
+            ));
+        };
+        let Ty::Class(parent_id) = parent else {
+            return Err(CheckError::at(
+                line,
+                "internal error: a superclass is a class",
+            ));
+        };
+        let parent_name = sigs.owner_name(parent).unwrap_or_default();
+        let built = self.call(line, &parent_name, args, Some(parent))?;
+        self.expect(line, parent, built.ty())?;
+        let layout = sigs
+            .struct_sig(id)
+            .ok_or_else(|| CheckError::at(line, "internal error: unknown class layout"))?;
+        let parent_layout = sigs
+            .struct_sig(parent_id)
+            .ok_or_else(|| CheckError::at(line, "internal error: unknown class layout"))?;
+        let held = self.temp(parent);
+        let mut built = Some(built);
+        let mut values = Vec::new();
+        let inherited = parent_layout.members().count();
+        for (position, (index, field)) in layout.members().enumerate() {
+            if position < inherited {
+                let base = match built.take() {
+                    Some(init) => TExpr::Bind {
+                        local: held,
+                        init: Box::new(init),
+                    },
+                    None => TExpr::Local(held, parent),
+                };
+                values.push(TExpr::Moved(Box::new(TExpr::Field {
+                    base: Box::new(base),
+                    index,
+                    ty: field.ty(),
+                })));
+                continue;
+            }
+            let Some(default) = sigs.field_default(base_name, field.name()) else {
+                return Err(CheckError::at(
+                    line,
+                    "internal error: a member has no default",
+                ));
+            };
+            self.expected = Some(field.ty());
+            let value = self.value(default)?;
+            values.push(self.coerce(line, field.ty(), value)?);
+        }
+        let made = sigs.construct(ty, values);
+        Ok(match built {
+            Some(init) => TExpr::Then {
+                value: Box::new(made),
+                after: vec![TStmt::Eval(init)],
+            },
+            None => TExpr::Then {
+                value: Box::new(made),
+                after: vec![TStmt::Free(TExpr::Local(held, parent))],
+            },
+        })
     }
 
     fn struct_init(
@@ -14327,12 +14462,20 @@ impl<'a> FnCx<'a> {
             .ok_or_else(|| CheckError::at(line, "internal error: unknown struct"))?;
         let members: Vec<&FieldSig> = sig.members().map(|(_, f)| f).collect();
         if let Some(parent) = sigs.inherited_init_owner(sigs.struct_ty(def, pattern_id)) {
-            return Err(CheckError::at(
-                line,
-                format!(
-                    "'{base_name}' must declare an initializer because its superclass '{parent}' does"
-                ),
-            ));
+            let own_values_given = !inferring
+                && members
+                    .iter()
+                    .skip(sigs.inherited_member_count(sigs.struct_ty(def, pattern_id)))
+                    .all(|field| sigs.field_default(&base_name, field.name()).is_some());
+            if !own_values_given {
+                return Err(CheckError::at(
+                    line,
+                    format!(
+                        "'{base_name}' must declare an initializer because its superclass '{parent}' does"
+                    ),
+                ));
+            }
+            return self.inherited_init(line, sigs.struct_ty(def, pattern_id), &base_name, args);
         }
         let defaults = sigs.has_field_defaults(&base_name);
         if inferring
@@ -15137,15 +15280,19 @@ mod tests {
     }
 
     #[test]
-    fn a_type_nested_in_a_generic_type_must_not_use_its_type_parameter() {
+    fn a_type_nested_in_a_generic_type_takes_the_type_parameters_of_its_owner() {
         let funcs = check_all(
-            "struct Box<T> {\nstruct Tag { var n: Int }\nvar v: T\nvar t: Tag\n}\nfunc main() {\nlet b = Box(v: 1, t: Box.Tag(n: 2))\nprint(b.t.n)\n}",
+            "struct Box<T> {\nstruct Tag { var n: T }\nvar v: T\nvar t: Tag\n}\nfunc main() {\nlet b = Box<Int>(v: 1, t: Box<Int>.Tag(n: 2))\nprint(b.t.n)\n}",
         )
         .unwrap();
         assert!(funcs.iter().any(|f| f.name() == "main"));
-        let (_, message) =
-            rejected_at("struct Box<T> {\nstruct Tag { var n: T }\nvar v: T\n}\nfunc main() { }");
-        assert!(message.contains('T'), "{message}");
+        let (_, message) = rejected_at(
+            "struct Box<T> {\nstruct Tag { var n: Int }\nvar v: T\n}\nfunc main() {\nlet t = Box.Tag(n: 2)\nprint(t.n)\n}",
+        );
+        assert!(
+            message.contains("Tag") || message.contains("type argument"),
+            "{message}"
+        );
     }
 
     #[test]

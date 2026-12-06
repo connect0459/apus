@@ -800,6 +800,15 @@ impl Signatures {
                     names.extend(s.conformances().iter().cloned());
                     Decl::Struct(s.clone().without_superclass().with_conformances(names))
                 }
+                Decl::Struct(s)
+                    if s.superclass()
+                        .is_some_and(|parent| parent.name().contains('.')) =>
+                {
+                    let parent = s.superclass().cloned().unwrap_or_else(|| TypeRef::from(""));
+                    let joined =
+                        TypeRef::new(parent.name().replace('.', "$"), parent.args().to_vec());
+                    Decl::Struct(s.clone().with_superclass(joined))
+                }
                 other => other.clone(),
             })
             .collect();
@@ -2236,7 +2245,7 @@ impl Signatures {
         Ok(())
     }
 
-    fn owner_generics(&self, owner: &str) -> usize {
+    pub fn owner_generics(&self, owner: &str) -> usize {
         if let Some(def) = self.struct_def_ids.get(owner) {
             self.struct_defs[*def].generics().len()
         } else if let Some(def) = self.enum_def_ids.get(owner) {
@@ -2326,10 +2335,10 @@ impl Signatures {
         let mut owner_ty = owner.as_ref().map(|(ty, _)| *ty);
         let generics = match &owner {
             Some((_, generics)) => {
-                if func.is_init() && !func.generics().is_empty() {
+                if func.is_init() && !func.generics().is_empty() && generics.is_empty() {
                     return Err(CheckError::at(
                         func.line(),
-                        "an initializer cannot declare type parameters",
+                        "an initializer can declare type parameters only in a generic type",
                     ));
                 }
                 if let Some(name) = func.generics().iter().find(|g| generics.contains(g)) {
@@ -2784,6 +2793,13 @@ impl Signatures {
 
     pub fn has_init(&self, owner: &str) -> bool {
         !self.initializers(owner).is_empty()
+    }
+
+    pub fn inherited_member_count(&self, ty: Ty) -> usize {
+        match self.superclass(ty) {
+            Some(Ty::Class(id)) => self.struct_sig(id).map_or(0, |sig| sig.members().count()),
+            _ => 0,
+        }
     }
 
     pub fn inherited_init_owner(&self, ty: Ty) -> Option<String> {
@@ -3316,7 +3332,11 @@ impl Signatures {
             return resolved;
         }
         if let Some(def) = self.struct_def_ids.get(name).copied() {
-            let own = self.own_parameters(tr, name, self.struct_defs[def].generics(), scope);
+            let own = self
+                .own_parameters(tr, name, self.struct_defs[def].generics(), scope)
+                .or_else(|| {
+                    self.outer_parameters(tr, name, self.struct_defs[def].generics(), scope)
+                });
             let tr = own.as_ref().unwrap_or(tr);
             let args =
                 self.resolve_args(tr, self.struct_defs[def].generics().len(), scope, line)?;
@@ -3324,7 +3344,9 @@ impl Signatures {
             return Ok(self.struct_ty(def, id));
         }
         if let Some(def) = self.enum_def_ids.get(name).copied() {
-            let own = self.own_parameters(tr, name, self.enum_defs[def].generics(), scope);
+            let own = self
+                .own_parameters(tr, name, self.enum_defs[def].generics(), scope)
+                .or_else(|| self.outer_parameters(tr, name, self.enum_defs[def].generics(), scope));
             let tr = own.as_ref().unwrap_or(tr);
             let args = self.resolve_args(tr, self.enum_defs[def].generics().len(), scope, line)?;
             let id = self.instantiate_enum(def, args, scope, line)?;
@@ -3368,6 +3390,66 @@ impl Signatures {
                 .collect();
             TypeRef::new(tr.name().to_string(), args)
         })
+    }
+
+    fn outer_count(&self, name: &str, generics: &[String]) -> usize {
+        let Some((owner, _)) = name.rsplit_once('$') else {
+            return 0;
+        };
+        let owner_generics = if let Some(def) = self.struct_def_ids.get(owner) {
+            self.struct_defs[*def].generics()
+        } else if let Some(def) = self.enum_def_ids.get(owner) {
+            self.enum_defs[*def].generics()
+        } else {
+            return 0;
+        };
+        if !owner_generics.is_empty() && generics.starts_with(owner_generics) {
+            owner_generics.len()
+        } else {
+            0
+        }
+    }
+
+    fn outer_parameters(
+        &self,
+        tr: &TypeRef,
+        name: &str,
+        generics: &[String],
+        scope: &Scope,
+    ) -> Option<TypeRef> {
+        let outer = self.outer_count(name, generics);
+        let named_in_scope = generics[..outer]
+            .iter()
+            .all(|g| scope.iter().any(|(entry, _)| entry == g));
+        (outer > 0 && tr.args().len() + outer == generics.len() && named_in_scope).then(|| {
+            let mut args: Vec<TypeRef> = generics[..outer]
+                .iter()
+                .map(|g| TypeRef::new(g.clone(), Vec::new()))
+                .collect();
+            args.extend(tr.args().iter().cloned());
+            TypeRef::new(tr.name().to_string(), args)
+        })
+    }
+
+    pub fn with_outer_arguments(
+        &self,
+        name: &str,
+        given: &[TypeRef],
+        scope: &Scope,
+    ) -> Option<Vec<TypeRef>> {
+        let generics = if let Some(def) = self.struct_def_ids.get(name) {
+            self.struct_defs[*def].generics()
+        } else {
+            let def = self.enum_def_ids.get(name)?;
+            self.enum_defs[*def].generics()
+        };
+        self.outer_parameters(
+            &TypeRef::new(name.to_string(), given.to_vec()),
+            name,
+            generics,
+            scope,
+        )
+        .map(|completed| completed.args().to_vec())
     }
 
     fn reject_args(&self, args_given: bool, name: &str, line: u32) -> CResult<()> {
@@ -3581,7 +3663,8 @@ impl Signatures {
         scope: &Scope,
         at: u32,
     ) -> CResult<StructId> {
-        let name = superclass.name();
+        let qualified = self.qualify(superclass.name(), scope);
+        let name = qualified.as_deref().unwrap_or(superclass.name());
         let Some(def) = self.struct_def_ids.get(name).copied() else {
             return Err(CheckError::at(at, format!("unknown type '{name}'")));
         };

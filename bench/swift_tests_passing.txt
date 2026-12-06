@@ -4,6 +4,7 @@ array_of_optional.swift
 break_continue.swift
 callAsFunction_init_exec.swift
 capture_inout.swift
+checked_cast_test.swift
 conditional_conformances_runtime.swift
 conditional_conformances_smoke.swift
 conversions.swift
@@ -18,6 +19,7 @@ hello_func.swift
 hello_toplevel.swift
 interpolation.swift
 issue-53332.swift
+nested_generics.swift
 object.swift
 protocols.swift
 selector_arguments.swift

@@ -506,11 +506,22 @@ impl Parser<'_> {
                 self.pos += 1;
                 name = format!("{name}.{}", self.name()?);
             }
-            let args = if self.is_punct("<") {
+            let mut args = if self.is_punct("<") {
                 self.type_args()?
             } else {
                 Vec::new()
             };
+            while !args.is_empty()
+                && self.is_punct(".")
+                && !self.on_new_line_before_dot()
+                && matches!(self.peek_at(1), Some(Token::Ident(w)) if w != "Type")
+            {
+                self.pos += 1;
+                name = format!("{name}.{}", self.name()?);
+                if self.is_punct("<") {
+                    args.extend(self.type_args()?);
+                }
+            }
             TypeRef::new(name, args)
         };
         if self.is_punct("&") && self.peek_at(1).is_some_and(is_name) {
@@ -2345,6 +2356,32 @@ impl Parser<'_> {
                 } else {
                     self.name()?
                 };
+                if name.starts_with(|c: char| c.is_uppercase())
+                    && let ExprKind::GenericName {
+                        name: outer,
+                        type_args: outer_args,
+                    } = expr.kind()
+                {
+                    let start = self.pos;
+                    let own_args = if self.is_punct("<") && self.on_same_line() {
+                        self.generic_name_args()
+                    } else {
+                        Some(Vec::new())
+                    };
+                    if let Some(own_args) = own_args {
+                        let mut type_args = outer_args.clone();
+                        type_args.extend(own_args);
+                        expr = Expr::new(
+                            line,
+                            ExprKind::GenericName {
+                                name: format!("{outer}.{name}"),
+                                type_args,
+                            },
+                        );
+                        continue;
+                    }
+                    self.pos = start;
+                }
                 if self.is_punct("<") && self.on_same_line() {
                     let start = self.pos;
                     if let Some(type_args) = self.generic_name_args()

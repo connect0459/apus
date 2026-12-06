@@ -479,6 +479,41 @@ struct Frame {
     name: String,
     depth: usize,
     fixed: Vec<(String, Vec<Spanned>)>,
+    generics: Vec<Spanned>,
+}
+
+fn generic_parameters(tokens: &[Spanned], at: usize) -> Vec<Spanned> {
+    if !tokens.get(at).is_some_and(|t| is_punct(t.token(), "<")) {
+        return Vec::new();
+    }
+    let mut depth = 0usize;
+    for (offset, token) in tokens[at..].iter().enumerate() {
+        if is_punct(token.token(), "<") {
+            depth += 1;
+        } else if is_punct(token.token(), ">") {
+            depth -= 1;
+            if depth == 0 {
+                return tokens[at + 1..at + offset].to_vec();
+            }
+        }
+    }
+    Vec::new()
+}
+
+fn with_owner_parameters(block: &mut Vec<Spanned>, owner: &[Spanned]) {
+    if owner.is_empty() || block.len() < 3 {
+        return;
+    }
+    let line = block[1].line();
+    let mut inserted = owner.to_vec();
+    if is_punct(block[2].token(), "<") {
+        inserted.push(Spanned::new(Token::Punct(",".to_string()), line));
+        block.splice(3..3, inserted);
+    } else {
+        inserted.insert(0, Spanned::new(Token::Punct("<".to_string()), line));
+        inserted.push(Spanned::new(Token::Punct(">".to_string()), line));
+        block.splice(2..2, inserted);
+    }
 }
 
 fn fixed_parameters(header: &[Spanned]) -> Vec<(String, Vec<Spanned>)> {
@@ -550,7 +585,7 @@ fn hoist_nested_types(tokens: &[Spanned]) -> Result<Vec<Spanned>, SplitError> {
     let mut kept: Vec<Spanned> = Vec::with_capacity(tokens.len());
     let mut hoisted: Vec<Spanned> = Vec::new();
     let mut frames: Vec<Frame> = Vec::new();
-    let mut pending: Option<(FrameKind, String)> = None;
+    let mut pending: Option<(FrameKind, String, Vec<Spanned>)> = None;
     let mut extension_fixed: Vec<(String, Vec<Spanned>)> = Vec::new();
     let mut depth = 0usize;
     let mut i = 0;
@@ -583,6 +618,9 @@ fn hoist_nested_types(tokens: &[Spanned]) -> Result<Vec<Spanned>, SplitError> {
                     block[1] = Spanned::new(Token::Ident(qualified), block[1].line());
                     if let Some(frame) = frames.last() {
                         substitute_parameters(&mut block, &frame.fixed);
+                        if frame.kind == FrameKind::Type {
+                            with_owner_parameters(&mut block, &frame.generics);
+                        }
                     }
                     if kept
                         .last()
@@ -595,7 +633,11 @@ fn hoist_nested_types(tokens: &[Spanned]) -> Result<Vec<Spanned>, SplitError> {
                     i = close + 1;
                     continue;
                 }
-                pending = Some((FrameKind::Type, name.clone()));
+                pending = Some((
+                    FrameKind::Type,
+                    name.clone(),
+                    generic_parameters(tokens, i + 2),
+                ));
             }
             Token::Ident(k)
                 if k == "typealias"
@@ -624,12 +666,12 @@ fn hoist_nested_types(tokens: &[Spanned]) -> Result<Vec<Spanned>, SplitError> {
                         .position(|t| is_punct(t.token(), "{"))
                         .map_or(tokens.len(), |offset| i + offset);
                     extension_fixed = fixed_parameters(&tokens[i..header_end]);
-                    pending = Some((FrameKind::Type, name.clone()));
+                    pending = Some((FrameKind::Type, name.clone(), Vec::new()));
                 }
             }
             Token::Ident(k) if k == "protocol" => {
                 if let Some(Token::Ident(name)) = tokens.get(i + 1).map(Spanned::token) {
-                    pending = Some((FrameKind::Protocol, name.clone()));
+                    pending = Some((FrameKind::Protocol, name.clone(), Vec::new()));
                 }
             }
             Token::Ident(k)
@@ -645,11 +687,11 @@ fn hoist_nested_types(tokens: &[Spanned]) -> Result<Vec<Spanned>, SplitError> {
                     Some(frame) => format!("{}${member}", frame.name),
                     None => member,
                 };
-                pending = Some((FrameKind::Func, name));
+                pending = Some((FrameKind::Func, name, Vec::new()));
             }
             Token::Punct(p) if p == "{" => {
                 depth += 1;
-                if let Some((kind, name)) = pending.take() {
+                if let Some((kind, name, generics)) = pending.take() {
                     let fixed = if kind == FrameKind::Type {
                         std::mem::take(&mut extension_fixed)
                     } else {
@@ -660,6 +702,7 @@ fn hoist_nested_types(tokens: &[Spanned]) -> Result<Vec<Spanned>, SplitError> {
                         name,
                         depth,
                         fixed,
+                        generics,
                     });
                 }
             }
@@ -1050,6 +1093,19 @@ fn extract_members(slice: &mut Vec<Spanned>) -> Result<Vec<Vec<Spanned>>, SplitE
             members.extend(property.accessors);
             kept.extend(property.kept);
             i = property.next;
+            continue;
+        }
+        let static_method = depth == 1
+            && matches!(token, Token::Ident(k) if k == "static")
+            && matches!(slice.get(i + 1).map(Spanned::token), Some(Token::Ident(k)) if k == "func")
+            && matches!(slice.get(i + 2).map(Spanned::token), Some(Token::Ident(_)));
+        if static_method {
+            let Some(Token::Ident(name)) = slice.get(i + 2).map(Spanned::token) else {
+                unreachable!("checked above");
+            };
+            let renamed = Spanned::new(Token::Ident(format!("$sfn_{name}")), slice[i + 2].line());
+            slice[i + 2] = renamed;
+            i += 1;
             continue;
         }
         if depth == 1 && is_member_start(token) {

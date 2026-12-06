@@ -4801,6 +4801,58 @@ fn a_type_parameter_named_like_an_associated_type_binds_it() {
 }
 
 #[test]
+fn a_name_qualified_with_swift_reaches_the_builtin_behind_a_member_of_the_same_name() {
+    let source = "protocol Show { func print() }\nextension Int: Show {\n  func print() { Swift.print(self, terminator: \"\") }\n}\nfunc main() {\n  5.print()\n  Swift.print(\"!\")\n  print(9)\n}";
+    assert_eq!(run(source), "5!\n9\n");
+}
+
+const SHOWN: &str = "protocol Shown { func text() -> String }\nextension Int: Shown { func text() -> String { return \"\\(self)\" } }\nextension String: Shown { func text() -> String { return self } }\n";
+
+#[test]
+fn a_type_nested_in_a_generic_type_may_use_the_parameters_of_its_owner() {
+    let body = "struct Outer<T: Shown> {\n  let t: T\n  struct Inner<U: Shown> {\n    let u: U\n    func both(t: T) -> String { return t.text() + \" \" + u.text() }\n    func three<V: Shown>(t: T, v: V) -> String { return both(t: t) + \" \" + v.text() }\n  }\n  func inner<U: Shown>(_ u: U) -> Inner<U> { return Inner<U>(u: u) }\n}\nprint(Outer<Int>.Inner<String>(u: \"two\").both(t: 1))\nprint(Outer<Int>.Inner<String>(u: \"two\").three(t: 1, v: 3))\nprint(Outer<Int>(t: 7).inner(\"x\").both(t: 2))";
+    assert_eq!(run(&format!("{SHOWN}{body}")), "1 two\n1 two 3\n2 x\n");
+}
+
+#[test]
+fn a_static_method_is_called_through_the_name_of_its_type() {
+    let body = "struct S {\n  var a: Int\n  static func make(_ x: Int) -> S { return S(a: x) }\n}\nstruct G<T> {\n  var a: T\n  static func make(_ x: T) -> G<T> { return G<T>(a: x) }\n  static func count() -> Int { return 3 }\n}\nstruct Outer<T: Shown> {\n  struct Inner<U: Shown> {\n    static func pair(t: T, u: U) -> String { return t.text() + \"/\" + u.text() }\n  }\n}\nprint(S.make(4).a, G<Int>.make(5).a, G<String>.count())\nprint(Outer<Int>.Inner<String>.pair(t: 1, u: \"two\"))";
+    assert_eq!(run(&format!("{SHOWN}{body}")), "4 5 3\n1/two\n");
+}
+
+#[test]
+fn a_class_inherits_the_initializers_of_a_nested_generic_superclass() {
+    let body = "struct Outer<T: Shown> {\n  class Inner<U: Shown> {\n    let u: U\n    init(u: U) { self.u = u }\n    func show(t: T) { print(\"base \" + t.text() + u.text()) }\n    func run(t: T) { show(t: t) }\n  }\n}\nclass Sub<X: Shown, Y: Shown>: Outer<Y>.Inner<X> {\n  override func show(t: Y) { print(\"sub\"); super.show(t: t) }\n}\nSub<String, Int>(u: \"a\").run(t: 1)";
+    assert_eq!(run(&format!("{SHOWN}{body}")), "sub\nbase 1a\n");
+}
+
+#[test]
+fn a_class_with_members_that_have_no_default_does_not_inherit_initializers() {
+    let source = "class A {\n  var x: Int\n  init(x: Int) { self.x = x }\n}\nclass B: A {\n  var y: Int\n}\nfunc main() { _ = B(x: 1) }";
+    assert!(build_error(source).contains("must declare an initializer"));
+}
+
+#[test]
+fn a_class_with_defaulted_members_inherits_the_initializers_of_its_superclass() {
+    let source = "class A {\n  var x: Int\n  init(x: Int) { self.x = x }\n  init(double: Int) { self.x = double * 2 }\n}\nclass B: A {\n  var y = 5\n}\nfunc main() {\n  let b = B(x: 1)\n  let c = B(double: 4)\n  print(b.x, b.y, c.x, c.y)\n}";
+    assert_eq!(run(source), "1 5 8 5\n");
+}
+
+#[test]
+fn an_inherited_initializer_runs_the_deinit_of_the_superclass_once() {
+    let source = "class A {\n  var x: Int\n  init(x: Int) { self.x = x }\n  deinit { print(\"gone \\(x)\") }\n}\nclass B: A {\n  var y = 5\n}\nfunc main() {\n  let b = B(x: 1)\n  print(\"made\", b.x, b.y)\n}\nmain()\nprint(\"end\")";
+    assert_eq!(run(source), "made 1 5\ngone 1\nend\n");
+}
+
+#[test]
+fn an_initializer_of_a_generic_type_may_declare_type_parameters() {
+    let body = "class Foo<T: Shown> {\n  var d: String\n  init<U: Shown>(_ t: T, _ u: U) { d = t.text() + \" \" + u.text() }\n}\nlet f = Foo<Int>(1, \"two\")\nprint(f.d)";
+    assert_eq!(run(&format!("{SHOWN}{body}")), "1 two\n");
+    let rejected = "struct P {\n  var s: String\n  init<U: Shown>(_ u: U) { s = u.text() }\n}\nfunc main() { }";
+    assert!(build_error(&format!("{SHOWN}{rejected}")).contains("only in a generic type"));
+}
+
+#[test]
 fn a_unicode_scalar_is_another_name_of_a_character() {
     let source = "struct P { var c: UnicodeScalar\n  init(_ x: UnicodeScalar) { c = x } }\nfunc next(_ x: UnicodeScalar) -> Character { return x }\nfunc main() {\n  let p = P(\"a\")\n  var t: (Int, UnicodeScalar) = (1, \"b\")\n  t.1 = p.c\n  print(t.1)\n  print(next(\"z\"))\n}";
     assert_eq!(run(source), "a\nz\n");
