@@ -6410,6 +6410,13 @@ impl<'a> FnCx<'a> {
         op: Option<BinOp>,
         value: &Expr,
     ) -> CResult<TStmt> {
+        if matches!(target.kind(), ExprKind::Ident(n) if n == "_") {
+            if op.is_some() {
+                return Err(CheckError::at(line, "'_' can only be assigned to"));
+            }
+            let held = self.value(value)?;
+            return Ok(TStmt::Eval(held));
+        }
         if let ExprKind::Member { base, name } = target.kind()
             && self.is_super(base)
         {

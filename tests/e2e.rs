@@ -4699,6 +4699,17 @@ fn a_function_named_print_takes_the_calls_it_accepts_and_leaves_the_rest_to_the_
 }
 
 #[test]
+fn an_assignment_to_an_underscore_evaluates_its_value_and_drops_it() {
+    let source = "class C {\n  var n: Int\n  init(_ n: Int) { self.n = n }\n  deinit { print(\"gone \\(n)\") }\n}\nfunc next(_ x: Int) -> Int { print(\"called\"); return x + 1 }\nfunc main() {\n  _ = next(1)\n  _ = C(7)\n  _ = \"s\"\n  print(\"end\")\n}";
+    assert_eq!(run(source), "called\ngone 7\nend\n");
+}
+
+#[test]
+fn an_underscore_may_not_be_read_or_updated() {
+    assert!(!build_error("func main() { var a = 1\n  _ += a }").is_empty());
+}
+
+#[test]
 fn a_unicode_scalar_is_another_name_of_a_character() {
     let source = "struct P { var c: UnicodeScalar\n  init(_ x: UnicodeScalar) { c = x } }\nfunc next(_ x: UnicodeScalar) -> Character { return x }\nfunc main() {\n  let p = P(\"a\")\n  var t: (Int, UnicodeScalar) = (1, \"b\")\n  t.1 = p.c\n  print(t.1)\n  print(next(\"z\"))\n}";
     assert_eq!(run(source), "a\nz\n");
