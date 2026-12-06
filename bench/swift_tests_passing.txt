@@ -1,5 +1,6 @@
 # test/Interpreter tests that apus passes (swiftlang/swift fb5b4b0a9); bench/swift_tests.py --write-baseline
 RosettaCode.swift
+archetype_casts.swift
 array_of_optional.swift
 break_continue.swift
 callAsFunction_init_exec.swift

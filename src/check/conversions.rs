@@ -35,7 +35,10 @@ impl<'a> FnCx<'a> {
         checked: bool,
     ) -> CResult<TExpr> {
         let value = self.value(expr)?;
+        let value = self.viewed_as_bound(value);
         let target = self.sigs.resolve_type(ty, &self.scope, line)?;
+        let node_target = target;
+        let target = self.class_bound(target).unwrap_or(target);
         if let Some(protocol) = self.sigs.existential_protocol(target) {
             return self.cast_protocol(line, value, target, &protocol, forced, checked);
         }
@@ -78,7 +81,7 @@ impl<'a> FnCx<'a> {
                 ),
             ));
         }
-        let optional_target = self.sigs.optional_of(target)?;
+        let optional_target = self.sigs.optional_of(node_target)?;
         let result = if through_optional {
             let held = self.temp(source);
             let payload = TExpr::Field {
@@ -87,7 +90,7 @@ impl<'a> FnCx<'a> {
                 ty: class,
             };
             let present = Self::is_some(held, value);
-            let inner = self.cast_class(payload, target, optional_target, checked);
+            let inner = self.cast_class(payload, node_target, optional_target, checked);
             let otherwise = if checked {
                 self.none_of(optional_target)
             } else {
@@ -100,12 +103,12 @@ impl<'a> FnCx<'a> {
                 otherwise: Box::new(otherwise),
             }
         } else {
-            self.cast_class(value, target, optional_target, checked)
+            self.cast_class(value, node_target, optional_target, checked)
         };
         Ok(if forced {
             TExpr::Unwrap {
                 base: Box::new(result),
-                ty: target,
+                ty: node_target,
             }
         } else {
             result
@@ -424,6 +427,12 @@ impl<'a> FnCx<'a> {
         }
         if expected == found || self.sigs.is_subclass(found, expected) {
             return Ok(value);
+        }
+        if self
+            .class_bound(found)
+            .is_some_and(|class| self.sigs.is_subclass(class, expected))
+        {
+            return Ok(TExpr::Retag(Box::new(value), expected));
         }
         if let (Some(wanted), Some(have)) = (
             self.sigs.tuple_elements(expected),

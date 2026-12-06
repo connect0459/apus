@@ -72,6 +72,34 @@ impl<'a> FnCx<'a> {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn infer_from(
         &self,
+        bound: Vec<Option<Ty>>,
+        line: u32,
+        owner: &str,
+        generics: &[String],
+        patterns: &[Ty],
+        values: &[TExpr],
+        context: Option<(Ty, Ty)>,
+    ) -> CResult<Vec<Ty>> {
+        let first = self.infer_with(
+            bound.clone(),
+            line,
+            owner,
+            generics,
+            patterns,
+            values,
+            context,
+        );
+        match (first, context) {
+            (Err(error), Some(_)) => self
+                .infer_with(bound, line, owner, generics, patterns, values, None)
+                .map_err(|_| error),
+            (result, _) => result,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn infer_with(
+        &self,
         mut bound: Vec<Option<Ty>>,
         line: u32,
         owner: &str,

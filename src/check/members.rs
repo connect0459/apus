@@ -72,6 +72,19 @@ impl<'a> FnCx<'a> {
         }
     }
 
+    pub(super) fn class_bound(&self, ty: Ty) -> Option<Ty> {
+        let Ty::Param(index) = ty else { return None };
+        let bound = self.bounds.get(index)?;
+        bound.iter().find_map(|name| self.sigs.class_named(name))
+    }
+
+    pub(super) fn viewed_as_bound(&self, value: TExpr) -> TExpr {
+        match self.class_bound(value.ty()) {
+            Some(class) => TExpr::Retag(Box::new(value), class),
+            None => value,
+        }
+    }
+
     pub(super) fn property_requirement(&self, ty: Ty, accessor: &str) -> bool {
         let sigs = self.sigs;
         match ty {
@@ -458,6 +471,11 @@ impl<'a> FnCx<'a> {
     }
 
     pub(super) fn field_of(&mut self, line: u32, base: TExpr, name: &str) -> CResult<TExpr> {
+        let base = if self.property_requirement(base.ty(), &format!("$get_{name}")) {
+            base
+        } else {
+            self.viewed_as_bound(base)
+        };
         if let Some(read) = self.computed_read(line, &base, name)? {
             return Ok(read);
         }

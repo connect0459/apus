@@ -105,7 +105,10 @@ impl<'a> FnCx<'a> {
             if let Some(protocol) = sigs.existential_protocol(ty) {
                 return self.dispatch_call(line, receiver, &protocol, name, args);
             }
-            (receiver, ty, true)
+            match self.class_bound(ty) {
+                Some(class) => (self.viewed_as_bound(receiver), class, true),
+                None => (receiver, ty, true),
+            }
         };
         let renamed = if self.is_lazy(lookup_ty) {
             match (name, args.first().and_then(Arg::label)) {

@@ -88,6 +88,27 @@ impl Signatures {
         }
     }
 
+    pub fn class_named(&self, name: &str) -> Option<Ty> {
+        let def = *self.struct_def_ids.get(name)?;
+        if !self.struct_defs[def].is_class() {
+            return None;
+        }
+        self.resolve_type(&TypeRef::from(name), &[], 0).ok()
+    }
+
+    pub(super) fn require_bound(&self, name: &str, line: u32) -> CResult<()> {
+        if self.class_named(name).is_some() {
+            return Ok(());
+        }
+        if let Some(members) = composition_members(name) {
+            for member in members {
+                self.require_bound(member, line)?;
+            }
+            return Ok(());
+        }
+        self.require_protocol(name, line)
+    }
+
     pub(super) fn validate_inheritance(&self, decls: &[&ProtocolDecl]) -> CResult<()> {
         for decl in decls {
             for name in decl.inherited() {
@@ -258,7 +279,7 @@ impl Signatures {
             }
             for index in 0..decl.generics().len() {
                 for name in decl.bound(index) {
-                    self.require_protocol(name, decl.line())?;
+                    self.require_bound(name, decl.line())?;
                 }
             }
         }
@@ -273,7 +294,7 @@ impl Signatures {
             }
             for index in 0..decl.generics().len() {
                 for name in decl.bound(index) {
-                    self.require_protocol(name, decl.line())?;
+                    self.require_bound(name, decl.line())?;
                 }
             }
         }

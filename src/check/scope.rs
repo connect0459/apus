@@ -23,6 +23,9 @@ impl<'a> FnCx<'a> {
     pub(super) fn convertible(&self, expected: Ty, found: Ty) -> bool {
         expected == found
             || self.sigs.is_subclass(found, expected)
+            || self
+                .class_bound(found)
+                .is_some_and(|class| self.sigs.is_subclass(class, expected))
             || self.boxable(expected, found)
             || self
                 .sigs

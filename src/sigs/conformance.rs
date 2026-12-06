@@ -11,6 +11,9 @@ impl Signatures {
                 .iter()
                 .all(|member| self.conforms_in(ty, member, caller));
         }
+        if let Some(class) = self.class_named(protocol) {
+            return self.is_subclass(ty, class);
+        }
         match protocol {
             ANY => true,
             ANY_OBJECT => ty.is_class() && self.existential_protocol(ty).is_none(),

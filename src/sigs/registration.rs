@@ -397,7 +397,7 @@ impl Signatures {
             .unwrap_or_default();
         for index in 0..func.generics().len() {
             for name in func.bound(index) {
-                self.require_protocol(name, func.line())?;
+                self.require_bound(name, func.line())?;
             }
             bounds.push(self.expanded_bound(func.bound(index)));
         }
@@ -425,7 +425,7 @@ impl Signatures {
             match requirement.constraint() {
                 Constraint::Conforms(names) => {
                     for name in names {
-                        self.require_protocol(name, func.line())?;
+                        self.require_bound(name, func.line())?;
                     }
                     let more = self.expanded_bound(names);
                     for name in more {

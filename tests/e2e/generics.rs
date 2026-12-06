@@ -172,3 +172,55 @@ fn a_deinit_of_a_generic_class_may_not_return_a_value_or_take_parameters() {
     let source = "class C<T> {\n  var item: T\n  deinit() { }\n}\nfunc main() { }";
     assert!(!build_error(source).is_empty());
 }
+
+const CLASS_BOUND: &str = "class C {\n  func bar() { print(\"bar\") }\n  var tag: Int\n  init() { tag = 1 }\n}\nclass D: C {\n  func foo() { print(\"foo\") }\n}\n";
+
+#[test]
+fn a_type_parameter_bounded_by_a_class_takes_its_subclasses() {
+    let source = format!(
+        "{CLASS_BOUND}func up<T: C>(_ x: T) -> C {{\n  return x\n}}\nfunc down<T: C>(_ x: C, _: T.Type) -> T {{\n  return x as! T\n}}\nfunc isa<T: C>(_ x: C, _: T.Type) -> Bool {{\n  return x is T\n}}\nfunc main() {{\n  up(D()).bar()\n  down(D(), D.self).foo()\n  print(isa(D(), D.self))\n  print(isa(C(), D.self))\n}}"
+    );
+    assert_eq!(run(&source), "bar\nfoo\ntrue\nfalse\n");
+}
+
+#[test]
+fn a_value_of_a_class_bounded_type_parameter_offers_the_members_of_the_class() {
+    let source = format!(
+        "{CLASS_BOUND}func call<T: C>(_ x: T) -> Int {{\n  x.bar()\n  return x.tag\n}}\nfunc main() {{\n  print(call(D()))\n}}"
+    );
+    assert_eq!(run(&source), "bar\n1\n");
+}
+
+#[test]
+fn a_class_bounded_type_parameter_rejects_an_unrelated_type() {
+    let source = format!(
+        "{CLASS_BOUND}func call<T: C>(_ x: T) {{ x.bar() }}\nfunc main() {{\n  call(3)\n}}"
+    );
+    assert!(build_error(&source).contains("does not conform"));
+}
+
+#[test]
+fn a_class_bound_may_come_with_a_protocol() {
+    let source = format!(
+        "{CLASS_BOUND}protocol Named {{\n  func name() -> String\n}}\nextension D: Named {{\n  func name() -> String {{ return \"d\" }}\n}}\nfunc both<T: C & Named>(_ x: T) -> String {{\n  x.bar()\n  return x.name()\n}}\nfunc main() {{\n  print(both(D()))\n}}"
+    );
+    assert_eq!(run(&source), "bar\nd\n");
+}
+
+#[test]
+fn the_expected_result_type_does_not_override_what_the_arguments_determine() {
+    assert_eq!(
+        main_printing(
+            "func typeof<T>(_ x: T) -> T.Type { return T.self }\nfunc f<U>(_ u: U) -> Any.Type { return typeof(u) }\nprint(f(3))"
+        ),
+        "Int\n"
+    );
+}
+
+#[test]
+fn a_generic_type_may_bound_its_parameter_by_a_class_and_a_protocol() {
+    let source = format!(
+        "{CLASS_BOUND}protocol Named {{\n  func name() -> String\n}}\nextension D: Named {{\n  func name() -> String {{ return \"d\" }}\n}}\nclass Holder<T> where T: C & Named {{\n  var item: T\n  init(_ item: T) {{ self.item = item }}\n  func show() -> String {{\n    item.bar()\n    return item.name()\n  }}\n}}\nfunc main() {{\n  print(Holder(D()).show())\n}}"
+    );
+    assert_eq!(run(&source), "bar\nd\n");
+}
