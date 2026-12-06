@@ -9,6 +9,7 @@ pub struct Descriptor {
     parent: Option<Box<Descriptor>>,
     methods: Vec<String>,
     type_name: String,
+    witnesses: Vec<String>,
 }
 
 impl Descriptor {
@@ -26,7 +27,17 @@ impl Descriptor {
             parent,
             methods,
             type_name: String::new(),
+            witnesses: Vec::new(),
         }
+    }
+
+    pub fn with_witnesses(mut self, witnesses: Vec<String>) -> Self {
+        self.witnesses = witnesses;
+        self
+    }
+
+    pub fn witnesses(&self) -> &[String] {
+        &self.witnesses
     }
 
     pub fn with_type_name(mut self, type_name: String) -> Self {
@@ -264,7 +275,9 @@ pub const RC_SLOT: usize = 1;
 pub const DESC_SLOT: usize = 2;
 pub const DESC_PARENT: usize = 1;
 pub const DESC_NAME: usize = 2;
-pub const DESC_METHODS: usize = 3;
+pub const DESC_WITNESS: usize = 3;
+pub const DESC_METHODS: usize = 4;
+pub const WITNESS_CALL: usize = 1 << 20;
 pub const UNOWNED_SLOT: usize = 3;
 pub const HEADER_SLOTS: usize = 4;
 
@@ -633,7 +646,13 @@ impl TExpr {
 type TyMap<'a, E> = &'a mut dyn FnMut(Ty) -> Result<Ty, E>;
 type CallMap<'a, E> = &'a mut dyn FnMut(String, Vec<Ty>) -> Result<(String, Vec<Ty>), E>;
 type WitnessMap<'a, E> = &'a mut dyn FnMut(&str, &str, Ty) -> Result<Witnessed, E>;
-type DispatchMap<'a, E> = &'a mut dyn FnMut(&str, &str) -> Result<Option<Vec<(i64, String)>>, E>;
+#[derive(Debug, Clone, PartialEq)]
+pub enum Dispatched {
+    Chain(Vec<(i64, String)>),
+    Witness(usize),
+}
+
+type DispatchMap<'a, E> = &'a mut dyn FnMut(&str, &str) -> Result<Option<Dispatched>, E>;
 type DescribeMap<'a, E> = &'a mut dyn FnMut(Ty) -> Result<Option<Box<Descriptor>>, E>;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -869,7 +888,12 @@ impl<E> Rewriter<'_, E> {
         };
         Ok(match (self.dispatch)(protocol, method)? {
             None => keep(args),
-            Some(mut cases) => {
+            Some(Dispatched::Witness(slot)) => TExpr::VCall {
+                slot: WITNESS_CALL + slot,
+                args,
+                ret,
+            },
+            Some(Dispatched::Chain(mut cases)) => {
                 let Some((_, last)) = cases.pop() else {
                     return Ok(keep(args));
                 };

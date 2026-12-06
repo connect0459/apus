@@ -3465,9 +3465,9 @@ fn a_mutating_requirement_cannot_be_called_through_a_protocol_value() {
 }
 
 #[test]
-fn a_generic_type_cannot_become_a_protocol_value_yet() {
-    let source = "protocol Holder {\n  func get() -> Int\n}\nstruct Box<T>: Holder {\n  var v: T\n  func get() -> Int { return 1 }\n}\nfunc main() {\n  let h: Holder = Box(v: 1)\n}";
-    assert!(!build_error(source).is_empty());
+fn a_generic_type_becomes_a_protocol_value_and_is_called_through_it() {
+    let source = "protocol Holder {\n  func get() -> Int\n}\nstruct Box<T>: Holder {\n  var v: T\n  func get() -> Int { return 1 }\n}\nlet h: Holder = Box(v: 1)\nprint(h.get())";
+    assert_eq!(run(source), "1\n");
 }
 
 #[test]
@@ -9755,14 +9755,6 @@ fn a_value_of_a_generic_type_is_stored_in_any() {
     );
 }
 
-#[test]
-fn a_generic_value_is_not_stored_in_a_protocol_with_requirements() {
-    let message = build_error(
-        "protocol P {\n  func go()\n}\nstruct Box<T>: P {\n  func go() { }\n}\nfunc main() {\n  let p: P = Box<Int>()\n}",
-    );
-    assert!(message.contains("generic"), "{message}");
-}
-
 const WHERE_CATCH: &str = "enum Fail: Error {\n  case code(Int, String)\n  case plain\n}\nfunc fail(_ n: Int) throws {\n  throw Fail.code(n, \"x\")\n}\n";
 
 #[test]
@@ -9898,4 +9890,42 @@ fn a_variadic_parameter_prints_as_an_array() {
         run("func show(_ names: String...) {\n  print(names)\n}\nshow(\"a\", \"b\")\nshow()"),
         "[\"a\", \"b\"]\n[]\n"
     );
+}
+
+const WITNESS_PROGRAM: &str = "protocol P {\n  func foo() -> Int\n}\nstruct X: P {\n  func foo() -> Int { return 1 }\n}\nstruct Y<T> {\n  var wrapped: T\n}\nextension Y: P where T: P {\n  func foo() -> Int { return wrapped.foo() + 10 }\n}\n";
+
+#[test]
+fn a_generic_value_that_conforms_is_stored_in_a_protocol_value_and_called_through_it() {
+    let source = format!(
+        "{WITNESS_PROGRAM}let a: P = Y(wrapped: X())\nlet b: P = X()\nlet c: P = Y(wrapped: Y(wrapped: X()))\nprint(a.foo())\nprint(b.foo())\nprint(c.foo())"
+    );
+    assert_eq!(run(&source), "11\n1\n21\n");
+}
+
+#[test]
+fn a_value_in_any_is_cast_to_a_protocol_that_a_generic_type_conforms_to() {
+    let source = format!(
+        "{WITNESS_PROGRAM}func probe(_ value: Any) -> Int {{\n  if let p = value as? P {{\n    return p.foo()\n  }}\n  return 0\n}}\nprint(probe(Y(wrapped: X())))\nprint(probe(X()))\nprint(probe(Y(wrapped: 5)))\nprint(probe(3))\nlet v: Any = Y(wrapped: X())\nprint(v is P)\nlet w: Any = Y(wrapped: 5)\nprint(w is P)\nprint((v as! P).foo())"
+    );
+    assert_eq!(run(&source), "11\n1\n0\n0\ntrue\nfalse\n11\n");
+}
+
+#[test]
+fn a_class_that_conforms_is_found_through_the_witness_table() {
+    let source = "protocol P {\n  func foo() -> Int\n}\nclass C: P {\n  func foo() -> Int { return 7 }\n}\nclass Box<T>: P {\n  var v: T\n  init(v: T) { self.v = v }\n  func foo() -> Int { return 9 }\n}\nfunc probe(_ value: Any) -> Int {\n  if let p = value as? P { return p.foo() }\n  return 0\n}\nlet items: [P] = [C(), Box(v: 1), Box(v: \"s\")]\nfor p in items { print(p.foo()) }\nprint(probe(C()))\nprint(probe(Box(v: 2)))";
+    assert_eq!(run(source), "7\n9\n9\n7\n9\n");
+}
+
+#[test]
+fn a_generic_value_that_does_not_conform_is_rejected_as_a_protocol_value() {
+    let message = build_error(&format!(
+        "{WITNESS_PROGRAM}func main() {{\n  let p: P = Y(wrapped: 5)\n}}"
+    ));
+    assert!(message.contains("conform"), "{message}");
+}
+
+#[test]
+fn a_witness_call_passes_arguments_and_reads_inherited_requirements() {
+    let source = "protocol Named {\n  func name() -> String\n}\nprotocol Scaled: Named {\n  func scale(_ k: Int) -> Int\n}\nstruct Pair<T>: Scaled {\n  var a: T\n  func name() -> String { return \"pair\" }\n  func scale(_ k: Int) -> Int { return k * 3 }\n}\nstruct Solo: Scaled {\n  func name() -> String { return \"solo\" }\n  func scale(_ k: Int) -> Int { return k + 1 }\n}\nlet all: [Scaled] = [Pair(a: 1), Solo()]\nfor s in all {\n  print(s.name())\n  print(s.scale(4))\n}";
+    assert_eq!(run(source), "pair\n12\nsolo\n5\n");
 }

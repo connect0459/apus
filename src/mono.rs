@@ -14,7 +14,7 @@ use crate::sigs::{
     ARRAY_TEXT, CHARACTERS, COMPARABLE, CONTAINS, Conformer, EQUAL, EQUATABLE, HASH, JOINED, RANGE,
     REPEATING, SPLIT, Signatures, TO_SET,
 };
-use crate::tir::{Descriptor, TFunc, Witnessed};
+use crate::tir::{Descriptor, Dispatched, TFunc, Witnessed};
 use crate::types::Ty;
 
 const INSTANCE_LIMIT: usize = 2000;
@@ -109,6 +109,7 @@ pub struct Instantiator<'a> {
     ids: HashMap<String, usize>,
     funcs: Vec<TFunc>,
     deps: Vec<Vec<usize>>,
+    layout: Vec<(String, Vec<String>)>,
 }
 
 impl<'a> Instantiator<'a> {
@@ -119,6 +120,7 @@ impl<'a> Instantiator<'a> {
             ids: HashMap::new(),
             funcs: Vec::new(),
             deps: Vec::new(),
+            layout: sigs.witness_layout(),
         }
     }
 
@@ -223,15 +225,12 @@ impl<'a> Instantiator<'a> {
                 methods.push(self.funcs[instance].name().to_string());
             }
         }
+        let drop = sigs.drop_name(id);
+        let witnesses = self.witness_table(class, &drop, direct)?;
         Ok(Some(Box::new(
-            Descriptor::new(
-                sigs.descriptor_name(class),
-                id,
-                sigs.drop_name(id),
-                parent,
-                methods,
-            )
-            .with_type_name(sigs.runtime_name(shown)),
+            Descriptor::new(sigs.descriptor_name(class), id, drop, parent, methods)
+                .with_type_name(sigs.runtime_name(shown))
+                .with_witnesses(witnesses),
         )))
     }
 
@@ -240,8 +239,11 @@ impl<'a> Instantiator<'a> {
         protocol: &str,
         method: &str,
         direct: &RefCell<Vec<usize>>,
-    ) -> Result<Vec<(i64, String)>, String> {
+    ) -> Result<Dispatched, String> {
         let sigs = self.sigs;
+        if let Some(slot) = sigs.witness_slot(protocol, Some(method)) {
+            return Ok(Dispatched::Witness(slot));
+        }
         let conformers = sigs
             .existential_conformers(protocol)
             .map_err(|e| e.message().to_string())?;
@@ -254,33 +256,89 @@ impl<'a> Instantiator<'a> {
         };
         let mut cases = Vec::with_capacity(conformers.len());
         for conformer in conformers {
-            match conformer {
-                Conformer::Class(ty) => {
-                    let callee = match sigs.resolve_method(ty, method) {
-                        Some(callee) => callee,
-                        None => {
-                            let default = if sigs.stored_property(ty, method).is_some() {
-                                method.to_string()
-                            } else {
-                                sigs.extension_method(ty, method, &[]).ok_or_else(|| {
-                                    format!("'{}' has no method '{method}'", sigs.type_name(ty))
-                                })?
-                            };
-                            let id = self.instance_for(&default, &[ty])?;
-                            note_dependency(direct, id);
-                            self.funcs[id].name().to_string()
-                        }
-                    };
-                    cases.push((tag(ty), callee));
-                }
-                Conformer::Boxed { value, boxed } => {
-                    let id = self.boxed_instance(value, boxed, method)?;
-                    note_dependency(direct, id);
-                    cases.push((tag(boxed), self.funcs[id].name().to_string()));
+            let ty = match conformer {
+                Conformer::Class(ty) => ty,
+                Conformer::Boxed { boxed, .. } => boxed,
+            };
+            let callee = self.conformer_callee(conformer, method, direct)?;
+            cases.push((tag(ty), callee));
+        }
+        Ok(Dispatched::Chain(cases))
+    }
+
+    fn conformer_callee(
+        &mut self,
+        conformer: Conformer,
+        method: &str,
+        direct: &RefCell<Vec<usize>>,
+    ) -> Result<String, String> {
+        let sigs = self.sigs;
+        match conformer {
+            Conformer::Class(ty) => {
+                let arguments = sigs.type_arguments(ty);
+                match sigs.resolve_method(ty, method) {
+                    Some(callee) if arguments.is_empty() => Ok(callee),
+                    Some(callee) => {
+                        let id = self.instance_for(&callee, &arguments)?;
+                        note_dependency(direct, id);
+                        Ok(self.funcs[id].name().to_string())
+                    }
+                    None => {
+                        let default = if sigs.stored_property(ty, method).is_some() {
+                            method.to_string()
+                        } else {
+                            sigs.extension_method(ty, method, &[]).ok_or_else(|| {
+                                format!("'{}' has no method '{method}'", sigs.type_name(ty))
+                            })?
+                        };
+                        let id = self.instance_for(&default, &[ty])?;
+                        note_dependency(direct, id);
+                        Ok(self.funcs[id].name().to_string())
+                    }
                 }
             }
+            Conformer::Boxed { value, boxed } => {
+                let id = self.boxed_instance(value, boxed, method)?;
+                note_dependency(direct, id);
+                Ok(self.funcs[id].name().to_string())
+            }
         }
-        Ok(cases)
+    }
+
+    fn witness_table(
+        &mut self,
+        class: Ty,
+        drop: &str,
+        direct: &RefCell<Vec<usize>>,
+    ) -> Result<Vec<String>, String> {
+        let sigs = self.sigs;
+        if self.layout.is_empty() {
+            return Ok(Vec::new());
+        }
+        let (subject, conformer) = match sigs.box_target(class) {
+            Some(value) => (
+                value,
+                Conformer::Boxed {
+                    value,
+                    boxed: class,
+                },
+            ),
+            None => (class, Conformer::Class(class)),
+        };
+        let mut table = vec![String::new(); sigs.witness_size()];
+        let mut base = 0;
+        for (protocol, methods) in self.layout.clone() {
+            if sigs.conforms(subject, &protocol) {
+                table[base] = drop.to_string();
+                for (index, method) in methods.iter().enumerate() {
+                    if let Ok(callee) = self.conformer_callee(conformer.clone(), method, direct) {
+                        table[base + 1 + index] = callee;
+                    }
+                }
+            }
+            base += 1 + methods.len();
+        }
+        Ok(table)
     }
 
     fn boxed_instance(&mut self, value: Ty, boxed: Ty, method: &str) -> Result<usize, String> {
@@ -295,7 +353,7 @@ impl<'a> Instantiator<'a> {
             ));
         }
         let (qualified, type_args) = match sigs.resolve_method(value, method) {
-            Some(own) => (own, Vec::new()),
+            Some(own) => (own, sigs.type_arguments(value)),
             None if sigs.stored_property(value, method).is_some() => {
                 (method.to_string(), vec![value])
             }

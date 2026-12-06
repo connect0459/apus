@@ -29,8 +29,9 @@ use crate::sigs::{
 };
 mod table;
 use crate::tir::{
-    ArrayOp, DESC_METHODS, DESC_NAME, DESC_PARENT, DESC_SLOT, Descriptor, DictOp, HEADER_SLOTS,
-    RC_SLOT, StrOp, TAG_SLOT, TExpr, TFunc, TStmt, TStruct, UNOWNED_SLOT,
+    ArrayOp, DESC_METHODS, DESC_NAME, DESC_PARENT, DESC_SLOT, DESC_WITNESS, Descriptor, DictOp,
+    HEADER_SLOTS, RC_SLOT, StrOp, TAG_SLOT, TExpr, TFunc, TStmt, TStruct, UNOWNED_SLOT,
+    WITNESS_CALL,
 };
 use crate::types::{StructId, Ty};
 
@@ -3097,8 +3098,15 @@ impl Emitter<'_, '_> {
             TExpr::VCall { slot, args, ret } => return self.table_call(*slot, args, *ret),
             TExpr::InstanceOf { object, class } => {
                 let object = self.value(object)?;
-                let target = self.value(class)?;
-                self.instance_of(object, target)
+                if let TExpr::Int(code) = &**class
+                    && *code < 0
+                {
+                    let index = usize::try_from(-1 - *code).unwrap_or(0);
+                    self.witness_test(object, index)
+                } else {
+                    let target = self.value(class)?;
+                    self.instance_of(object, target)
+                }
             }
             TExpr::FuncAddr(name) => {
                 let sig = signature(self.call_conv, &[Ty::Int], Ty::Void);
@@ -3355,6 +3363,29 @@ impl Emitter<'_, '_> {
                 u32::try_from(DESC_NAME * 8).unwrap_or(0),
                 SymbolRef::Data(text),
             ));
+            if !link.witnesses().is_empty() {
+                let table = format!("{}$witness", link.name());
+                let table_relocs = link
+                    .witnesses()
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, symbol_name)| !symbol_name.is_empty())
+                    .map(|(index, symbol_name)| {
+                        (
+                            u32::try_from(index * 8).unwrap_or(0),
+                            SymbolRef::Func(symbol(symbol_name)),
+                        )
+                    })
+                    .collect();
+                self.literals.push(
+                    Literal::new(table.clone(), vec![0; link.witnesses().len() * 8])
+                        .with_relocs(table_relocs),
+                );
+                relocs.push((
+                    u32::try_from(DESC_WITNESS * 8).unwrap_or(0),
+                    SymbolRef::Data(table),
+                ));
+            }
             self.literals.push(
                 Literal::new(link.name().to_string(), vec![0; slots * 8]).with_relocs(relocs),
             );
@@ -3382,15 +3413,53 @@ impl Emitter<'_, '_> {
             self.builder
                 .ins()
                 .load(types::I64, flags, receiver, field_offset(DESC_SLOT));
-        let entry = self.builder.ins().load(
-            types::I64,
-            flags,
-            descriptor,
-            field_offset(DESC_METHODS + slot),
-        );
+        let entry = if slot >= WITNESS_CALL {
+            let table =
+                self.builder
+                    .ins()
+                    .load(types::I64, flags, descriptor, field_offset(DESC_WITNESS));
+            self.builder
+                .ins()
+                .load(types::I64, flags, table, field_offset(slot - WITNESS_CALL))
+        } else {
+            self.builder.ins().load(
+                types::I64,
+                flags,
+                descriptor,
+                field_offset(DESC_METHODS + slot),
+            )
+        };
         let signature = self.builder.import_signature(sig);
         let call = self.builder.ins().call_indirect(signature, entry, &values);
         Ok(result_slot.or_else(|| self.builder.inst_results(call).first().copied()))
+    }
+
+    fn witness_test(&mut self, object: Value, index: usize) -> Value {
+        let flags = MemFlagsData::trusted();
+        let probe = self.builder.create_block();
+        let done = self.builder.create_block();
+        self.builder.append_block_param(done, types::I8);
+        let descriptor =
+            self.builder
+                .ins()
+                .load(types::I64, flags, object, field_offset(DESC_SLOT));
+        let table =
+            self.builder
+                .ins()
+                .load(types::I64, flags, descriptor, field_offset(DESC_WITNESS));
+        let no = self.builder.ins().iconst(types::I8, 0);
+        self.builder
+            .ins()
+            .brif(table, probe, &[], done, &[BlockArg::Value(no)]);
+        self.builder.switch_to_block(probe);
+        let entry = self
+            .builder
+            .ins()
+            .load(types::I64, flags, table, field_offset(index));
+        let present = self.builder.ins().icmp_imm_s(IntCC::NotEqual, entry, 0);
+        self.builder.ins().jump(done, &[BlockArg::Value(present)]);
+        self.builder.switch_to_block(done);
+        self.builder.block_params(done)[0]
     }
 
     fn instance_of(&mut self, object: Value, target: Value) -> Value {

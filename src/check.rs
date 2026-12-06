@@ -3525,11 +3525,8 @@ impl<'a> FnCx<'a> {
     ) -> CResult<TExpr> {
         let value = self.value(expr)?;
         let target = self.sigs.resolve_type(ty, &self.scope, line)?;
-        if self.sigs.existential_protocol(target).is_some() {
-            return Err(CheckError::at(
-                line,
-                "'is' and 'as' cannot cast to a protocol type yet",
-            ));
+        if let Some(protocol) = self.sigs.existential_protocol(target) {
+            return self.cast_protocol(line, value, target, &protocol, forced, checked);
         }
         if !target.is_class()
             && self.sigs.existential_protocol(value.ty()).is_some()
@@ -3593,6 +3590,66 @@ impl<'a> FnCx<'a> {
             }
         } else {
             self.cast_class(value, target, optional_target, checked)
+        };
+        Ok(if forced {
+            TExpr::Unwrap {
+                base: Box::new(result),
+                ty: target,
+            }
+        } else {
+            result
+        })
+    }
+
+    fn cast_protocol(
+        &mut self,
+        line: u32,
+        value: TExpr,
+        target: Ty,
+        protocol: &str,
+        forced: bool,
+        checked: bool,
+    ) -> CResult<TExpr> {
+        let Some(slot) = self.sigs.witness_slot(protocol, None) else {
+            return Err(CheckError::at(
+                line,
+                "'is' and 'as' cast to a protocol only when a generic type conforms to it",
+            ));
+        };
+        let source = value.ty();
+        if !source.is_class() {
+            return Err(CheckError::at(
+                line,
+                format!(
+                    "'is' and 'as' cast class references, but found {}",
+                    self.name_of(source)
+                ),
+            ));
+        }
+        let optional_target = self.sigs.optional_of(target)?;
+        let object = self.temp(source);
+        let condition = TExpr::InstanceOf {
+            object: Box::new(TExpr::Bind {
+                local: object,
+                init: Box::new(value),
+            }),
+            class: Box::new(TExpr::Int(-1 - i64::try_from(slot).unwrap_or(0))),
+        };
+        let result = if checked {
+            TExpr::Select {
+                cond: Box::new(condition),
+                then: Box::new(TExpr::StructInit {
+                    ty: optional_target,
+                    args: vec![
+                        TExpr::Int(SOME_CASE as i64),
+                        TExpr::Retag(Box::new(TExpr::Local(object, source)), target),
+                    ],
+                }),
+                otherwise: Box::new(self.none_of(optional_target)),
+                ty: optional_target,
+            }
+        } else {
+            condition
         };
         Ok(if forced {
             TExpr::Unwrap {
@@ -3838,7 +3895,9 @@ impl<'a> FnCx<'a> {
             .existential_protocol(expected)
             .is_some_and(|protocol| {
                 !found.is_class()
-                    && (protocol == ANY || self.sigs.type_arguments(found).is_empty())
+                    && (protocol == ANY
+                        || self.sigs.witness_slot(&protocol, None).is_some()
+                        || self.sigs.type_arguments(found).is_empty())
                     && self.sigs.conforms(found, &protocol)
             })
     }

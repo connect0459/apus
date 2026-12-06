@@ -307,6 +307,10 @@ impl Encoder<'_> {
                     for method in link.methods() {
                         self.str(method);
                     }
+                    self.usize(link.witnesses().len());
+                    for witness in link.witnesses() {
+                        self.str(witness);
+                    }
                 }
             }
             TExpr::VCall { slot, args, ret } => {

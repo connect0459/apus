@@ -1196,6 +1196,90 @@ impl Signatures {
         found
     }
 
+    pub fn witness_layout(&self) -> Vec<(String, Vec<String>)> {
+        let mut names: Vec<String> = Vec::new();
+        let generic_types = self
+            .struct_defs
+            .iter()
+            .filter(|decl| !decl.generics().is_empty())
+            .map(|decl| (decl.name(), decl.conformances()))
+            .chain(
+                self.enum_defs
+                    .iter()
+                    .filter(|decl| !decl.generics().is_empty())
+                    .map(|decl| (decl.name(), decl.conformances())),
+            );
+        for (type_name, declared) in generic_types {
+            let mut found: Vec<&str> = self.protocol_closure(declared);
+            for conditional in &self.conditional {
+                if conditional.type_name == type_name {
+                    found.extend(self.protocol_closure(&conditional.conformances));
+                }
+            }
+            for name in found {
+                if !names.iter().any(|n| n == name) && self.is_witness_capable(name) {
+                    names.push(name.to_string());
+                }
+            }
+        }
+        names.sort();
+        names
+            .into_iter()
+            .map(|name| {
+                let mut methods: Vec<String> = Vec::new();
+                for member in self.protocol_closure(std::slice::from_ref(&name)) {
+                    if let Some(protocol) = self.protocols.get(member) {
+                        for requirement in protocol.requirements() {
+                            if !methods.iter().any(|m| m == requirement.name()) {
+                                methods.push(requirement.name().to_string());
+                            }
+                        }
+                    }
+                }
+                (name, methods)
+            })
+            .collect()
+    }
+
+    fn is_witness_capable(&self, name: &str) -> bool {
+        let Some(sig) = self.protocols.get(name) else {
+            return false;
+        };
+        name != EQUATABLE
+            && name != COMPARABLE
+            && name != ERROR
+            && sig.associated().is_empty()
+            && !sig.requirements().iter().any(|r| {
+                !r.name().starts_with("init(")
+                    && (self.has_param(r.ret())
+                        || r.params().iter().any(|p| self.has_param(p.ty())))
+            })
+    }
+
+    pub fn witness_slot(&self, protocol: &str, method: Option<&str>) -> Option<usize> {
+        let mut base = 0;
+        for (name, methods) in self.witness_layout() {
+            if name == protocol {
+                return match method {
+                    None => Some(base),
+                    Some(method) => methods
+                        .iter()
+                        .position(|m| m == method)
+                        .map(|i| base + 1 + i),
+                };
+            }
+            base += 1 + methods.len();
+        }
+        None
+    }
+
+    pub fn witness_size(&self) -> usize {
+        self.witness_layout()
+            .iter()
+            .map(|(_, methods)| 1 + methods.len())
+            .sum()
+    }
+
     fn is_protocol_type(&self, name: &str) -> bool {
         name == ANY
             || name == ANY_OBJECT
@@ -3577,7 +3661,9 @@ impl Signatures {
                 return self.existential_implies(&held, &protocol);
             }
             return sub.is_class()
-                && self.type_arguments(sub).is_empty()
+                && (self.type_arguments(sub).is_empty()
+                    || protocol == ANY
+                    || self.witness_slot(&protocol, None).is_some())
                 && self.conforms(sub, &protocol);
         }
         let mut current = Some(sub);
