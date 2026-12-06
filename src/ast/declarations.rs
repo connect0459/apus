@@ -484,6 +484,7 @@ pub struct Param {
     name: String,
     ty: TypeName,
     inout: bool,
+    autoclosure: bool,
     default: Option<Expr>,
     variadic: bool,
 }
@@ -495,6 +496,7 @@ impl Param {
             name,
             ty: ty.into(),
             inout: false,
+            autoclosure: false,
             default: None,
             variadic: false,
         }
@@ -530,6 +532,15 @@ impl Param {
 
     pub fn is_inout(&self) -> bool {
         self.inout
+    }
+
+    pub fn as_autoclosure(mut self) -> Self {
+        self.autoclosure = true;
+        self
+    }
+
+    pub fn is_autoclosure(&self) -> bool {
+        self.autoclosure
     }
 
     pub fn label(&self) -> Option<&str> {

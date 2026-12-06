@@ -199,7 +199,32 @@ impl Signatures {
                     self.is_generic_function(function) && self.unifies(function, params, operands)
                 })
             })
+            .or_else(|| {
+                candidates().find(|(_, params, function)| {
+                    !self.is_generic_function(function)
+                        && params
+                            .iter()
+                            .zip(operands)
+                            .all(|(param, operand)| self.operand_fits(*param, *operand))
+                })
+            })
             .map(|(_, _, function)| function.as_str())
+    }
+
+    fn operand_fits(&self, param: Ty, operand: Ty) -> bool {
+        if param == operand {
+            return true;
+        }
+        if let Some(protocol) = self.existential_protocol(param) {
+            return !operand.is_class() && self.conforms(operand, &protocol)
+                || self.is_subclass(operand, param);
+        }
+        match (self.func_parts(param), self.func_parts(operand)) {
+            (Some((wanted, wanted_ret)), Some((given, given_ret))) => {
+                wanted == given && self.operand_fits(wanted_ret, given_ret)
+            }
+            _ => false,
+        }
     }
 
     pub(super) fn merge_extension(
@@ -538,6 +563,7 @@ impl Signatures {
                 label: p.label().map(str::to_string),
                 ty,
                 inout: p.is_inout(),
+                autoclosure: p.is_autoclosure(),
                 default: p.default().cloned(),
                 variadic: p.is_variadic(),
             });

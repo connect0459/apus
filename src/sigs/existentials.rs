@@ -115,6 +115,14 @@ impl Signatures {
                 });
             }
         }
+        for (ty, _, line) in &self.primitive_conformances {
+            if self.conforms(*ty, protocol) {
+                found.push(Conformer::Boxed {
+                    value: *ty,
+                    boxed: self.box_of(*ty, *line)?,
+                });
+            }
+        }
         Ok(found)
     }
 }

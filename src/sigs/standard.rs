@@ -149,6 +149,7 @@ pub(super) fn operator_requirement(name: &str) -> Requirement {
         label: None,
         ty: Ty::Param(0),
         inout: false,
+        autoclosure: false,
         default: None,
         variadic: false,
     };

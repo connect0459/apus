@@ -272,6 +272,7 @@ pub struct ParamSig {
     label: Option<String>,
     ty: Ty,
     inout: bool,
+    autoclosure: bool,
     default: Option<Expr>,
     variadic: bool,
 }
@@ -282,9 +283,14 @@ impl ParamSig {
             label,
             ty,
             inout: false,
+            autoclosure: false,
             default: None,
             variadic: false,
         }
+    }
+
+    pub fn is_autoclosure(&self) -> bool {
+        self.autoclosure
     }
 
     pub fn is_variadic(&self) -> bool {

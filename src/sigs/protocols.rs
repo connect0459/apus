@@ -346,6 +346,7 @@ impl Signatures {
                     label: param.label().map(str::to_string),
                     ty: self.resolve_type(param.ty(), &scope, requirement.line())?,
                     inout: false,
+                    autoclosure: false,
                     default: None,
                     variadic: false,
                 });

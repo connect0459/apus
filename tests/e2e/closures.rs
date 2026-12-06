@@ -772,3 +772,23 @@ fn a_generic_local_function_checks_the_number_of_arguments() {
         build_error("func main() {\n  func f<T>(_ a: T) -> T { return a }\n  let x = f(1, 2)\n}");
     assert!(error.contains("takes 1 argument(s), but 2 were given"));
 }
+
+#[test]
+fn an_autoclosure_parameter_takes_an_expression_that_runs_only_when_called() {
+    assert_eq!(
+        run(
+            "func noisy(_ n: Int) -> Int { print(\"eval\", n)\n  return n }\nfunc both(_ a: Bool, _ b: @autoclosure () -> Bool) -> Bool {\n  if a { return b() }\n  return false\n}\nfunc twice(_ v: @autoclosure () -> Int) -> Int { return v() + v() }\nprint(both(false, noisy(1) == 1))\nprint(both(true, noisy(2) == 2))\nprint(twice(noisy(3)))"
+        ),
+        "false\neval 2\ntrue\neval 3\neval 3\n6\n"
+    );
+}
+
+#[test]
+fn a_custom_operator_may_take_an_autoclosure_operand() {
+    assert_eq!(
+        run(
+            "infix operator &&&\nfunc &&&(x: Bool, y: @autoclosure () -> Bool) -> Bool {\n  return x ? y() : false\n}\nfunc run(_ f: @autoclosure @escaping () -> Int) -> Int { return f() }\nprint(true &&& false)\nprint(false &&& (1 / 0 == 0))\nprint(run(5))"
+        ),
+        "false\nfalse\n5\n"
+    );
+}

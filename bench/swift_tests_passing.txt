@@ -2,6 +2,7 @@
 RosettaCode.swift
 archetype_casts.swift
 array_of_optional.swift
+bool_as_generic.swift
 break_continue.swift
 callAsFunction_init_exec.swift
 capture_inout.swift

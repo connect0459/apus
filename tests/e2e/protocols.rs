@@ -901,3 +901,23 @@ fn a_primary_associated_type_must_be_declared() {
     let message = build_error("protocol P<T> {\n  func f()\n}\nfunc main() { }");
     assert!(message.contains("primary"), "{message}");
 }
+
+#[test]
+fn a_primitive_type_that_conforms_is_held_in_a_protocol_value() {
+    assert_eq!(
+        run(
+            "protocol Flag { var on: Bool { get } }\nextension Bool: Flag { var on: Bool { return self } }\nextension Int: Flag { var on: Bool { return self != 0 } }\nfunc show(_ f: Flag) { print(f.on) }\nshow(true)\nshow(0)\nlet all: [Flag] = [false, 3]\nfor f in all { print(f.on) }"
+        ),
+        "true\nfalse\nfalse\ntrue\n"
+    );
+}
+
+#[test]
+fn an_operator_function_taking_protocol_values_accepts_conforming_operands() {
+    assert_eq!(
+        run(
+            "protocol Flag { var on: Bool { get } }\nextension Bool: Flag { var on: Bool { return self } }\ninfix operator &&&\nfunc &&&(x: Flag, y: @autoclosure () -> Flag) -> Bool {\n  return x.on ? y().on : false\n}\nprint(true &&& true)\nprint(true &&& false)\nprint(false &&& true)"
+        ),
+        "true\nfalse\nfalse\n"
+    );
+}

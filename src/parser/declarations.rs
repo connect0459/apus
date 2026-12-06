@@ -239,9 +239,16 @@ impl Parser<'_> {
         if inout {
             self.pos += 1;
         }
+        let autoclosure = matches!(self.peek(), Some(Token::Ident(w)) if w == "@autoclosure");
+        if autoclosure {
+            self.pos += 1;
+        }
         let ty = self.type_ref()?;
         let variadic = self.eat_punct("...");
         let mut param = Param::new(label, name, ty);
+        if autoclosure {
+            param = param.as_autoclosure();
+        }
         if variadic {
             if inout {
                 return self.fail("an inout parameter cannot be variadic");

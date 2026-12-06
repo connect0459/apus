@@ -465,6 +465,11 @@ impl<'a> FnCx<'a> {
             operands.push(self.value(arg.value())?);
         }
         let types: Vec<Ty> = operands.iter().map(TExpr::ty).collect();
+        if self.sigs.operator_function(op, &types).is_none()
+            && let Some(function) = self.autoclosure_operator(op, &types)
+        {
+            return self.call_with(line, &function, args, expected, None);
+        }
         let Some(function) = self.sigs.operator_function(op, &types) else {
             let names: Vec<String> = types.iter().map(|ty| self.name_of(*ty)).collect();
             return Err(CheckError::at(
@@ -477,6 +482,19 @@ impl<'a> FnCx<'a> {
         };
         let function = function.to_string();
         self.operator_call(line, &function, operands, expected)
+    }
+
+    fn autoclosure_operator(&self, op: &str, types: &[Ty]) -> Option<String> {
+        (1..types.len()).find_map(|index| {
+            let mut variant = types.to_vec();
+            variant[index] = self.sigs.func_ty(Vec::new(), types[index]);
+            let function = self.sigs.operator_function(op, &variant)?;
+            let sig = self.sigs.func(function)?;
+            sig.params()
+                .get(index)
+                .is_some_and(ParamSig::is_autoclosure)
+                .then(|| function.to_string())
+        })
     }
 
     pub(super) fn operator_call(
@@ -545,6 +563,25 @@ impl<'a> FnCx<'a> {
         Ok(copy)
     }
 
+    fn autoclosure_arguments(params: &[ParamSig], args: &[Arg]) -> Vec<Arg> {
+        args.iter()
+            .enumerate()
+            .map(|(index, arg)| {
+                let wanted = params.get(index).is_some_and(ParamSig::is_autoclosure);
+                if !wanted || matches!(arg.value().kind(), ExprKind::Closure(_)) {
+                    return arg.clone();
+                }
+                let line = arg.value().line();
+                let body = vec![Stmt::new(line, StmtKind::Expr(arg.value().clone()))];
+                let closure = Expr::new(
+                    line,
+                    ExprKind::Closure(Box::new(ClosureExpr::new(Some(Vec::new()), None, body))),
+                );
+                Arg::new(arg.label().map(str::to_string), closure)
+            })
+            .collect()
+    }
+
     pub(super) fn check_values(
         &mut self,
         line: u32,
@@ -554,6 +591,8 @@ impl<'a> FnCx<'a> {
         prefix: Vec<TExpr>,
     ) -> CResult<Vec<TExpr>> {
         let sigs = self.sigs;
+        let wrapped = Self::autoclosure_arguments(params, args);
+        let args = &wrapped[..];
         let mut checked: Vec<Option<TExpr>> = prefix.into_iter().map(Some).collect();
         let offset = checked.len();
         let mut deferred = Vec::new();
