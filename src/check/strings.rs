@@ -281,6 +281,7 @@ impl<'a> FnCx<'a> {
             other if self.sigs.meta_target(other).is_some() => Ok(self.meta_text(value)),
             other if self.sigs.tuple_elements(other).is_some() => self.tuple_text(line, value),
             other if self.sigs.array_element(other).is_some() => Ok(self.array_text(value)),
+            other if self.sigs.table_parts(other).is_some() => Ok(self.table_text(value)),
             other if self.is_describable(other) => self.description_of(line, value),
             other if self.sigs.unwrapped(other).is_some() => self.optional_text(line, value),
             other if other.is_class() && self.sigs.is_declared_struct(other) => {
@@ -298,7 +299,9 @@ impl<'a> FnCx<'a> {
     }
 
     pub(super) fn shows_by_default(&self, ty: Ty) -> bool {
-        self.sigs.unwrapped(ty).is_some() || self.sigs.is_declared_struct(ty)
+        self.sigs.unwrapped(ty).is_some()
+            || self.sigs.table_parts(ty).is_some()
+            || self.sigs.is_declared_struct(ty)
     }
 
     #[inline(never)]
@@ -419,6 +422,15 @@ impl<'a> FnCx<'a> {
     pub(super) fn array_text(&self, value: TExpr) -> TExpr {
         TExpr::Call {
             callee: ARRAY_TEXT.to_string(),
+            type_args: vec![value.ty()],
+            args: vec![value],
+            ret: Ty::Str,
+        }
+    }
+
+    pub(super) fn table_text(&self, value: TExpr) -> TExpr {
+        TExpr::Call {
+            callee: TABLE_TEXT.to_string(),
             type_args: vec![value.ty()],
             args: vec![value],
             ret: Ty::Str,

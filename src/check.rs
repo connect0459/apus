@@ -13,7 +13,8 @@ use crate::sigs::{
     ANY, ARRAY, ARRAY_COUNT, ARRAY_TEXT, CHARACTERS, COMPARABLE, CONTAINS, CResult, DICT_COUNT,
     DICT_USED, DICTIONARY, ENTRIES, ENUMERATED, EQUAL, EQUATABLE, ERROR, EnumSig, FATAL_ERROR,
     FROM_PAIRS, FieldSig, FuncSig, HASH, JOINED, KEYS, MethodCandidate, NONE_CASE, PRINT, ParamSig,
-    RANGE, REPEATING, SET, SOME_CASE, SPLIT, TO_SET, VALUES, ZIP, bound_includes, scope_of,
+    RANGE, REPEATING, SET, SOME_CASE, SPLIT, TABLE_TEXT, TO_SET, VALUES, ZIP, bound_includes,
+    scope_of,
 };
 use crate::tir::{ArrayOp, DESC_SLOT, DictOp, LocalId, StrOp, TExpr, TFunc, TStmt};
 use crate::types::{StructId, Ty};
@@ -58,7 +59,7 @@ use synthetic::*;
 mod table_fns;
 pub use table_fns::{
     EntryOp, Listing, SetOp, entry_function, env_drop_function, pairs_function, repeating_function,
-    set_from_array_function, set_function, table_listing_function,
+    set_from_array_function, set_function, table_listing_function, table_text_function,
 };
 mod writeback;
 

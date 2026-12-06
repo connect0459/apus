@@ -20,9 +20,9 @@ fn print_arguments_are_checked() {
             "print takes",
         ),
         ("print(terminator: \"x\", 1)", "print takes"),
-        ("print([1: 2])", "cannot print"),
+        ("print(E.a(1))", "cannot print"),
     ] {
-        let source = format!("func main() {{\n  {body}\n}}");
+        let source = format!("enum E {{ case a(Int) }}\nfunc main() {{\n  {body}\n}}");
         assert!(build_error(&source).contains(message), "{body}");
     }
 }

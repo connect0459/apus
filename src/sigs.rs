@@ -106,6 +106,7 @@ pub const CONTAINS: &str = "$contains";
 pub const SPLIT: &str = "$split";
 pub const JOINED: &str = "$joined";
 pub const ARRAY_TEXT: &str = "$arrayText";
+pub const TABLE_TEXT: &str = "$tableText";
 pub const ARRAY_COUNT: usize = 4;
 pub const ARRAY_CAPACITY: usize = 5;
 pub const ARRAY_BUFFER: usize = 6;

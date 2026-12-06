@@ -834,3 +834,94 @@ pub fn table_listing_function(
     ];
     Ok(TFunc::new(name, 1, listing, cx.locals, body))
 }
+
+pub fn table_text_function(sigs: &Signatures, ty: Ty, name: String) -> CResult<TFunc> {
+    let (key, value) = sigs.table_parts(ty).ok_or_else(|| {
+        CheckError::at(0, "internal error: table text needs a dictionary or a set")
+    })?;
+    let is_set = sigs.is_set(ty);
+    let mut cx = synthetic_cx(sigs, &name, Ty::Str);
+    let table = cx.declare(0, "table", ty, false)?;
+    let result = cx.temp(Ty::Str);
+    let shown = cx.temp(Ty::Int);
+    let position = cx.temp(Ty::Int);
+    let append = |piece: TExpr| TStmt::Assign {
+        local: result,
+        value: text_op(StrOp::Concat, vec![local(result, Ty::Str), piece]),
+    };
+    let part = |op: DictOp, ty_of: Ty| {
+        table_op(
+            op,
+            key,
+            value,
+            vec![local(table, ty), local(position, Ty::Int)],
+            ty_of,
+        )
+    };
+    let live = table_op(
+        DictOp::Live,
+        key,
+        value,
+        vec![local(table, ty), local(position, Ty::Int)],
+        Ty::Bool,
+    );
+    let mut item = vec![TStmt::If {
+        cond: compare(BinOp::Gt, local(shown, Ty::Int), TExpr::Int(0)),
+        then_body: vec![append(TExpr::Str(", ".to_string()))],
+        else_body: Vec::new(),
+    }];
+    item.push(append(cx.element_text(0, part(DictOp::Key, key))?));
+    if !is_set {
+        item.push(append(TExpr::Str(": ".to_string())));
+        item.push(append(cx.element_text(0, part(DictOp::Value, value))?));
+    }
+    item.push(TStmt::Assign {
+        local: shown,
+        value: TExpr::Binary {
+            op: BinOp::Add,
+            lhs: Box::new(local(shown, Ty::Int)),
+            rhs: Box::new(TExpr::Int(1)),
+        },
+    });
+    let empty = if is_set { "]" } else { ":]" };
+    let body = vec![
+        TStmt::Let {
+            local: result,
+            init: TExpr::Str("[".to_string()),
+        },
+        TStmt::Let {
+            local: shown,
+            init: TExpr::Int(0),
+        },
+        TStmt::Let {
+            local: position,
+            init: TExpr::Int(0),
+        },
+        TStmt::While {
+            cond: compare(
+                BinOp::Lt,
+                local(position, Ty::Int),
+                TExpr::Field {
+                    base: Box::new(local(table, ty)),
+                    index: DICT_USED,
+                    ty: Ty::Int,
+                },
+            ),
+            body: vec![
+                TStmt::If {
+                    cond: live,
+                    then_body: item,
+                    else_body: Vec::new(),
+                },
+                step(position),
+            ],
+        },
+        TStmt::If {
+            cond: compare(BinOp::Eq, local(shown, Ty::Int), TExpr::Int(0)),
+            then_body: vec![append(TExpr::Str(empty.to_string()))],
+            else_body: vec![append(TExpr::Str("]".to_string()))],
+        },
+        TStmt::Return(Some(local(result, Ty::Str))),
+    ];
+    Ok(TFunc::new(name, 1, Ty::Str, cx.locals, body))
+}

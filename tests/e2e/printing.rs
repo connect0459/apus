@@ -130,3 +130,49 @@ fn string_describing_shows_a_value_the_way_print_does() {
         "7\nP(x: 1)\n"
     );
 }
+
+#[test]
+fn a_dictionary_prints_its_entries_in_insertion_order() {
+    assert_eq!(
+        run(
+            "var d = [\"b\": 2, \"a\": 1]\nd[\"c\"] = 3\nprint(d)\nlet e: [Int: String] = [:]\nprint(e)\nprint([1: [\"x\"]])"
+        ),
+        "[\"b\": 2, \"a\": 1, \"c\": 3]\n[:]\n[1: [\"x\"]]\n"
+    );
+}
+
+#[test]
+fn a_set_prints_its_members_between_brackets() {
+    assert_eq!(
+        run(
+            "let s: Set<Int> = [3, 1, 2]\nprint(s)\nlet e: Set<String> = []\nprint(e)\nlet t: Set<String> = [\"q\"]\nprint(t)"
+        ),
+        "[3, 1, 2]\n[]\n[\"q\"]\n"
+    );
+}
+
+#[test]
+fn a_removed_entry_is_not_printed() {
+    assert_eq!(
+        run("var d = [1: \"a\", 2: \"b\", 3: \"c\"]\nd[2] = nil\nprint(d)"),
+        "[1: \"a\", 3: \"c\"]\n"
+    );
+}
+
+#[test]
+fn collections_nest_inside_structs_arrays_and_interpolations() {
+    assert_eq!(
+        run(
+            "struct S { var m: [String: Int]\n  var s: Set<Int> }\nlet v = S(m: [\"k\": 1], s: [5])\nprint(v)\nprint([[\"a\": 1]])\nprint(\"d=\\([1: 2])\")\nprint(([1: 2], 3))"
+        ),
+        "S(m: [\"k\": 1], s: [5])\n[[\"a\": 1]]\nd=[1: 2]\n([1: 2], 3)\n"
+    );
+}
+
+#[test]
+fn printing_a_temporary_dictionary_of_instances_releases_them() {
+    assert_eq!(
+        run("class T { deinit { print(\"gone\") } }\nprint([1: T()].count)\nprint(\"after\")"),
+        "1\ngone\nafter\n"
+    );
+}
