@@ -977,6 +977,25 @@ impl Parser<'_> {
         }
     }
 
+    fn with_implicit_return(ret: Option<&TypeRef>, body: Vec<Stmt>) -> Vec<Stmt> {
+        let returns_value = ret.is_some_and(|ty| !matches!(ty.name(), "Void" | "()" | "Never"));
+        let [only] = body.as_slice() else {
+            return body;
+        };
+        let StmtKind::Expr(expr) = only.kind() else {
+            return body;
+        };
+        let statement_call = matches!(
+            expr.kind(),
+            ExprKind::Call { callee, .. }
+                if matches!(callee.as_str(), "print" | "fatalError" | "assert" | "precondition")
+        );
+        if !returns_value || statement_call {
+            return body;
+        }
+        vec![Stmt::new(only.line(), StmtKind::Return(Some(expr.clone())))]
+    }
+
     fn func_decl(&mut self, line: u32) -> PResult<FuncDecl> {
         let name = self.name()?;
         let (generics, bounds) = self.generic_params()?;
@@ -1010,6 +1029,7 @@ impl Parser<'_> {
             || name.starts_with("$modify_")
             || name.starts_with("$willSet_")
             || name.starts_with("$didSet_");
+        let body = Self::with_implicit_return(ret.as_ref(), body);
         let decl = FuncDecl::new(line, name, params, ret, body)
             .with_generics(generics)
             .with_bounds(bounds)
@@ -2393,6 +2413,19 @@ impl Parser<'_> {
                         args.push(arg);
                         Expr::new(line, ExprKind::Call { callee, args })
                     }
+                    ExprKind::ImplicitMember {
+                        name,
+                        args: Some(mut args),
+                    } => {
+                        args.push(arg);
+                        Expr::new(
+                            line,
+                            ExprKind::ImplicitMember {
+                                name,
+                                args: Some(args),
+                            },
+                        )
+                    }
                     ExprKind::MemberCall {
                         base,
                         name,
@@ -2458,6 +2491,7 @@ impl Parser<'_> {
                 | ExprKind::Ident(_)
                 | ExprKind::Call { .. }
                 | ExprKind::MemberCall { .. }
+                | ExprKind::ImplicitMember { args: Some(_), .. }
         ) && self.on_same_line()
     }
 
@@ -2757,7 +2791,12 @@ impl Parser<'_> {
             Some(Token::Ident(s)) if !KEYWORDS.contains(&s.as_str()) => ExprKind::Ident(s.clone()),
             Some(Token::Punct(p)) if p == "." => {
                 self.pos += 1;
-                let name = self.name()?;
+                let name = if self.peek_word() == Some("init") {
+                    self.pos += 1;
+                    "init".to_string()
+                } else {
+                    self.name()?
+                };
                 let args = if self.is_punct("(") && self.on_same_line() {
                     Some(self.args()?)
                 } else {

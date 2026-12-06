@@ -4724,6 +4724,59 @@ fn a_property_of_a_computed_property_of_a_constant_is_not_assigned() {
 }
 
 #[test]
+fn an_initializer_parameter_may_have_a_default_value() {
+    let source = "struct S { var x: Int; var y: Int\n  init(_ x: Int = 1, y: Int = 5) { self.x = x; self.y = y }\n  init(text: String) { x = 0; y = 0 }\n}\nclass C { var n: Int\n  init(n: Int = 3) { self.n = n } }\nstruct G<T> { var v: T\n  init(_ v: T, extra: Int = 2) { self.v = v } }\nlet a = S()\nlet b = S(7)\nlet c = S(y: 9)\nlet d = S(2, y: 4)\nprint(a.x, a.y, b.x, b.y, c.x, c.y, d.x, d.y)\nprint(C().n, C(n: 8).n, S(text: \"t\").x, G(\"v\").v)";
+    assert_eq!(run(source), "1 5 7 5 1 9 2 4\n3 8 0 v\n");
+}
+
+#[test]
+fn a_leading_dot_init_builds_the_type_that_the_context_names() {
+    let source = "struct S { var x: Int\n  init(_ x: Int = 1) { self.x = x } }\nclass C { var n: Int\n  init(n: Int) { self.n = n } }\nfunc make(_ s: S) -> Int { return s.x }\nfunc main() {\n  let a: S = .init(3)\n  let b = .init() as S\n  let c: C = .init(n: 4)\n  var d: S? = .init(6)\n  d = .init(8)\n  print(a.x, b.x, c.n, make(.init(5)), d!.x)\n}";
+    assert_eq!(run(source), "3 1 4 5 8\n");
+}
+
+#[test]
+fn a_value_with_a_call_as_function_method_is_called_like_a_function() {
+    let source = "struct Adder { var base: Int\n  func callAsFunction(_ x: Int) -> Int { return base + x }\n  func callAsFunction(_ x: Int, scale: Int) -> Int { return (base + x) * scale }\n}\nclass Greeter { var word: String\n  init(_ word: String) { self.word = word }\n  func callAsFunction(to name: String) -> String { return word + \" \" + name }\n}\nstruct Maker {\n  func callAsFunction() -> Adder { return Adder(base: 10) }\n}\nfunc main() {\n  let add = Adder(base: 5)\n  print(add(3))\n  print(add(3, scale: 2))\n  let g = Greeter(\"hi\")\n  print(g(to: \"you\"))\n  print(Maker()()(1))\n  print(Adder(base: 1)(1))\n}";
+    assert_eq!(run(source), "8\n16\nhi you\n11\n2\n");
+}
+
+#[test]
+fn a_trailing_closure_after_an_initializer_call_goes_to_call_as_function() {
+    let source = "struct S { var x: Int\n  init(_ x: Int = 1) { self.x = x }\n  func callAsFunction(_ y: Int = 2, _ fn: () -> Int) -> S { return S(x + y + fn()) }\n}\nfunc main() {\n  print(S() { 4 }.x)\n  print(S.init() { 8 }.x)\n  print((.init() { 16 } as S).x)\n  print(S(32) { 1 }.x)\n  print(S.init(64) { 1 }.x)\n  print((.init(128) { 1 } as S).x)\n}";
+    assert_eq!(run(source), "7\n11\n19\n35\n67\n131\n");
+}
+
+#[test]
+fn a_value_without_a_call_as_function_method_is_not_callable() {
+    assert!(
+        !build_error("struct S { var x: Int }\nfunc main() {\n  let s = S(x: 1)\n  print(s(2))\n}")
+            .is_empty()
+    );
+}
+
+#[test]
+fn a_type_that_is_custom_string_convertible_prints_and_interpolates_its_description() {
+    let source = "struct P: CustomStringConvertible {\n  var x: Int\n  var description: String { return \"P(\\(x))\" }\n}\nclass C: CustomStringConvertible {\n  var name = \"c\"\n  var description: String { return \"C:\" + name }\n}\nenum E: CustomStringConvertible {\n  case a\n  var description: String { return \"E.a!\" }\n}\nfunc show<T: CustomStringConvertible>(_ v: T) -> String { return v.description }\nfunc main() {\n  print(P(x: 1))\n  print(C())\n  print(E.a)\n  print(\"[\\(P(x: 2))]\")\n  print(P(x: 3), C())\n  print([P(x: 4)])\n  print(show(P(x: 5)))\n  print((P(x: 6), 7))\n}";
+    assert_eq!(
+        run(source),
+        "P(1)\nC:c\nE.a!\n[P(2)]\nP(3) C:c\n[P(4)]\nP(5)\n(P(6), 7)\n"
+    );
+}
+
+#[test]
+fn a_type_that_is_not_custom_string_convertible_is_not_printed() {
+    let source = "struct P { var x: Int\n  var description: String { return \"p\" } }\nfunc main() { print(P(x: 1)) }";
+    assert!(build_error(source).contains("cannot print"));
+}
+
+#[test]
+fn a_function_whose_body_is_one_expression_returns_it() {
+    let source = "struct S { var a: Int\n  func twice() -> Int { a * 2 }\n  func again() { print(a) }\n  func label() -> String { \"S\\(a)\" }\n}\nfunc inc(_ x: Int) -> Int { x + 1 }\nfunc stop() -> Int { fatalError(\"no\") }\nfunc main() {\n  let s = S(a: 3)\n  print(inc(1), s.twice(), s.label())\n  s.again()\n}";
+    assert_eq!(run(source), "2 6 S3\n3\n");
+}
+
+#[test]
 fn a_unicode_scalar_is_another_name_of_a_character() {
     let source = "struct P { var c: UnicodeScalar\n  init(_ x: UnicodeScalar) { c = x } }\nfunc next(_ x: UnicodeScalar) -> Character { return x }\nfunc main() {\n  let p = P(\"a\")\n  var t: (Int, UnicodeScalar) = (1, \"b\")\n  t.1 = p.c\n  print(t.1)\n  print(next(\"z\"))\n}";
     assert_eq!(run(source), "a\nz\n");

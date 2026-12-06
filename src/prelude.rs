@@ -2,6 +2,7 @@ use crate::lexer::{Spanned, Token};
 
 const ARRAY: &str = include_str!("array_prelude.swift");
 const LAZY: &str = include_str!("lazy_prelude.swift");
+const DESCRIBABLE: &str = include_str!("describable_prelude.swift");
 
 const ARRAY_WORDS: [&str; 6] = [
     "prefix",
@@ -15,10 +16,12 @@ const ARRAY_WORDS: [&str; 6] = [
 pub fn extras(tokens: &[Spanned]) -> String {
     let mut array = false;
     let mut lazy = false;
+    let mut describable = false;
     for spanned in tokens {
         if let Token::Ident(word) = spanned.token() {
             array |= ARRAY_WORDS.contains(&word.as_str());
             lazy |= word == "lazy";
+            describable |= word == "CustomStringConvertible";
         }
     }
     let mut text = String::new();
@@ -27,6 +30,9 @@ pub fn extras(tokens: &[Spanned]) -> String {
     }
     if lazy {
         text.push_str(LAZY);
+    }
+    if describable {
+        text.push_str(DESCRIBABLE);
     }
     text
 }
@@ -49,6 +55,13 @@ mod tests {
     fn a_word_of_the_array_library_adds_its_source_only() {
         let text = extras_of("func main() { let a = [1].reversed() }");
         assert!(text.contains("func _arrayReversed"));
+        assert!(!text.contains("LazySequence"));
+    }
+
+    #[test]
+    fn the_custom_string_convertible_word_adds_its_protocol() {
+        let text = extras_of("struct S: CustomStringConvertible { }");
+        assert!(text.contains("protocol CustomStringConvertible"));
         assert!(!text.contains("LazySequence"));
     }
 

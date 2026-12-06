@@ -52,6 +52,7 @@ pub fn check_func(func: &FuncDecl, sigs: &Signatures) -> CResult<TFunc> {
         cell_call: CellCall::default(),
         super_initialized: false,
         raw_assign: false,
+        init_only: false,
         chain_values: Vec::new(),
         targets: Vec::new(),
         pending_label: None,
@@ -246,6 +247,9 @@ enum Choice {
     Nothing,
 }
 
+const CALL_AS_FUNCTION: &str = "callAsFunction";
+const CUSTOM_STRING_CONVERTIBLE: &str = "CustomStringConvertible";
+
 fn complete_arguments<'a>(params: &[ParamSig], args: &'a [Arg]) -> std::borrow::Cow<'a, [Arg]> {
     if params
         .iter()
@@ -255,8 +259,18 @@ fn complete_arguments<'a>(params: &[ParamSig], args: &'a [Arg]) -> std::borrow::
     }
     let mut complete = Vec::with_capacity(params.len());
     let mut given = args.iter().peekable();
-    for param in params {
-        let matches = given.peek().is_some_and(|a| a.label() == param.label());
+    for (position, param) in params.iter().enumerate() {
+        let required_after = params[position + 1..]
+            .iter()
+            .filter(|p| p.default().is_none() && !p.is_variadic())
+            .count();
+        let closure_for_later = param.default().is_some()
+            && given.len() <= required_after
+            && given.peek().is_some_and(|a| {
+                a.label().is_none() && matches!(a.value().kind(), ExprKind::Closure(_))
+            });
+        let matches =
+            !closure_for_later && given.peek().is_some_and(|a| a.label() == param.label());
         if param.is_variadic() {
             let line = given.peek().map_or(0, |a| a.value().line());
             let mut values = Vec::new();
@@ -507,6 +521,7 @@ fn synthetic_cx<'a>(sigs: &'a Signatures, name: &str, ret: Ty) -> FnCx<'a> {
         cell_call: CellCall::default(),
         super_initialized: false,
         raw_assign: false,
+        init_only: false,
         chain_values: Vec::new(),
         targets: Vec::new(),
         pending_label: None,
@@ -2844,6 +2859,7 @@ struct FnCx<'a> {
     cell_call: CellCall,
     super_initialized: bool,
     raw_assign: bool,
+    init_only: bool,
     chain_values: Vec<TExpr>,
     targets: Vec<Target>,
     pending_label: Option<String>,
@@ -8208,6 +8224,7 @@ impl<'a> FnCx<'a> {
             cell_call: CellCall::default(),
             super_initialized: false,
             raw_assign: false,
+            init_only: false,
             chain_values: Vec::new(),
             targets: Vec::new(),
             pending_label: None,
@@ -10779,10 +10796,11 @@ impl<'a> FnCx<'a> {
                 value: Box::new(TExpr::Str("()".to_string())),
                 after: vec![TStmt::Eval(value)],
             }),
-            Ty::Enum(_) => Ok(self.enum_name(value)),
+            Ty::Enum(_) if !self.is_describable(value.ty()) => Ok(self.enum_name(value)),
             other if self.sigs.meta_target(other).is_some() => Ok(self.meta_text(value)),
             other if self.sigs.tuple_elements(other).is_some() => self.tuple_text(line, value),
             other if self.sigs.array_element(other).is_some() => Ok(self.array_text(value)),
+            other if self.is_describable(other) => self.description_of(line, value),
             other => Err(CheckError::at(
                 line,
                 format!(
@@ -10791,6 +10809,16 @@ impl<'a> FnCx<'a> {
                 ),
             )),
         }
+    }
+
+    fn is_describable(&self, ty: Ty) -> bool {
+        self.sigs.conforms(ty, CUSTOM_STRING_CONVERTIBLE)
+    }
+
+    fn description_of(&mut self, line: u32, value: TExpr) -> CResult<TExpr> {
+        let text = self.field_of(line, value, "description")?;
+        self.expect(line, Ty::Str, text.ty())?;
+        Ok(text)
     }
 
     fn metatype_operand(&mut self, base: &Expr) -> Option<Ty> {
@@ -10886,6 +10914,58 @@ impl<'a> FnCx<'a> {
         }
         self.prelude.extend(chain);
         Ok(TExpr::Local(result, target))
+    }
+
+    #[inline(never)]
+    fn is_type_init(&mut self, line: u32, base: &Expr) -> bool {
+        matches!(self.type_operand(line, base), Some(Ok(ty)) if self.sigs.owner_name(ty).is_some())
+    }
+
+    #[inline(never)]
+    fn type_init_call(&mut self, line: u32, base: &Expr, args: &[Arg]) -> CResult<TExpr> {
+        let Some(Ok(ty)) = self.type_operand(line, base) else {
+            return Err(CheckError::at(line, "internal error: not a type name"));
+        };
+        self.meta_init_of(line, ty, args)
+    }
+
+    #[inline(never)]
+    fn apply_expr(
+        &mut self,
+        line: u32,
+        func: &Expr,
+        args: &[Arg],
+        expected: Option<Ty>,
+    ) -> CResult<TExpr> {
+        let target = self.value(func)?;
+        if self.sigs.func_parts(target.ty()).is_none() && self.has_call_as_function(target.ty()) {
+            return self.method_call(line, func, CALL_AS_FUNCTION, args, expected, None);
+        }
+        self.apply_value(line, "function", target, None, args)
+    }
+
+    fn has_call_as_function(&self, ty: Ty) -> bool {
+        let sigs = self.sigs;
+        sigs.resolve_method(ty, CALL_AS_FUNCTION).is_some()
+            || (sigs.is_overloaded_method(CALL_AS_FUNCTION)
+                && !sigs
+                    .method_candidates(ty, CALL_AS_FUNCTION, &self.bound_of(ty), &self.bounds)
+                    .is_empty())
+    }
+
+    fn meta_init_of(&mut self, line: u32, target: Ty, args: &[Arg]) -> CResult<TExpr> {
+        match self.sigs.owner_name(target) {
+            Some(owner) if self.sigs.type_arguments(target).is_empty() => {
+                self.call(line, &owner, args, Some(target))
+            }
+            _ => Err(CheckError::at(
+                line,
+                format!(
+                    "'.init' needs a type without type arguments from its context, but found {}",
+                    self.name_of(target)
+                ),
+            )),
+        }
     }
 
     fn meta_init(
@@ -11032,11 +11112,12 @@ impl<'a> FnCx<'a> {
                     concat(literal("\""), text_op(StrOp::FromChar, vec![field])),
                     literal("\""),
                 ),
-                Ty::Enum(_) => self.enum_name(field),
+                Ty::Enum(_) if !self.is_describable(*element) => self.enum_name(field),
                 other if self.sigs.tuple_elements(other).is_some() => {
                     self.tuple_text(line, field)?
                 }
                 other if self.sigs.array_element(other).is_some() => self.array_text(field),
+                other if self.is_describable(other) => self.description_of(line, field)?,
                 other => {
                     return Err(CheckError::at(
                         line,
@@ -11520,6 +11601,7 @@ impl<'a> FnCx<'a> {
                 Ty::Int | Ty::Bool | Ty::Str | Ty::Char | Ty::Enum(_) | Ty::Void
             ) && self.sigs.tuple_elements(value.ty()).is_none()
                 && self.sigs.array_element(value.ty()).is_none()
+                && !self.is_describable(value.ty())
             {
                 return Err(CheckError::at(
                     line,
@@ -11593,7 +11675,7 @@ impl<'a> FnCx<'a> {
     fn print_one(&mut self, line: u32, expr: &Expr) -> CResult<TStmt> {
         let arg_value = expr;
         let value = self.value(arg_value)?;
-        if matches!(value.ty(), Ty::Enum(_)) {
+        if matches!(value.ty(), Ty::Enum(_)) && !self.is_describable(value.ty()) {
             return Ok(self.print_enum(value));
         }
         if value.ty() == Ty::Char {
@@ -11613,6 +11695,9 @@ impl<'a> FnCx<'a> {
         }
         if self.sigs.array_element(value.ty()).is_some() {
             return Ok(TStmt::Print(self.text_of(line, value)?));
+        }
+        if self.is_describable(value.ty()) {
+            return Ok(TStmt::Print(self.description_of(line, value)?));
         }
         if !matches!(value.ty(), Ty::Int | Ty::Bool | Ty::Str) {
             return Err(CheckError::at(
@@ -11996,6 +12081,11 @@ impl<'a> FnCx<'a> {
                 let target = self.sigs.meta_target(meta.ty()).unwrap_or(Ty::Void);
                 self.meta_init(line, target, meta, args, expected)
             }
+            ExprKind::MemberCall { base, name, args }
+                if name == "init" && self.is_type_init(line, base) =>
+            {
+                self.type_init_call(line, base, args)
+            }
             ExprKind::MemberCall { base, name, args } => {
                 self.method_call(line, base, name, args, expected, None)
             }
@@ -12062,10 +12152,7 @@ impl<'a> FnCx<'a> {
             ExprKind::DictLiteral(pairs) => self.dict_literal(line, pairs, expected),
             ExprKind::Tuple(items, _) if items.is_empty() => Ok(TExpr::Zero(Ty::Void)),
             ExprKind::Tuple(items, labels) => self.tuple_literal(line, items, labels, expected),
-            ExprKind::Apply { func, args } => {
-                let target = self.value(func)?;
-                self.apply_value(line, "function", target, None, args)
-            }
+            ExprKind::Apply { func, args } => self.apply_expr(line, func, args, expected),
             ExprKind::Closure(closure) => {
                 let target = expected.map(|ty| self.sigs.unwrapped(ty).unwrap_or(ty));
                 let parts = target.and_then(|ty| self.sigs.func_parts(ty));
@@ -12768,6 +12855,11 @@ impl<'a> FnCx<'a> {
             ));
         };
         let inner = sigs.unwrapped(context);
+        if name == "init" {
+            let target = inner.unwrap_or(context);
+            let built = self.meta_init_of(line, target, args.unwrap_or(&[]))?;
+            return self.coerce(line, context, built);
+        }
         let enum_ty = inner.unwrap_or(context);
         let own_case = matches!(name, "none" | "some");
         let wrapped_case = sigs
@@ -13501,6 +13593,45 @@ impl<'a> FnCx<'a> {
         {
             return self.call_value(line, callee, binding, args);
         }
+        if let Ok(binding) = self.lookup(callee, line)
+            && self.has_call_as_function(binding.ty)
+        {
+            let base = Expr::new(line, ExprKind::Ident(callee.to_string()));
+            return self.method_call(line, &base, CALL_AS_FUNCTION, args, expected, None);
+        }
+        if explicit.is_none()
+            && !self.init_only
+            && self.lookup(callee, line).is_err()
+            && self
+                .sigs
+                .func(&format!("{callee}.{CALL_AS_FUNCTION}"))
+                .is_some()
+            && let Some((last, init_args)) = args.split_last()
+            && last.label().is_none()
+            && matches!(last.value().kind(), ExprKind::Closure(_))
+        {
+            let saved = std::mem::replace(&mut self.init_only, true);
+            let attempt = self.call_with(line, callee, args, expected, None);
+            self.init_only = saved;
+            if attempt.is_ok() {
+                return attempt;
+            }
+            let made = Expr::new(
+                line,
+                ExprKind::Call {
+                    callee: callee.to_string(),
+                    args: init_args.to_vec(),
+                },
+            );
+            return self.method_call(
+                line,
+                &made,
+                CALL_AS_FUNCTION,
+                std::slice::from_ref(last),
+                expected,
+                None,
+            );
+        }
         if let Some((_, template)) = self.templates.iter().rev().find(|(n, _)| n == callee) {
             let template = Rc::clone(template);
             return self.template_call(line, template, args, expected, explicit);
@@ -13745,16 +13876,26 @@ impl<'a> FnCx<'a> {
                 .iter()
                 .filter(|name| {
                     sigs.func(name).is_some_and(|sig| {
-                        sig.params().len() == args.len()
+                        let completed = complete_arguments(sig.params(), args);
+                        completed.len() == sig.params().len()
                             && sig
                                 .params()
                                 .iter()
-                                .zip(args)
+                                .zip(completed.iter())
                                 .all(|(param, arg)| param.label() == arg.label())
                     })
                 })
                 .collect()
         };
+        let exact: Vec<&String> = candidates
+            .iter()
+            .copied()
+            .filter(|name| {
+                sigs.func(name)
+                    .is_some_and(|sig| sig.params().len() == args.len())
+            })
+            .collect();
+        let candidates = if exact.is_empty() { candidates } else { exact };
         let (name, checked) = match candidates.as_slice() {
             [] => return Err(self.no_initializer(line, owner)),
             [only] => {

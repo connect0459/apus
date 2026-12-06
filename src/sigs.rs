@@ -2476,12 +2476,6 @@ impl Signatures {
             .into_iter()
             .collect();
         for p in func.params() {
-            if func.is_init() && p.default().is_some() {
-                return Err(CheckError::at(
-                    func.line(),
-                    "a default value for an initializer parameter is not supported yet",
-                ));
-            }
             let element = self.resolve_type(p.ty(), &scope, func.line())?;
             let ty = if p.is_variadic() {
                 self.array_of(element, func.line())?
