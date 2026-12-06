@@ -22,6 +22,9 @@ impl<'a> FnCx<'a> {
             }
             return self.written_back_kind(node);
         }
+        if let ExprKind::Unwrap(_) = node.kind() {
+            return self.written_back_kind(node);
+        }
         let ExprKind::Member { base, name } = node.kind() else {
             return None;
         };
@@ -58,7 +61,8 @@ impl<'a> FnCx<'a> {
         let mut node = target;
         while let ExprKind::Member { base, .. }
         | ExprKind::Index { base, .. }
-        | ExprKind::IndexDefault { base, .. } = node.kind()
+        | ExprKind::IndexDefault { base, .. }
+        | ExprKind::Unwrap(base) = node.kind()
         {
             node = base;
             nodes.push(node);
@@ -100,6 +104,7 @@ impl<'a> FnCx<'a> {
                         index: index.clone(),
                     },
                 ),
+                ExprKind::Unwrap(_) => Expr::new(line, ExprKind::Unwrap(Box::new(current))),
                 ExprKind::IndexDefault { index, default, .. } => Expr::new(
                     line,
                     ExprKind::IndexDefault {

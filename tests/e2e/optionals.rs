@@ -784,3 +784,39 @@ fn a_question_mark_before_an_assignment_operator_updates_a_value_that_is_there()
         "four\n5\ntrue\n"
     );
 }
+
+#[test]
+fn an_element_of_a_force_unwrapped_array_can_be_assigned() {
+    assert_eq!(
+        main_printing(
+            "var o: [Int]? = [1, 2]\no![0] = 4\no![1] += 5\nprint(o!)\nvar d = [\"k\": [1, 2]]\nd[\"k\"]![1] = 9\nprint(d[\"k\"]!)"
+        ),
+        "[4, 7]\n[1, 9]\n"
+    );
+}
+
+#[test]
+fn a_collection_method_can_change_a_force_unwrapped_value() {
+    assert_eq!(
+        main_printing(
+            "var o: [Int]? = [1]\no!.append(2)\nprint(o!)\nvar d = [\"k\": [1]]\nd[\"k\"]!.append(8)\nprint(d)\nlet e: [String: Int] = [:]\nvar t: [String: Int]? = e\nt![\"a\"] = 1\nprint(t!)"
+        ),
+        "[1, 2]\n[\"k\": [1, 8]]\n[\"a\": 1]\n"
+    );
+}
+
+#[test]
+fn a_member_of_a_force_unwrapped_struct_can_be_assigned() {
+    assert_eq!(
+        run(
+            "struct S { var x: Int\n  var list: [Int] }\nvar s: S? = S(x: 1, list: [])\ns!.x = 3\ns!.x += 1\ns!.list.append(7)\nprint(s!.x)\nprint(s!.list)"
+        ),
+        "4\n[7]\n"
+    );
+}
+
+#[test]
+fn changing_through_a_force_unwrap_of_nil_traps() {
+    run_expecting_a_crash("func main() {\n  var o: [Int]? = nil\n  o!.append(1)\n}");
+    run_expecting_a_crash("func main() {\n  var o: [Int]? = nil\n  o![0] = 1\n}");
+}

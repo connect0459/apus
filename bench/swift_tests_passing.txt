@@ -22,6 +22,7 @@ interpolation.swift
 issue-53332.swift
 nested_generics.swift
 object.swift
+optional_lvalues.swift
 protocols.swift
 selector_arguments.swift
 slices.swift
