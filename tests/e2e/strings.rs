@@ -166,7 +166,7 @@ fn interpolating_in_a_loop_does_not_leak() {
 
 #[test]
 fn a_value_that_cannot_become_a_string_cannot_be_interpolated() {
-    let source = "struct P { var x: Int }\nfunc main() {\n  print(\"\\(P(x: 1))\")\n}";
+    let source = "enum E { case a(Int) }\nfunc main() {\n  print(\"\\(E.a(1))\")\n}";
     assert!(build_error(source).contains("cannot convert"));
 }
 

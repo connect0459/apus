@@ -77,10 +77,7 @@ fn a_constant_member_of_a_class_cannot_be_assigned() {
 }
 
 #[test]
-fn a_class_instance_cannot_be_printed_or_compared() {
-    let print =
-        with_counter("func main() {\n  let c = Counter(count: 1, label: \"c\")\n  print(c)\n}");
-    assert!(build_error(&print).contains("cannot print"));
+fn a_class_instance_cannot_be_compared() {
     let compare = with_counter(
         "func main() {\n  let a = Counter(count: 1, label: \"a\")\n  print(a == a)\n}",
     );

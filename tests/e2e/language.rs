@@ -73,12 +73,6 @@ fn a_type_that_is_custom_string_convertible_prints_and_interpolates_its_descript
 }
 
 #[test]
-fn a_type_that_is_not_custom_string_convertible_is_not_printed() {
-    let source = "struct P { var x: Int\n  var description: String { return \"p\" } }\nfunc main() { print(P(x: 1)) }";
-    assert!(build_error(source).contains("cannot print"));
-}
-
-#[test]
 fn a_function_whose_body_is_one_expression_returns_it() {
     let source = "struct S { var a: Int\n  func twice() -> Int { a * 2 }\n  func again() { print(a) }\n  func label() -> String { \"S\\(a)\" }\n}\nfunc inc(_ x: Int) -> Int { x + 1 }\nfunc stop() -> Int { fatalError(\"no\") }\nfunc main() {\n  let s = S(a: 3)\n  print(inc(1), s.twice(), s.label())\n  s.again()\n}";
     assert_eq!(run(source), "2 6 S3\n3\n");

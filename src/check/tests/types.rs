@@ -325,9 +325,9 @@ fn structs_are_valid_parameter_result_and_annotation_types() {
 }
 
 #[test]
-fn structs_can_be_compared_but_not_printed_as_a_whole() {
+fn structs_can_be_compared_and_printed_as_a_whole() {
     assert!(check_with_point("let a = P(x: 1, tag: 2)\nprint(a == a)").is_ok());
-    assert!(check_with_point("print(P(x: 1, tag: 2))").is_err());
+    assert!(check_with_point("print(P(x: 1, tag: 2))").is_ok());
 }
 
 #[test]

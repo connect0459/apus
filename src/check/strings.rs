@@ -239,10 +239,20 @@ impl<'a> FnCx<'a> {
         let [arg] = args else {
             return Err(CheckError::at(line, usage));
         };
-        if arg.label().is_some() {
+        let describing = arg.label() == Some("describing");
+        if arg.label().is_some() && !describing {
             return Err(CheckError::at(line, usage));
         }
         let value = self.value(arg.value())?;
+        if !describing && self.shows_by_default(value.ty()) && !self.is_describable(value.ty()) {
+            return Err(CheckError::at(
+                line,
+                format!(
+                    "cannot convert a value of type {} to String",
+                    self.name_of(value.ty())
+                ),
+            ));
+        }
         self.text_of(line, value)
     }
 
@@ -272,6 +282,11 @@ impl<'a> FnCx<'a> {
             other if self.sigs.tuple_elements(other).is_some() => self.tuple_text(line, value),
             other if self.sigs.array_element(other).is_some() => Ok(self.array_text(value)),
             other if self.is_describable(other) => self.description_of(line, value),
+            other if self.sigs.unwrapped(other).is_some() => self.optional_text(line, value),
+            other if other.is_class() && self.sigs.is_declared_struct(other) => {
+                Ok(self.class_text(value))
+            }
+            other if self.sigs.is_declared_struct(other) => self.struct_text(line, value),
             other => Err(CheckError::at(
                 line,
                 format!(
@@ -280,6 +295,98 @@ impl<'a> FnCx<'a> {
                 ),
             )),
         }
+    }
+
+    pub(super) fn shows_by_default(&self, ty: Ty) -> bool {
+        self.sigs.unwrapped(ty).is_some() || self.sigs.is_declared_struct(ty)
+    }
+
+    #[inline(never)]
+    fn optional_text(&mut self, line: u32, value: TExpr) -> CResult<TExpr> {
+        let ty = value.ty();
+        let Some(inner) = self.sigs.unwrapped(ty) else {
+            return Err(CheckError::at(line, "internal error: not an optional"));
+        };
+        let held = self.temp(ty);
+        let present = Self::is_some(held, value);
+        let payload = TExpr::Field {
+            base: Box::new(TExpr::Local(held, ty)),
+            index: 1,
+            ty: inner,
+        };
+        let shown = self.element_text(line, payload)?;
+        let wrapped = text_op(
+            StrOp::Concat,
+            vec![
+                text_op(
+                    StrOp::Concat,
+                    vec![TExpr::Str("Optional(".to_string()), shown],
+                ),
+                TExpr::Str(")".to_string()),
+            ],
+        );
+        Ok(TExpr::Select {
+            cond: Box::new(present),
+            then: Box::new(wrapped),
+            otherwise: Box::new(TExpr::Str("nil".to_string())),
+            ty: Ty::Str,
+        })
+    }
+
+    fn class_text(&mut self, value: TExpr) -> TExpr {
+        let name = TExpr::DescName(Box::new(TExpr::Field {
+            base: Box::new(value),
+            index: DESC_SLOT,
+            ty: Ty::Int,
+        }));
+        text_op(StrOp::Concat, vec![TExpr::Str("main.".to_string()), name])
+    }
+
+    #[inline(never)]
+    fn struct_text(&mut self, line: u32, value: TExpr) -> CResult<TExpr> {
+        let ty = value.ty();
+        let (Ty::Struct(id) | Ty::Class(id)) = ty else {
+            return Err(CheckError::at(line, "internal error: not a struct"));
+        };
+        let Some(sig) = self.sigs.struct_sig(id) else {
+            return Err(CheckError::at(line, "internal error: unknown struct"));
+        };
+        let names: Vec<String> = sig
+            .fields()
+            .iter()
+            .filter(|field| !field.is_hidden())
+            .map(|field| field.name().to_string())
+            .collect();
+        let head = format!("{}(", short_name(&self.name_of(ty)));
+        if names.is_empty() {
+            return Ok(TExpr::Then {
+                value: Box::new(TExpr::Str(format!("{head})"))),
+                after: vec![TStmt::Eval(value)],
+            });
+        }
+        let held = self.temp(ty);
+        let mut source = Some(value);
+        let concat = |left: TExpr, right: TExpr| text_op(StrOp::Concat, vec![left, right]);
+        let mut text = TExpr::Str(head);
+        for (position, name) in names.iter().enumerate() {
+            let label = if position == 0 {
+                format!("{name}: ")
+            } else {
+                format!(", {name}: ")
+            };
+            text = concat(text, TExpr::Str(label));
+            let base = match source.take() {
+                Some(value) => TExpr::Bind {
+                    local: held,
+                    init: Box::new(value),
+                },
+                None => TExpr::Local(held, ty),
+            };
+            let member = self.field_of(line, base, name)?;
+            let shown = self.element_text(line, member)?;
+            text = concat(text, shown);
+        }
+        Ok(concat(text, TExpr::Str(")".to_string())))
     }
 
     pub(super) fn is_describable(&self, ty: Ty) -> bool {
@@ -367,6 +474,7 @@ impl<'a> FnCx<'a> {
                 }
                 other if self.sigs.array_element(other).is_some() => self.array_text(field),
                 other if self.is_describable(other) => self.description_of(line, field)?,
+                other if self.shows_by_default(other) => self.text_of(line, field)?,
                 other => {
                     return Err(CheckError::at(
                         line,
@@ -803,5 +911,15 @@ impl<'a> FnCx<'a> {
             }),
             ty: optional,
         })
+    }
+}
+
+fn short_name(name: &str) -> String {
+    let (base, rest) = name.split_once('<').map_or((name, ""), |(b, r)| (b, r));
+    let base = base.rsplit('.').next().unwrap_or(base);
+    if rest.is_empty() {
+        base.to_string()
+    } else {
+        format!("{base}<{rest}")
     }
 }

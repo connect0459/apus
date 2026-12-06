@@ -90,6 +90,7 @@ mod operators;
 mod optionals;
 mod ownership;
 mod patterns;
+mod printing;
 mod properties;
 mod protocols;
 mod sequences;

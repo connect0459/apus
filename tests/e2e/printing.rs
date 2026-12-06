@@ -1,0 +1,132 @@
+use super::*;
+
+#[test]
+fn a_struct_prints_its_name_and_its_members() {
+    assert_eq!(
+        run("struct P { var x: Int\n  var y: Int }\nlet p = P(x: 1, y: -2)\nprint(p)"),
+        "P(x: 1, y: -2)\n"
+    );
+}
+
+#[test]
+fn a_struct_member_prints_as_it_does_inside_an_array() {
+    assert_eq!(
+        run(
+            "struct P { var s: String\n  var c: Character\n  var b: Bool\n  var a: [String] }\nprint(P(s: \"a\", c: \"x\", b: true, a: [\"q\"]))"
+        ),
+        "P(s: \"a\", c: \"x\", b: true, a: [\"q\"])\n"
+    );
+}
+
+#[test]
+fn a_struct_inside_a_struct_prints_nested() {
+    assert_eq!(
+        run(
+            "struct I { var a: Int }\nstruct O { var i: I\n  var t: (Int, String) }\nprint(O(i: I(a: 1), t: (2, \"z\")))"
+        ),
+        "O(i: I(a: 1), t: (2, \"z\"))\n"
+    );
+}
+
+#[test]
+fn a_struct_without_members_prints_empty_parentheses() {
+    assert_eq!(run("struct E {}\nprint(E())"), "E()\n");
+}
+
+#[test]
+fn an_enum_member_prints_its_case_name() {
+    assert_eq!(
+        run("enum C { case red, blue }\nstruct S { var c: C }\nprint(S(c: .blue))"),
+        "S(c: blue)\n"
+    );
+}
+
+#[test]
+fn a_generic_struct_prints_its_type_arguments() {
+    assert_eq!(
+        run("struct B<T> { var v: T }\nprint(B(v: 3))\nprint(B(v: \"s\"))"),
+        "B<Int>(v: 3)\nB<String>(v: \"s\")\n"
+    );
+}
+
+#[test]
+fn structs_print_inside_arrays_and_interpolations() {
+    assert_eq!(
+        run(
+            "struct P { var x: Int }\nlet a = [P(x: 1), P(x: 2)]\nprint(a)\nprint(\"p=\\(P(x: 3))\")\nprint(P(x: 4), P(x: 5))"
+        ),
+        "[P(x: 1), P(x: 2)]\np=P(x: 3)\nP(x: 4) P(x: 5)\n"
+    );
+}
+
+#[test]
+fn a_struct_that_declares_a_description_without_the_protocol_prints_its_members() {
+    assert_eq!(
+        run("struct P { var x: Int\n  var description: String { return \"p\" } }\nprint(P(x: 1))"),
+        "P(x: 1)\n"
+    );
+}
+
+#[test]
+fn a_custom_description_still_wins_over_the_default() {
+    assert_eq!(
+        run(
+            "struct P: CustomStringConvertible { var x: Int\n  var description: String { return \"p\" } }\nstruct Q { var p: P }\nprint(P(x: 1))\nprint(Q(p: P(x: 2)))"
+        ),
+        "p\nQ(p: p)\n"
+    );
+}
+
+#[test]
+fn an_optional_prints_its_wrapped_value_or_nil() {
+    assert_eq!(
+        run(
+            "struct S { var a: Int?\n  var b: String? }\nprint(S(a: 5, b: nil))\nlet o: Int? = 7\nprint(o)\nlet n: Int? = nil\nprint(n)\nlet s: String? = \"q\"\nprint(s)"
+        ),
+        "S(a: Optional(5), b: nil)\nOptional(7)\nnil\nOptional(\"q\")\n"
+    );
+}
+
+#[test]
+fn a_class_instance_prints_its_qualified_name() {
+    assert_eq!(
+        run(
+            "class C { var x: Int\n  init() { x = 1 } }\nclass D: C {}\nstruct S { var c: C }\nprint(C())\nprint(D())\nprint(S(c: D()))"
+        ),
+        "main.C\nmain.D\nS(c: main.D)\n"
+    );
+}
+
+#[test]
+fn printing_a_temporary_instance_releases_it_once() {
+    assert_eq!(
+        run("class T { deinit { print(\"gone\") } }\nprint(T())\nprint(\"after\")"),
+        "main.T\ngone\nafter\n"
+    );
+}
+
+#[test]
+fn a_generic_class_prints_its_type_arguments() {
+    assert_eq!(
+        run("class G<T> { var v: T?\n  init() { v = nil } }\nprint(G<Int>())"),
+        "main.G<Int>\n"
+    );
+}
+
+#[test]
+fn a_struct_holding_an_instance_prints_inside_an_array() {
+    assert_eq!(
+        run("class C {}\nstruct S { var c: C }\nlet c = C()\nlet s = S(c: c)\nprint([s])"),
+        "[S(c: main.C)]\n"
+    );
+}
+
+#[test]
+fn string_describing_shows_a_value_the_way_print_does() {
+    assert_eq!(
+        run(
+            "struct P { var x: Int }\nlet s = String(describing: P(x: 1))\nprint(s.count)\nprint(s)"
+        ),
+        "7\nP(x: 1)\n"
+    );
+}

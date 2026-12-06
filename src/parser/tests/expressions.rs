@@ -528,7 +528,7 @@ fn an_interpolated_string_is_a_concatenation_of_text_and_string_conversions() {
     let conversion = |inner: Expr| {
         ex(ExprKind::Call {
             callee: "String".to_string(),
-            args: vec![Arg::new(None, inner)],
+            args: vec![Arg::new(Some("describing".to_string()), inner)],
         })
     };
     assert_eq!(

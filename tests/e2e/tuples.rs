@@ -319,7 +319,7 @@ fn a_tuple_is_printed_and_converted_to_a_string_like_swift_does() {
 #[test]
 fn a_tuple_that_holds_an_unprintable_value_is_rejected() {
     assert!(
-        build_error("class C {}\nfunc main() {\n  print((1, C()))\n}")
+        build_error("enum E { case a(Int) }\nfunc main() {\n  print((1, E.a(1)))\n}")
             .contains("cannot print a tuple that holds")
     );
 }
