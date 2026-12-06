@@ -15,6 +15,9 @@ impl<'a> FnCx<'a> {
             let held = self.value(value)?;
             return Ok(TStmt::Eval(held));
         }
+        if let ExprKind::Unwrap(inner) = target.kind() {
+            return self.unwrap_assign(line, inner, op, value);
+        }
         if let ExprKind::Member { base, name } = target.kind()
             && self.is_super(base)
         {
@@ -51,6 +54,11 @@ impl<'a> FnCx<'a> {
                 }
                 self.update(line, base, &Update::Element { index, op, value })
             }
+            ExprKind::OptionalChain { subject, link }
+                if matches!(link.kind(), ExprKind::ChainValue) =>
+            {
+                self.present_assign(line, subject, op, value)
+            }
             ExprKind::OptionalChain { subject, link } => {
                 match self.chain_update(line, subject, link, ChainKind::Assign { op, value })? {
                     Some(stmt) => Ok(stmt),
@@ -80,6 +88,73 @@ impl<'a> FnCx<'a> {
                 line,
                 "the left side of an assignment must be assignable",
             )),
+        }
+    }
+
+    #[inline(never)]
+    fn present_assign(
+        &mut self,
+        line: u32,
+        subject: &Expr,
+        op: Option<BinOp>,
+        value: &Expr,
+    ) -> CResult<TStmt> {
+        let present = Expr::new(
+            line,
+            ExprKind::Binary {
+                op: BinOp::Ne,
+                lhs: Box::new(subject.clone()),
+                rhs: Box::new(Expr::new(line, ExprKind::Nil)),
+            },
+        );
+        let cond = self.value(&present)?;
+        let store = match op {
+            Some(op) => {
+                let combined = Expr::new(
+                    line,
+                    ExprKind::Binary {
+                        op,
+                        lhs: Box::new(Expr::new(line, ExprKind::Unwrap(Box::new(subject.clone())))),
+                        rhs: Box::new(value.clone()),
+                    },
+                );
+                self.assign(line, subject, None, &combined)?
+            }
+            None => self.assign(line, subject, None, value)?,
+        };
+        Ok(TStmt::If {
+            cond,
+            then_body: vec![store],
+            else_body: Vec::new(),
+        })
+    }
+
+    #[inline(never)]
+    fn unwrap_assign(
+        &mut self,
+        line: u32,
+        inner: &Expr,
+        op: Option<BinOp>,
+        value: &Expr,
+    ) -> CResult<TStmt> {
+        let unwrapped = Expr::new(line, ExprKind::Unwrap(Box::new(inner.clone())));
+        match op {
+            Some(op) => {
+                let combined = Expr::new(
+                    line,
+                    ExprKind::Binary {
+                        op,
+                        lhs: Box::new(unwrapped),
+                        rhs: Box::new(value.clone()),
+                    },
+                );
+                self.assign(line, inner, None, &combined)
+            }
+            None => {
+                let check = TStmt::Eval(self.value(&unwrapped)?);
+                let store = self.assign(line, inner, None, value)?;
+                Ok(TStmt::Block(vec![check, store]))
+            }
         }
     }
 

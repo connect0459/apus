@@ -321,6 +321,15 @@ pub(super) fn inferred_aliases(
                         bound
                     })
             });
+            let binding = binding.or_else(|| {
+                protocol.associated_default(item).map(|default| {
+                    if default.name() == "Self" && default.args().is_empty() {
+                        TypeRef::new(owner.to_string(), Vec::new())
+                    } else {
+                        default.clone()
+                    }
+                })
+            });
             if let Some(binding) = binding {
                 found.push((item.clone(), with_own_parameters(&binding, owner, generics)));
             }

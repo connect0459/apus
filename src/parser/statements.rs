@@ -446,6 +446,7 @@ impl Parser<'_> {
                 | ExprKind::Index { .. }
                 | ExprKind::IndexDefault { .. }
                 | ExprKind::OptionalChain { .. }
+                | ExprKind::Unwrap(_)
                 | ExprKind::Tuple(..)
         ) {
             return self

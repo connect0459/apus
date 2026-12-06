@@ -39,6 +39,20 @@ impl Parser<'_> {
                         link: Box::new(link?),
                     },
                 ));
+            } else if self.is_punct("?")
+                && matches!(
+                    self.tokens.get(self.pos + 1).map(Spanned::token),
+                    Some(Token::Punct(p)) if ASSIGN_OPS.iter().any(|(text, _)| text == p)
+                )
+            {
+                self.pos += 1;
+                return Ok(Expr::new(
+                    line,
+                    ExprKind::OptionalChain {
+                        subject: Box::new(expr),
+                        link: Box::new(Expr::new(line, ExprKind::ChainValue)),
+                    },
+                ));
             } else if self.eat_punct(".") {
                 let name = if self.eat_keyword("init") {
                     "init".to_string()

@@ -7,6 +7,7 @@ pub struct ProtocolDecl {
     requirements: Vec<FuncDecl>,
     associated: Vec<String>,
     associated_bounds: Vec<Vec<String>>,
+    associated_defaults: Vec<Option<TypeRef>>,
     inherited: Vec<String>,
     class_only: bool,
 }
@@ -19,6 +20,7 @@ impl ProtocolDecl {
             requirements,
             associated: Vec::new(),
             associated_bounds: Vec::new(),
+            associated_defaults: Vec::new(),
             inherited: Vec::new(),
             class_only: false,
         }
@@ -27,6 +29,16 @@ impl ProtocolDecl {
     pub fn with_associated_bounds(mut self, bounds: Vec<Vec<String>>) -> Self {
         self.associated_bounds = bounds;
         self
+    }
+
+    pub fn with_associated_defaults(mut self, defaults: Vec<Option<TypeRef>>) -> Self {
+        self.associated_defaults = defaults;
+        self
+    }
+
+    pub fn associated_default(&self, item: &str) -> Option<&TypeRef> {
+        let index = self.associated.iter().position(|a| a == item)?;
+        self.associated_defaults.get(index)?.as_ref()
     }
 
     pub fn associated_bounds(&self) -> &[Vec<String>] {

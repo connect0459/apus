@@ -36,6 +36,7 @@ impl Parser<'_> {
         let mut requirements = Vec::new();
         let mut associated: Vec<String> = Vec::new();
         let mut associated_bounds: Vec<Vec<String>> = Vec::new();
+        let mut associated_defaults: Vec<Option<TypeRef>> = Vec::new();
         loop {
             while self.eat_punct(";") {}
             if self.eat_punct("}") {
@@ -55,6 +56,11 @@ impl Parser<'_> {
                     }
                 }
                 associated_bounds.push(bound);
+                associated_defaults.push(if self.eat_punct("=") {
+                    Some(self.type_ref()?)
+                } else {
+                    None
+                });
                 self.end_of_statement()?;
                 continue;
             }
@@ -106,6 +112,7 @@ impl Parser<'_> {
         Ok(ProtocolDecl::new(line, name, requirements)
             .with_associated(associated)
             .with_associated_bounds(associated_bounds)
+            .with_associated_defaults(associated_defaults)
             .with_inherited(inherited, class_only))
     }
 

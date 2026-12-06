@@ -735,6 +735,26 @@ fn an_associated_type_is_inferred_from_a_method_result() {
 }
 
 #[test]
+fn an_associated_type_without_a_binding_takes_its_default() {
+    assert_eq!(
+        run(
+            "protocol Source {\n  associatedtype Item = Int\n  func make() -> Item\n}\nstruct Plain: Source {\n  func make() -> Int { return 5 }\n}\nfunc pull<S: Source>(_ s: S) -> S.Item {\n  return s.make()\n}\nprint(pull(Plain()))"
+        ),
+        "5\n"
+    );
+}
+
+#[test]
+fn a_default_of_self_names_the_conforming_type() {
+    assert_eq!(
+        run(
+            "protocol Node {\n  associatedtype Link = Self\n  func link() -> Link\n}\nstruct Leaf: Node {\n  var v: Int\n  func link() -> Leaf { return self }\n}\nfunc follow<N: Node>(_ n: N) -> N.Link {\n  return n.link()\n}\nprint(follow(Leaf(v: 3)).v)"
+        ),
+        "3\n"
+    );
+}
+
+#[test]
 fn an_associated_type_is_inferred_from_a_parameter_and_a_nested_type() {
     assert_eq!(
         run(

@@ -753,3 +753,34 @@ fn optionals_of_unequatable_types_cannot_be_compared() {
     let unconstrained = "func f<T>(_ a: T?, _ b: T?) -> Bool { return a == b }\nfunc main() { }";
     assert!(!build_error(unconstrained).is_empty());
 }
+
+#[test]
+fn a_force_unwrapped_variable_can_be_assigned_and_updated() {
+    assert_eq!(
+        main_printing("var x: Int? = 0\nx! = 2\nprint(x!)\nx! += 1\nprint(x!)"),
+        "2\n3\n"
+    );
+}
+
+#[test]
+fn assigning_through_a_force_unwrap_of_nil_traps() {
+    run_expecting_a_crash("func main() {\n  var x: Int? = nil\n  x! = 2\n}");
+}
+
+#[test]
+fn an_implicitly_unwrapped_type_is_an_optional() {
+    assert_eq!(
+        main_printing("var x: Int! = 4\nprint(x!)\nx = nil\nprint(x == nil)"),
+        "4\ntrue\n"
+    );
+}
+
+#[test]
+fn a_question_mark_before_an_assignment_operator_updates_a_value_that_is_there() {
+    assert_eq!(
+        main_printing(
+            "func four() -> Int { print(\"four\"); return 4 }\nvar y: Int? = 1\ny? += four()\nprint(y!)\nvar n: Int? = nil\nn? += four()\nprint(n == nil)"
+        ),
+        "four\n5\ntrue\n"
+    );
+}

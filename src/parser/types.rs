@@ -114,7 +114,7 @@ impl Parser<'_> {
             }
             let wraps = if self.eat_punct("??") {
                 2
-            } else if self.eat_punct("?") {
+            } else if self.eat_punct("?") || self.eat_punct("!") {
                 1
             } else {
                 break;
