@@ -218,6 +218,7 @@ fn expression(expr: &Expr, found: &mut Vec<String>) {
         | ExprKind::InOut(inner)
         | ExprKind::Unary { expr: inner, .. }
         | ExprKind::Cast { expr: inner, .. }
+        | ExprKind::Coerce { expr: inner, .. }
         | ExprKind::Member { base: inner, .. } => expression(inner, found),
         ExprKind::Coalesce { lhs, rhs } | ExprKind::Binary { lhs, rhs, .. } => {
             expression(lhs, found);

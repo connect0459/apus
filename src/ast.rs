@@ -1264,6 +1264,7 @@ fn depth_of(kind: &ExprKind) -> u32 {
         | ExprKind::InOut(expr)
         | ExprKind::Unary { expr, .. }
         | ExprKind::Cast { expr, .. }
+        | ExprKind::Coerce { expr, .. }
         | ExprKind::Member { base: expr, .. } => expr.depth,
         ExprKind::Ternary {
             cond,
@@ -1448,6 +1449,10 @@ pub enum ExprKind {
         ty: TypeRef,
         forced: bool,
         checked: bool,
+    },
+    Coerce {
+        expr: Box<Expr>,
+        ty: TypeRef,
     },
     OptionalChain {
         subject: Box<Expr>,

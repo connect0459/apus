@@ -9664,3 +9664,27 @@ fn the_metatype_of_a_protocol_without_a_matching_initializer_cannot_build_a_valu
     );
     assert!(message.contains("initializer"), "{message}");
 }
+
+#[test]
+fn a_plain_as_gives_an_expression_the_named_type() {
+    assert_eq!(
+        run(
+            "protocol Shape {\n  func area() -> Int\n}\nstruct Sq: Shape {\n  func area() -> Int { return 4 }\n}\nclass Base {\n}\nclass Derived: Base {\n}\nlet a = 3 as Int\nlet o = 5 as Int?\nlet s = Sq() as Shape\nlet b = Derived() as Base\nlet t = X.self as X.Type\nlet n = (1, 2) as (Int, Int)\nprint(a)\nprint(o!)\nprint(s.area())\nprint(b is Derived)\nprint(t)\nprint(n.1)\nstruct X {\n}"
+        ),
+        "3\n5\n4\ntrue\nX\n2\n"
+    );
+}
+
+#[test]
+fn a_plain_as_rejects_a_type_the_expression_does_not_convert_to() {
+    let message = build_error("func main() {\n  let s = 1 as String\n}");
+    assert!(message.contains("String"), "{message}");
+}
+
+#[test]
+fn a_plain_as_lets_a_literal_take_the_named_type() {
+    assert_eq!(
+        run("let xs = [] as [Int]\nprint(xs.count)\nprint(nil as Int? == nil)"),
+        "0\ntrue\n"
+    );
+}

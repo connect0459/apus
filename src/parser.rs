@@ -2070,7 +2070,16 @@ impl Parser<'_> {
                 } else if self.eat_punct("!") {
                     (true, true)
                 } else {
-                    return self.fail("expected '?' or '!' after 'as'");
+                    let ty = self.type_ref()?;
+                    lhs = Expr::new(
+                        line,
+                        ExprKind::Coerce {
+                            expr: Box::new(lhs),
+                            ty,
+                        },
+                    );
+                    self.check_depth(lhs.depth())?;
+                    continue;
                 }
             } else {
                 break;
@@ -3292,8 +3301,12 @@ mod tests {
     }
 
     #[test]
-    fn as_needs_a_question_mark_or_an_exclamation_mark() {
-        assert!(try_parse("func f() { let x = a as B }").is_err());
+    fn a_plain_as_coerces_to_a_type() {
+        let e = expr("a as [Int]");
+        let ExprKind::Coerce { ty, .. } = e.kind() else {
+            panic!("expected a coercion");
+        };
+        assert_eq!(ty.name(), "Array");
     }
 
     #[test]

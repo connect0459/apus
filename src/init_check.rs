@@ -628,7 +628,9 @@ impl Scan<'_> {
             ExprKind::OptionalChain { subject, link } => {
                 self.expr_uses_self(subject) || self.expr_uses_self(link)
             }
-            ExprKind::Cast { expr, .. } => self.expr_uses_self(expr),
+            ExprKind::Cast { expr, .. } | ExprKind::Coerce { expr, .. } => {
+                self.expr_uses_self(expr)
+            }
             ExprKind::ArrayLiteral(items) | ExprKind::Tuple(items, _) => {
                 items.iter().any(|e| self.expr_uses_self(e))
             }

@@ -3438,6 +3438,19 @@ impl<'a> FnCx<'a> {
         (condition, object)
     }
 
+    #[inline(never)]
+    fn coercion(&mut self, line: u32, expr: &Expr, ty: &TypeRef) -> CResult<TExpr> {
+        let target = self.sigs.resolve_type(ty, &self.scope, line)?;
+        self.expected = Some(target);
+        let value = self.value(expr)?;
+        let coerced = self.coerce(line, target, value)?;
+        if coerced.ty() == target {
+            Ok(coerced)
+        } else {
+            Ok(TExpr::Retag(Box::new(coerced), target))
+        }
+    }
+
     fn cast(
         &mut self,
         line: u32,
@@ -11752,6 +11765,7 @@ impl<'a> FnCx<'a> {
                 forced,
                 checked,
             } => self.cast(line, expr, ty, *forced, *checked),
+            ExprKind::Coerce { expr, ty } => self.coercion(line, expr, ty),
             ExprKind::OptionalChain { subject, link } => {
                 let (held, value, payload) = self.optional_chain(line, subject)?;
                 let condition = Self::is_some(held, value);
