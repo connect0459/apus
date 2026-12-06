@@ -144,7 +144,8 @@
     - [x] a value of a generic type, such as `X<Int>.self`, stored in `Any` (see the generic Any decision)
     - [x] `catch .case(let x) as T where cond`, `where` on `catch let e as T` and `catch is T`, trailing commas in array and dictionary literals, and `try` at the top level (see the catch where decision)
     - [x] `String.Index`: `startIndex`, `endIndex`, `index(after:)`, `index(before:)`, `index(_:offsetBy:)`, `distance(from:to:)`, comparison, subscripts and slices by index, and `firstIndex(of:)` returning an index (see the string index decision)
-    - [ ] the next round, from the survey of the first errors: printing an array (`wildcard_dispatch_on_catch`), `expected '{'` (5 tests), `unknown type '_'` (4 tests); key paths are postponed until a test needs them (the one applicable test, `external_key_path_ref`, also needs `Collection`, ranges and `bitWidth`)
+    - [x] printing an array, also inside a tuple, among several `print` items and as a variadic parameter (see the array text decision)
+    - [ ] the next round, from the survey of the first errors: `expected '{'` (5 tests), `unknown type '_'` (4 tests); key paths are postponed until a test needs them (the one applicable test, `external_key_path_ref`, also needs `Collection`, ranges and `bitWidth`)
   - [ ] M12d: diagnostics tests (`-verify`, `expected-error`), after a `check` command exists
 
 ### Plan for M12
@@ -1317,3 +1318,13 @@ After M12b, 57 of the 62 applicable tests fail to build. The line of the first e
 **Decision.** The last, chosen with the user. `String.Index` is a built-in struct (`STRING_INDEX_DEF`, registered after `$Meta`, so the definition numbers of user types shift by one) with one `Int` member. `startIndex` is the offset 0 and `endIndex` the scalar count. `index(after:)`, `index(before:)`, `index(_:offsetBy:)` and `distance(from:to:)` are arithmetic on the member. `<`, `>`, `<=` and `>=` compare the members, and `==` and `!=` are the ordinary struct equality. A string subscript and a slice take an index or an `Int` for each bound (`string_offset`), and `firstIndex(of:)` returns `String.Index?`.
 
 **Consequences.** An index is not an `Int`: `let n: Int = s.startIndex` is rejected. The `Int` subscript stays as an extension of the dialect, so `s[3]` is accepted where Swift rejects it. An index carries no check against the string it came from, and `index(after:)` past the end is caught only when the index is used (the subscript traps). A subscript still costs a scan from the start, since the offset counts scalars. `wildcard_dispatch_on_catch` now stops at printing an array (`print(name)` for a variadic `String...`), so the harness stays at 20 of 62.
+
+### An array is printed by a synthesized function over its element text (2026-12-06)
+
+**Problem.** `print(names)` for a `String...` parameter stopped with "cannot print a value of type [String]", and an expression cannot contain the loop that builds the text.
+
+**Options.** A function in the library source (needs a closure per element type, and a source added to every program that prints); a synthesized function per array type, as for `$joined` and `$contains`.
+
+**Decision.** The second. `$arrayText` is created by `mono` for each array type (`array_text_function`): it builds `[` then the elements separated by `, ` then `]`. An element is shown as `print` shows it inside a tuple: a `String` or a `Character` in double quotes, an `Int`, a `Bool` and an enum without payloads plainly, a tuple or an array through the same conversion, so `[[1, 2], [3]]` and `[(1, "p")]` work. `text_of` converts an array, so `print`, `print` with several items and the elements of a tuple accept it.
+
+**Consequences.** Strings are not escaped (Swift prints `"a\"b"` for `a"b`). An array of optionals, structs, classes, dictionaries or sets cannot be printed yet, and neither can a dictionary or a set itself. The harness is at 21 of 62 with `wildcard_dispatch_on_catch`.
