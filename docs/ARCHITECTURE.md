@@ -44,6 +44,15 @@ All stages exist. `codegen` is split into `compile_function`, which turns one ty
 
 **`driver`** wires the stages together and reports errors with their line. `src/main.rs` is the command line on top of it.
 
+## Module Layout
+
+A layer is a module, and a layer that outgrows one file becomes `<layer>.rs` plus a `<layer>/` directory (the same shape as `codegen.rs` and `codegen/table.rs`). The parent file keeps the layer's types and public API and re-exports what callers used to import, so splitting a layer never changes a `use` outside it. A file stays between 500 and 1000 lines where the code allows.
+
+- Behavior that belongs to one type is split by responsibility into several `impl` blocks, one per submodule: `FnCx` in `check/`, `Signatures` in `sigs/`, `Parser` in `parser/` and `Emitter` in `codegen/`. A submodule sees the private fields of its parent, and a method called from a sibling module is `pub(super)`.
+- Free functions are grouped by concern in the same way: `items/` (operator renaming, nested type hoisting, members, statics, subscripts, accessors), `check/` (synthesized functions such as equality, hashing and the higher-order members) and `ast/` and `tir/` (declarations, statements, expressions, operation tables, rewriter).
+- Unit tests sit in `<layer>/tests.rs` or `<layer>/tests/<theme>.rs`, and the end-to-end suite is `tests/e2e/<theme>.rs` with the shared helpers in `tests/e2e/main.rs`.
+- The layer rule is unchanged: modules of one layer may depend on each other freely, and no module depends on a later layer.
+
 ## Invariants
 
 - An item's hash depends only on its normalized tokens. Whitespace, comments and line shifts never change it, except that a `?` with whitespace on both sides is a different token (the ternary mark) from one without.
