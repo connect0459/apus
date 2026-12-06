@@ -2296,7 +2296,7 @@ impl Signatures {
     }
 
     fn register_func(&mut self, func: &FuncDecl) -> CResult<()> {
-        if func.name() == PRINT || func.name() == FATAL_ERROR {
+        if func.name() == FATAL_ERROR {
             return Err(CheckError::at(
                 func.line(),
                 format!("'{}' is a reserved function name", func.name()),

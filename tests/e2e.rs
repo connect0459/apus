@@ -4693,6 +4693,12 @@ fn a_character_can_be_made_from_a_value_or_a_one_character_string() {
 }
 
 #[test]
+fn a_function_named_print_takes_the_calls_it_accepts_and_leaves_the_rest_to_the_builtin() {
+    let source = "struct S { var a: Int }\nclass C { var b = 2 }\nfunc print(_ s: S) {\n  print(\"S(a=\\(s.a))\")\n}\nfunc print(_ c: C) {\n  print(\"C(b=\\(c.b))\")\n}\nprint(S(a: 1))\nprint(C())\nprint(7)\nprint(\"x\", 8)";
+    assert_eq!(run(source), "S(a=1)\nC(b=2)\n7\nx 8\n");
+}
+
+#[test]
 fn a_unicode_scalar_is_another_name_of_a_character() {
     let source = "struct P { var c: UnicodeScalar\n  init(_ x: UnicodeScalar) { c = x } }\nfunc next(_ x: UnicodeScalar) -> Character { return x }\nfunc main() {\n  let p = P(\"a\")\n  var t: (Int, UnicodeScalar) = (1, \"b\")\n  t.1 = p.c\n  print(t.1)\n  print(next(\"z\"))\n}";
     assert_eq!(run(source), "a\nz\n");

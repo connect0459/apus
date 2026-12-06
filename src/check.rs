@@ -10634,7 +10634,14 @@ impl<'a> FnCx<'a> {
             ));
         };
         if callee == PRINT {
-            return self.print(expr.line(), args);
+            if self.sigs.func(PRINT).is_none() && self.sigs.overloads(PRINT).is_empty() {
+                return self.print(expr.line(), args);
+            }
+            let attempt = self.with_inout_writes(|cx| cx.call(expr.line(), callee, args, None));
+            return match attempt {
+                Ok(call) => Ok(TStmt::Eval(self.unwrap_thrown(expr.line(), call)?)),
+                Err(own) => self.print(expr.line(), args).map_err(|_| own),
+            };
         }
         if callee == FATAL_ERROR {
             return Self::fatal_error(expr.line(), args);
