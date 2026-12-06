@@ -252,6 +252,7 @@ fn substitute_type(tr: &TypeRef, generics: &[String], args: &[TypeRef]) -> TypeR
 }
 
 pub const CONTEXT_MARK: &str = "$owner:";
+pub const SELF_MARK: &str = "$self:";
 pub const ANY: &str = "Any";
 pub const ANY_OBJECT: &str = "AnyObject";
 pub const ERROR: &str = "Error";
@@ -1461,6 +1462,9 @@ impl Signatures {
             format!("{CONTEXT_MARK}{}", context.replace('.', "$")),
             Ty::Void,
         ));
+        if let Some(owner) = owner {
+            scope.push((format!("{SELF_MARK}{}", owner.replace('.', "$")), Ty::Void));
+        }
         for (index, ty) in fixed {
             if let Some(entry) = scope.iter_mut().find(|(name, _)| *name == generics[*index]) {
                 entry.1 = *ty;
@@ -3200,12 +3204,16 @@ impl Signatures {
             return resolved;
         }
         if let Some(def) = self.struct_def_ids.get(name).copied() {
+            let own = self.own_parameters(tr, name, self.struct_defs[def].generics(), scope);
+            let tr = own.as_ref().unwrap_or(tr);
             let args =
                 self.resolve_args(tr, self.struct_defs[def].generics().len(), scope, line)?;
             let id = self.instantiate_struct(def, args, scope, line)?;
             return Ok(self.struct_ty(def, id));
         }
         if let Some(def) = self.enum_def_ids.get(name).copied() {
+            let own = self.own_parameters(tr, name, self.enum_defs[def].generics(), scope);
+            let tr = own.as_ref().unwrap_or(tr);
             let args = self.resolve_args(tr, self.enum_defs[def].generics().len(), scope, line)?;
             let id = self.instantiate_enum(def, args, scope, line)?;
             return Ok(self.enum_ty(id));
@@ -3220,6 +3228,28 @@ impl Signatures {
             }
         }
         Err(CheckError::at(line, format!("unknown type '{name}'")))
+    }
+
+    fn own_parameters(
+        &self,
+        tr: &TypeRef,
+        name: &str,
+        generics: &[String],
+        scope: &Scope,
+    ) -> Option<TypeRef> {
+        let inside = scope
+            .iter()
+            .any(|(entry, _)| entry.strip_prefix(SELF_MARK) == Some(name));
+        let bound = generics
+            .iter()
+            .all(|g| scope.iter().any(|(entry, _)| entry == g));
+        (tr.args().is_empty() && !generics.is_empty() && inside && bound).then(|| {
+            let args = generics
+                .iter()
+                .map(|g| TypeRef::new(g.clone(), Vec::new()))
+                .collect();
+            TypeRef::new(tr.name().to_string(), args)
+        })
     }
 
     fn reject_args(&self, args_given: bool, name: &str, line: u32) -> CResult<()> {

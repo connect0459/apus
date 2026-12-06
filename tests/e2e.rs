@@ -9688,3 +9688,13 @@ fn a_plain_as_lets_a_literal_take_the_named_type() {
         "0\ntrue\n"
     );
 }
+
+#[test]
+fn a_generic_type_named_without_arguments_inside_its_own_body_takes_its_own_parameters() {
+    assert_eq!(
+        run(
+            "struct Box<T> {\n  var v: T\n  func same(_ other: Box) -> Bool { return true }\n  func first() -> Box { return self }\n}\nenum Opt<T> {\n  case some(T)\n  case none\n  func me() -> Opt { return self }\n}\nlet b = Box<Int>(v: 7)\nprint(b.first().v)\nprint(b.same(Box<Int>(v: 1)))\nswitch Opt<Int>.some(3).me() {\ncase .some(let n): print(n)\ncase .none: print(0)\n}"
+        ),
+        "7\ntrue\n3\n"
+    );
+}
