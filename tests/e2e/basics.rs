@@ -1,0 +1,467 @@
+use super::*;
+
+#[test]
+fn arithmetic_follows_operator_precedence() {
+    assert_eq!(
+        main_printing("print(1 + 2 * 3)\nprint((1 + 2) * 3)\nprint(7 - 2 - 1)"),
+        "7\n9\n4\n"
+    );
+}
+
+#[test]
+fn division_and_remainder_truncate_toward_zero() {
+    assert_eq!(
+        main_printing("print(7 / 2)\nprint(-7 / 2)\nprint(7 % 3)\nprint(-7 % 3)"),
+        "3\n-3\n1\n-1\n"
+    );
+}
+
+#[test]
+fn unary_minus_negates_its_operand() {
+    assert_eq!(
+        main_printing("let a = 5\nprint(-a)\nprint(- -a)"),
+        "-5\n5\n"
+    );
+}
+
+#[test]
+fn variables_hold_values_and_compound_assignment_updates_them() {
+    assert_eq!(
+        main_printing("var s = 1\ns += 4\ns *= 3\ns -= 5\ns /= 2\ns %= 4\nprint(s)"),
+        "1\n"
+    );
+}
+
+#[test]
+fn if_else_runs_only_the_branch_whose_condition_holds() {
+    assert_eq!(
+        main_printing(
+            "let a = 3\nif a > 5 { print(1) } else if a > 2 { print(2) } else { print(3) }\nif a == 3 { print(4) }"
+        ),
+        "2\n4\n"
+    );
+}
+
+#[test]
+fn while_repeats_until_its_condition_fails() {
+    assert_eq!(
+        main_printing("var i = 0\nvar s = 0\nwhile i < 5 { s += i\ni += 1 }\nprint(s)"),
+        "10\n"
+    );
+}
+
+#[test]
+fn for_over_a_half_open_range_excludes_the_upper_bound() {
+    assert_eq!(
+        main_printing("var s = 0\nfor k in 0..<5 { s += k }\nprint(s)"),
+        "10\n"
+    );
+}
+
+#[test]
+fn for_over_a_closed_range_includes_the_upper_bound() {
+    assert_eq!(
+        main_printing("var s = 0\nfor k in 1...3 { s += k }\nprint(s)"),
+        "6\n"
+    );
+}
+
+#[test]
+fn an_empty_range_runs_its_body_zero_times() {
+    assert_eq!(
+        main_printing("for k in 3..<3 { print(k) }\nfor k in 5...4 { print(k) }"),
+        ""
+    );
+}
+
+#[test]
+fn functions_take_labeled_and_unlabeled_arguments_and_return_values() {
+    let source = "func add(_ a: Int, to b: Int) -> Int { return a + b }\n\
+                  func main() { print(add(2, to: 3)) }";
+    assert_eq!(run(source), "5\n");
+}
+
+#[test]
+fn recursion_works() {
+    let source = "func fib(_ n: Int) -> Int {\n  if n < 2 { return n }\n  return fib(n - 1) + fib(n - 2)\n}\n\
+                  func main() { print(fib(15)) }";
+    assert_eq!(run(source), "610\n");
+}
+
+#[test]
+fn functions_may_be_used_before_they_are_declared() {
+    let source = "func main() { print(later()) }\nfunc later() -> Int { return 9 }";
+    assert_eq!(run(source), "9\n");
+}
+
+#[test]
+fn return_inside_a_loop_leaves_the_function() {
+    let source = "func first_over(_ limit: Int) -> Int {\n  var i = 0\n  while true {\n    if i * i > limit { return i }\n    i += 1\n  }\n  return 0\n}\n\
+                  func main() { print(first_over(50)) }";
+    assert_eq!(run(source), "8\n");
+}
+
+#[test]
+fn a_void_function_may_return_early() {
+    let source = "func show(_ n: Int) {\n  if n < 0 { return }\n  print(n)\n}\n\
+                  func main() { show(-1)\nshow(2) }";
+    assert_eq!(run(source), "2\n");
+}
+
+#[test]
+fn booleans_print_as_true_or_false() {
+    assert_eq!(
+        main_printing("print(true)\nprint(1 > 2)\nprint(!false)"),
+        "true\nfalse\ntrue\n"
+    );
+}
+
+#[test]
+fn comparisons_cover_all_six_operators() {
+    assert_eq!(
+        main_printing(
+            "print(1 < 2)\nprint(2 <= 2)\nprint(3 > 4)\nprint(4 >= 5)\nprint(5 == 5)\nprint(5 != 5)"
+        ),
+        "true\ntrue\nfalse\nfalse\ntrue\nfalse\n"
+    );
+}
+
+#[test]
+fn logical_operators_short_circuit() {
+    let source = "func boom() -> Bool { print(99)\nreturn true }\n\
+                  func main() {\n  print(false && boom())\n  print(true || boom())\n  print(true && boom())\n}";
+    assert_eq!(run(source), "false\ntrue\n99\ntrue\n");
+}
+
+#[test]
+fn integer_overflow_traps() {
+    run_expecting_a_crash("func main() {\n  var x = 9223372036854775807\n  x += 1\n  print(x)\n}");
+}
+
+#[test]
+fn multiplication_overflow_traps() {
+    run_expecting_a_crash("func main() {\n  let x = 4611686018427387904\n  print(x * 4)\n}");
+}
+
+#[test]
+fn division_by_zero_traps() {
+    run_expecting_a_crash("func main() {\n  let z = 0\n  print(1 / z)\n}");
+}
+
+#[test]
+fn negating_the_smallest_integer_traps() {
+    run_expecting_a_crash("func main() {\n  let m = -9223372036854775807 - 1\n  print(-m)\n}");
+}
+
+#[test]
+fn printing_a_string_literal_writes_it_followed_by_a_newline() {
+    assert_eq!(main_printing("print(\"hello\")"), "hello\n");
+}
+
+#[test]
+fn string_literals_keep_escapes_and_non_ascii_text() {
+    assert_eq!(
+        main_printing("print(\"a\\tb\")\nprint(\"こんにちは\")"),
+        "a\tb\nこんにちは\n"
+    );
+}
+
+#[test]
+fn strings_can_be_stored_passed_and_returned() {
+    let source = "func pick(_ flag: Bool, _ a: String, _ b: String) -> String {\n  if flag { return a }\n  return b\n}\n\
+                  func main() {\n  let s: String = \"first\"\n  print(pick(true, s, \"second\"))\n  print(pick(false, s, \"second\"))\n}";
+    assert_eq!(run(source), "first\nsecond\n");
+}
+
+#[test]
+fn identical_string_literals_in_different_functions_build_together() {
+    let source =
+        "func a() { print(\"same\") }\nfunc b() { print(\"same\") }\nfunc main() { a()\nb() }";
+    assert_eq!(run(source), "same\nsame\n");
+}
+
+pub(super) const POINT: &str = "struct P { var x: Int; var y: Int }\n";
+
+pub(super) fn with_point(rest: &str) -> String {
+    run(&format!("{POINT}{rest}"))
+}
+
+#[test]
+fn a_struct_is_built_with_its_memberwise_initializer_and_read_by_member() {
+    assert_eq!(
+        with_point("func main() {\n  let p = P(x: 1, y: 2)\n  print(p.x + p.y * 10)\n}"),
+        "21\n"
+    );
+}
+
+#[test]
+fn members_of_a_var_struct_can_be_assigned() {
+    assert_eq!(
+        with_point(
+            "func main() {\n  var p = P(x: 1, y: 2)\n  p.x = 5\n  p.y += 3\n  p.y *= 2\n  print(p.x)\n  print(p.y)\n}"
+        ),
+        "5\n10\n"
+    );
+}
+
+#[test]
+fn assigning_a_struct_copies_it() {
+    assert_eq!(
+        with_point(
+            "func main() {\n  var a = P(x: 1, y: 2)\n  var b = a\n  b.x = 9\n  print(a.x)\n  print(b.x)\n  a = b\n  b.x = 7\n  print(a.x)\n}"
+        ),
+        "1\n9\n9\n"
+    );
+}
+
+#[test]
+fn structs_are_passed_to_and_returned_from_functions() {
+    let source = "func swapped(_ p: P) -> P { return P(x: p.y, y: p.x) }\n\
+                  func main() {\n  let p = swapped(P(x: 1, y: 2))\n  print(p.x)\n  print(p.y)\n}";
+    assert_eq!(with_point(source), "2\n1\n");
+}
+
+#[test]
+fn a_struct_result_may_overwrite_the_variable_it_was_computed_from() {
+    let source = "func swapped(_ p: P) -> P { return P(x: p.y, y: p.x) }\n\
+                  func main() {\n  var p = P(x: 1, y: 2)\n  p = swapped(p)\n  print(p.x)\n  print(p.y)\n}";
+    assert_eq!(with_point(source), "2\n1\n");
+}
+
+#[test]
+fn a_member_of_a_call_result_can_be_read_directly() {
+    let source = "func make(_ n: Int) -> P { return P(x: n, y: n * 2) }\n\
+                  func main() { print(make(4).y) }";
+    assert_eq!(with_point(source), "8\n");
+}
+
+#[test]
+fn a_callee_does_not_change_the_callers_struct() {
+    let source = "func bump(_ p: P) -> P {\n  var q = p\n  q.x += 100\n  return q\n}\n\
+                  func main() {\n  let a = P(x: 1, y: 2)\n  let b = bump(a)\n  print(a.x)\n  print(b.x)\n}";
+    assert_eq!(with_point(source), "1\n101\n");
+}
+
+#[test]
+fn struct_members_may_be_booleans_and_strings() {
+    let source = "struct Item { var name: String; var on: Bool; var count: Int }\n\
+                  func main() {\n  let i = Item(name: \"pen\", on: true, count: 3)\n  print(i.name)\n  print(i.on)\n  print(i.count)\n}";
+    assert_eq!(run(source), "pen\ntrue\n3\n");
+}
+
+#[test]
+fn structs_may_be_created_inside_loops() {
+    let source = "func main() {\n  var s = 0\n  for k in 0..<4 {\n    let p = P(x: k, y: k * k)\n    s += p.x + p.y\n  }\n  print(s)\n}";
+    assert_eq!(with_point(source), "20\n");
+}
+
+#[test]
+fn struct_fields_use_overflow_checked_arithmetic() {
+    run_expecting_a_crash(&format!(
+        "{POINT}func main() {{\n  var p = P(x: 9223372036854775807, y: 0)\n  p.x += 1\n  print(p.x)\n}}"
+    ));
+}
+
+pub(super) const COLOR: &str = "enum Color { case red, green, blue }\n";
+
+pub(super) fn with_color(body: &str) -> String {
+    format!("{COLOR}{body}")
+}
+
+#[test]
+fn a_switch_runs_the_body_of_the_matching_case() {
+    let source = with_color(
+        "func name(_ c: Color) -> Int {\nswitch c {\ncase .red: return 1\ncase .green: return 2\ncase .blue: return 3\n}\n}\n\
+         func main() { print(name(Color.red))\nprint(name(Color.green))\nprint(name(Color.blue)) }",
+    );
+    assert_eq!(run(&source), "1\n2\n3\n");
+}
+
+#[test]
+fn a_case_with_several_patterns_and_a_default_both_match() {
+    let source = with_color(
+        "func warm(_ c: Color) -> Bool {\nswitch c {\ncase .red, .green: return true\ndefault: return false\n}\n}\n\
+         func main() { print(warm(Color.green))\nprint(warm(Color.blue)) }",
+    );
+    assert_eq!(run(&source), "true\nfalse\n");
+}
+
+#[test]
+fn a_switch_evaluates_its_subject_only_once() {
+    let source = with_color(
+        "func next() -> Color { print(9)\nreturn Color.green }\n\
+         func main() {\nswitch next() {\ncase .red: print(1)\ncase .green: print(2)\ncase .blue: print(3)\n}\n}",
+    );
+    assert_eq!(run(&source), "9\n2\n");
+}
+
+#[test]
+fn enum_values_are_stored_in_variables_and_compared() {
+    let source = with_color(
+        "func main() {\nvar c = Color.red\nprint(c == Color.red)\nc = Color.blue\nprint(c == Color.red)\nprint(c != Color.red)\n}",
+    );
+    assert_eq!(run(&source), "true\nfalse\ntrue\n");
+}
+
+#[test]
+fn an_enum_can_be_a_struct_field_and_a_parameter() {
+    let source = with_color(
+        "struct Pixel { var color: Color }\n\
+         func isBlue(_ p: Pixel) -> Bool { return p.color == Color.blue }\n\
+         func main() { var p = Pixel(color: Color.green)\nprint(isBlue(p))\np.color = Color.blue\nprint(isBlue(p)) }",
+    );
+    assert_eq!(run(&source), "false\ntrue\n");
+}
+
+#[test]
+fn a_non_exhaustive_switch_fails_the_build() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = with_color("func main() {\nswitch Color.red {\ncase .red: print(1)\n}\n}");
+    let err = build(&source, &dir.path().join("prog")).unwrap_err();
+    assert!(err.message().contains("exhaustive"), "{}", err.message());
+}
+
+pub(super) const SHAPE: &str = "enum Shape { case circle(Int), rect(Int, Int), label(String, Bool), empty }\n\
+    func describe(_ s: Shape) {\n\
+    switch s {\n\
+    case .circle(let r): print(r)\n\
+    case .rect(let w, let h): print(w * h)\n\
+    case .label(let text, let flag): print(text)\nprint(flag)\n\
+    case .empty: print(-1)\n\
+    }\n\
+    }\n";
+
+pub(super) fn with_shape(body: &str) -> String {
+    format!("{SHAPE}func main() {{\n{body}\n}}")
+}
+
+#[test]
+fn a_switch_binds_the_values_carried_by_the_matching_case() {
+    let source = with_shape(
+        "describe(Shape.circle(5))\ndescribe(Shape.rect(3, 4))\ndescribe(Shape.label(\"hi\", true))\ndescribe(Shape.empty)",
+    );
+    assert_eq!(run(&source), "5\n12\nhi\ntrue\n-1\n");
+}
+
+#[test]
+fn a_payload_enum_is_copied_by_value() {
+    let source = with_shape(
+        "var a = Shape.circle(1)\nlet b = a\na = Shape.circle(2)\ndescribe(b)\ndescribe(a)",
+    );
+    assert_eq!(run(&source), "1\n2\n");
+}
+
+#[test]
+fn a_payload_enum_can_be_returned_from_a_function() {
+    let source = format!(
+        "{SHAPE}func grow(_ s: Shape) -> Shape {{\nswitch s {{\ncase .circle(let r): return Shape.circle(r + 1)\ndefault: return s\n}}\n}}\n\
+         func main() {{ describe(grow(Shape.circle(9)))\ndescribe(grow(Shape.empty)) }}"
+    );
+    assert_eq!(run(&source), "10\n-1\n");
+}
+
+#[test]
+fn a_case_without_bindings_matches_whatever_it_carries() {
+    let source =
+        with_shape("switch Shape.rect(1, 2) {\ncase .rect: print(1)\ndefault: print(0)\n}");
+    assert_eq!(run(&source), "1\n");
+}
+
+#[test]
+fn a_payload_may_be_an_enum_without_values() {
+    let source = "enum Color { case red, green }\nenum Paint { case solid(Color), none }\n\
+        func main() {\nswitch Paint.solid(Color.green) {\ncase .solid(let c): print(c == Color.green)\ncase .none: print(false)\n}\n}";
+    assert_eq!(run(source), "true\n");
+}
+
+#[test]
+fn a_switch_with_a_default_handles_the_unlisted_payload_cases() {
+    let source = with_shape(
+        "switch Shape.label(\"a\", false) {\ncase .circle(let r): print(r)\ndefault: print(7)\n}",
+    );
+    assert_eq!(run(&source), "7\n");
+}
+
+#[test]
+fn a_generic_function_is_instantiated_for_each_type_it_is_called_with() {
+    let source = "func id<T>(_ x: T) -> T { return x }\n\
+        func main() { print(id(41) + 1)\nprint(id(true))\nprint(id(\"hi\")) }";
+    assert_eq!(run(source), "42\ntrue\nhi\n");
+}
+
+#[test]
+fn a_generic_function_may_take_several_parameters_and_return_one_of_them() {
+    let source = "func second<A, B>(_ a: A, _ b: B) -> B { return b }\n\
+        func main() { print(second(1, \"x\"))\nprint(second(\"y\", 2)) }";
+    assert_eq!(run(source), "x\n2\n");
+}
+
+#[test]
+fn a_generic_function_may_call_another_generic_function() {
+    let source = "func id<T>(_ x: T) -> T { return x }\n\
+        func twice<T>(_ x: T) -> T { return id(id(x)) }\n\
+        func main() { print(twice(7)) }";
+    assert_eq!(run(source), "7\n");
+}
+
+#[test]
+fn a_generic_function_may_copy_struct_values() {
+    let source = "struct P { var x: Int }\n\
+        func id<T>(_ v: T) -> T { let copy = v\nreturn copy }\n\
+        func main() { let p = id(P(x: 5))\nprint(p.x) }";
+    assert_eq!(run(source), "5\n");
+}
+
+#[test]
+fn a_recursive_generic_function_instantiates_once() {
+    let source = "func count<T>(_ x: T, _ n: Int) -> Int {\nif n == 0 { return 0 }\nreturn 1 + count(x, n - 1)\n}\n\
+        func main() { print(count(true, 4)) }";
+    assert_eq!(run(source), "4\n");
+}
+
+#[test]
+fn a_generic_struct_stores_values_of_its_type_argument() {
+    let source = "struct Box<T> { var value: T }\n\
+        func main() {\nvar a = Box(value: 3)\nvar b = Box(value: \"s\")\nprint(a.value)\nprint(b.value)\na.value = 4\nprint(a.value)\n}";
+    assert_eq!(run(source), "3\ns\n4\n");
+}
+
+#[test]
+fn a_generic_struct_can_be_named_with_explicit_type_arguments() {
+    let source = "struct Box<T> { var value: T }\n\
+        func unwrap(_ b: Box<Int>) -> Int { return b.value }\n\
+        func main() { let b: Box<Int> = Box<Int>(value: 9)\nprint(unwrap(b)) }";
+    assert_eq!(run(source), "9\n");
+}
+
+#[test]
+fn a_generic_function_can_take_and_build_a_generic_struct() {
+    let source = "struct Box<T> { var value: T }\n\
+        func wrap<T>(_ x: T) -> Box<T> { return Box(value: x) }\n\
+        func open<T>(_ b: Box<T>) -> T { return b.value }\n\
+        func main() { print(open(wrap(8)))\nprint(open(wrap(\"w\"))) }";
+    assert_eq!(run(source), "8\nw\n");
+}
+
+#[test]
+fn a_generic_enum_carries_a_value_of_its_type_argument() {
+    let source = "enum Maybe<T> { case some(T), none }\n\
+        func show(_ m: Maybe<Int>) {\nswitch m {\ncase .some(let v): print(v)\ncase .none: print(-1)\n}\n}\n\
+        func main() { show(Maybe.some(5))\nshow(Maybe<Int>.none) }";
+    assert_eq!(run(source), "5\n-1\n");
+}
+
+#[test]
+fn a_generic_function_can_switch_on_a_generic_enum() {
+    let source = "enum Maybe<T> { case some(T), none }\n\
+        func orElse<T>(_ m: Maybe<T>, _ fallback: T) -> T {\nswitch m {\ncase .some(let v): return v\ncase .none: return fallback\n}\n}\n\
+        func main() { print(orElse(Maybe.some(1), 0))\nprint(orElse(Maybe<String>.none, \"none\")) }";
+    assert_eq!(run(source), "1\nnone\n");
+}
+
+#[test]
+fn a_generic_enum_may_hold_a_pair_of_type_arguments() {
+    let source = "enum Either<L, R> { case left(L), right(R) }\n\
+        func main() {\nlet e: Either<Int, String> = Either.right(\"r\")\nswitch e {\ncase .left(let n): print(n)\ncase .right(let s): print(s)\n}\n}";
+    assert_eq!(run(source), "r\n");
+}

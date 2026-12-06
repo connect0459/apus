@@ -1,0 +1,174 @@
+use super::*;
+
+#[test]
+fn a_generic_class_may_extend_a_generic_class() {
+    let source = format!(
+        "{GENERIC_BASE}class Derived<T>: Base<T> {{\n  var extra: Int\n  func describe() -> Int {{ return extra * 10 }}\n}}\nfunc main() {{\n  let d = Derived<Int>(value: 3, extra: 4)\n  print(d.get())\n  print(d.value)\n  print(d.describe())\n  d.set(9)\n  print(d.get())\n  let s = Derived<String>(value: \"s\", extra: 1)\n  print(s.get())\n}}"
+    );
+    assert_eq!(run(&source), "3\n3\n40\n9\ns\n");
+}
+
+#[test]
+fn a_plain_class_may_extend_an_instance_of_a_generic_class() {
+    let source = format!(
+        "{GENERIC_BASE}class IntBox: Base<Int> {{\n  func doubled() -> Int {{ return get() * 2 }}\n}}\nfunc main() {{\n  let b = IntBox(value: 21)\n  print(b.doubled())\n  b.set(4)\n  print(b.doubled())\n  print(b.value + 1)\n}}"
+    );
+    assert_eq!(run(&source), "42\n8\n5\n");
+}
+
+#[test]
+fn a_subclass_may_add_type_parameters_or_fix_those_of_its_superclass() {
+    let source = format!(
+        "{GENERIC_BASE}class Pair<A, B>: Base<A> {{\n  var second: B\n  func other() -> B {{ return second }}\n}}\nclass Tagged<T>: Base<Int> {{\n  var tag: T\n}}\nfunc main() {{\n  let p = Pair<Int, String>(value: 1, second: \"two\")\n  print(p.get())\n  print(p.other())\n  let t = Tagged<Bool>(value: 5, tag: true)\n  print(t.get())\n  print(t.tag)\n}}"
+    );
+    assert_eq!(run(&source), "1\ntwo\n5\ntrue\n");
+}
+
+#[test]
+fn an_instance_of_a_generic_subclass_is_usable_as_its_superclass() {
+    let source = format!(
+        "{GENERIC_BASE}class Derived<T>: Base<T> {{\n  var extra: Int\n}}\nfunc first<T>(_ b: Base<T>) -> T {{ return b.get() }}\nfunc read(_ b: Base<Int>) -> Int {{ return b.get() + b.value }}\nfunc main() {{\n  let d = Derived<Int>(value: 3, extra: 0)\n  let up: Base<Int> = d\n  print(up.get())\n  print(read(d))\n  print(first(d))\n  let s = Derived<String>(value: \"x\", extra: 0)\n  print(first(s))\n}}"
+    );
+    assert_eq!(run(&source), "3\n6\n3\nx\n");
+}
+
+#[test]
+fn a_generic_subclass_initializer_calls_the_superclass_initializer() {
+    let source = "class Base<T> {\n  var value: T\n  init(value: T) { self.value = value }\n  func get() -> T { return value }\n}\nclass Derived<T>: Base<T> {\n  var extra: Int\n  init(v: T, extra: Int) {\n    self.extra = extra\n    super.init(value: v)\n  }\n  func both() -> T { return super.get() }\n}\nclass Fixed: Base<Int> {\n  init() { super.init(value: 7) }\n}\nfunc main() {\n  let d = Derived(v: \"q\", extra: 2)\n  print(d.both())\n  print(d.extra)\n  print(Fixed().get())\n}";
+    assert_eq!(run(source), "q\n2\n7\n");
+}
+
+#[test]
+fn members_of_a_generic_hierarchy_are_counted_and_released() {
+    let source = format!(
+        "{TRACKED}class Base<T> {{\n  var item: T\n}}\nclass Holder<T>: Base<T> {{\n  var extra: Tracked\n}}\nfunc main() {{\n  let h = Holder<Tracked>(item: Tracked(id: 1), extra: Tracked(id: 2))\n  print(h.item.id + h.extra.id)\n}}"
+    );
+    assert_eq!(run(&source), "3\n-1\n-2\n");
+}
+
+#[test]
+fn a_generic_class_cannot_inherit_from_a_struct_from_itself_or_with_the_wrong_arguments() {
+    let from_struct = "struct S<T> { var x: T }\nclass C<T>: S<T> { var y: T }\nfunc main() { }";
+    assert!(build_error(from_struct).contains("not a class"));
+    let itself = "class A<T>: A<T> { var x: T }\nfunc main() { }";
+    assert!(build_error(itself).contains("itself"));
+    let arity = "class A<T> { var x: T }\nclass B: A<Int, Bool> { var y: Int }\nfunc main() { }";
+    assert!(build_error(arity).contains("expects 1 type argument"));
+    let bare = "class A<T> { var x: T }\nclass B: A { var y: Int }\nfunc main() { }";
+    assert!(!build_error(bare).is_empty());
+}
+
+pub(super) const GENERIC_CHAIN: &str = "class Base<T> {\n  var value: T\n  func describe() -> Int { return 1 }\n  func get() -> T { return value }\n  func twice() -> Int { return describe() * 2 }\n}\n";
+
+#[test]
+fn a_plain_subclass_may_override_a_method_of_a_generic_superclass() {
+    let source = format!(
+        "{GENERIC_CHAIN}class IntBox: Base<Int> {{\n  override func describe() -> Int {{ return 2 }}\n}}\nfunc show(_ b: Base<Int>) {{\n  print(b.describe())\n  print(b.twice())\n}}\nfunc main() {{\n  show(Base<Int>(value: 0))\n  show(IntBox(value: 0))\n}}"
+    );
+    assert_eq!(run(&source), "1\n2\n2\n4\n");
+}
+
+#[test]
+fn a_generic_subclass_may_override_a_method_and_the_override_sees_its_type_parameter() {
+    let source = format!(
+        "{GENERIC_CHAIN}class Derived<T>: Base<T> {{\n  var fallback: T\n  override func get() -> T {{ return fallback }}\n  override func describe() -> Int {{ return super.describe() + 10 }}\n}}\nfunc read<T>(_ b: Base<T>) -> T {{ return b.get() }}\nfunc main() {{\n  let a: Base<String> = Derived<String>(value: \"v\", fallback: \"f\")\n  let b: Base<Int> = Derived<Int>(value: 1, fallback: 2)\n  let c: Base<Int> = Base<Int>(value: 3)\n  print(read(a))\n  print(read(b))\n  print(read(c))\n  print(a.describe())\n  print(b.twice())\n}}"
+    );
+    assert_eq!(run(&source), "f\n2\n3\n11\n22\n");
+}
+
+#[test]
+fn dispatch_through_a_generic_class_uses_the_class_of_the_object_whoever_created_it() {
+    let source = format!(
+        "{GENERIC_CHAIN}class A: Base<Int> {{\n  override func describe() -> Int {{ return 7 }}\n}}\nclass B<T>: Base<T> {{\n  override func describe() -> Int {{ return 8 }}\n}}\nfunc makeA() -> Base<Int> {{ return A(value: 0) }}\nfunc makeB() -> Base<Int> {{ return B<Int>(value: 0) }}\nfunc makeBase() -> Base<Int> {{ return Base<Int>(value: 0) }}\nfunc use(_ b: Base<Int>) -> Int {{ return b.describe() }}\nfunc main() {{\n  print(use(makeA()))\n  print(use(makeB()))\n  print(use(makeBase()))\n}}"
+    );
+    assert_eq!(run(&source), "7\n8\n1\n");
+}
+
+#[test]
+fn a_generic_hierarchy_of_several_levels_keeps_its_methods_in_one_table() {
+    let source = "class A<T> {\n  var v: T\n  func f() -> Int { return 1 }\n  func g() -> Int { return 10 }\n}\nclass B<T>: A<T> {\n  func h() -> Int { return 100 }\n  override func g() -> Int { return 20 }\n}\nclass C<T>: B<T> {\n  override func f() -> Int { return 2 }\n  override func h() -> Int { return 200 }\n  func k() -> Int { return 1000 }\n}\nfunc total(_ a: A<Int>) -> Int { return a.f() * 1 + a.g() }\nfunc more(_ b: B<Int>) -> Int { return b.h() + b.f() }\nfunc main() {\n  let c = C<Int>(v: 0)\n  let b = B<Int>(v: 0)\n  print(total(c))\n  print(total(b))\n  print(more(c))\n  print(more(b))\n  print(c.k())\n}";
+    assert_eq!(run(source), "22\n21\n202\n101\n1000\n");
+}
+
+#[test]
+fn a_protocol_requirement_is_dispatched_dynamically_on_a_generic_class_hierarchy() {
+    let source = format!(
+        "protocol Named {{\n  func describe() -> Int\n}}\n{GENERIC_CHAIN}class IntBox: Base<Int>, Named {{\n  override func describe() -> Int {{ return 5 }}\n}}\nfunc show<N: Named>(_ n: N) -> Int {{ return n.describe() }}\nfunc main() {{\n  print(show(IntBox(value: 0)))\n}}"
+    );
+    assert_eq!(run(&source), "5\n");
+}
+
+#[test]
+fn casts_work_on_a_hierarchy_that_includes_generic_classes() {
+    let source = format!(
+        "{GENERIC_CHAIN}class IntBox: Base<Int> {{ }}\nclass Wide<T>: Base<T> {{\n  var more: Int\n}}\nfunc main() {{\n  let a: Base<Int> = IntBox(value: 1)\n  let b: Base<Int> = Wide<Int>(value: 2, more: 9)\n  let c: Base<Int> = Base<Int>(value: 3)\n  print(a is IntBox)\n  print(b is IntBox)\n  print(b is Wide<Int>)\n  print(c is Wide<Int>)\n  print(a is Base<Int>)\n  if let w = b as? Wide<Int> {{ print(w.more) }}\n  if let w = a as? Wide<Int> {{ print(w.more) }} else {{ print(0) }}\n  let forced = b as! Wide<Int>\n  print(forced.more + 1)\n}}"
+    );
+    assert_eq!(run(&source), "true\nfalse\ntrue\nfalse\ntrue\n9\n0\n10\n");
+}
+
+#[test]
+fn an_instance_of_a_subclass_that_overrides_is_released_through_its_own_class() {
+    let source = format!(
+        "{TRACKED}class Base<T> {{\n  var item: T\n  func tag() -> Int {{ return 1 }}\n}}\nclass Sub: Base<Tracked> {{\n  var own: Tracked\n  override func tag() -> Int {{ return 2 }}\n}}\nfunc main() {{\n  let b: Base<Tracked> = Sub(item: Tracked(id: 1), own: Tracked(id: 2))\n  print(b.tag())\n}}"
+    );
+    assert_eq!(run(&source), "2\n-1\n-2\n");
+}
+
+#[test]
+fn an_override_must_keep_the_signature_with_the_type_arguments_of_the_superclass() {
+    let source = format!(
+        "{GENERIC_CHAIN}class IntBox: Base<Int> {{\n  override func get() -> Bool {{ return true }}\n}}\nfunc main() {{ }}"
+    );
+    assert!(build_error(&source).contains("signature"));
+}
+
+#[test]
+fn a_method_with_type_parameters_of_its_own_cannot_be_overridden() {
+    let source = "class Base {\n  func pick<U>(_ x: U) -> U { return x }\n}\nclass Sub: Base {\n  override func pick<U>(_ x: U) -> U { return x }\n}\nfunc main() { }";
+    assert!(build_error(source).contains("type parameters of its own"));
+}
+
+#[test]
+fn a_generic_class_may_declare_a_deinit() {
+    let source = "class Counted<T> {\n  var item: T\n  var id: Int\n  deinit { print(0 - id) }\n}\nfunc main() {\n  let a = Counted<Int>(item: 5, id: 1)\n  let b = Counted<String>(item: \"s\", id: 2)\n  print(a.item)\n  print(b.item)\n}";
+    assert_eq!(run(source), "5\ns\n-2\n-1\n");
+}
+
+#[test]
+fn each_instance_of_a_generic_class_runs_its_deinit_when_the_last_reference_goes() {
+    let source = "class Counted<T> {\n  var item: T\n  var id: Int\n  deinit { print(0 - id) }\n}\nfunc main() {\n  var c = Counted<Int>(item: 1, id: 1)\n  print(10)\n  c = Counted<Int>(item: 2, id: 2)\n  print(20)\n}";
+    assert_eq!(run(source), "10\n-1\n20\n-2\n");
+}
+
+#[test]
+fn a_deinit_of_a_generic_class_runs_before_that_of_its_superclass_and_before_its_members_go() {
+    let source = format!(
+        "{TRACKED}class Base<T> {{\n  var item: T\n  deinit {{ print(1) }}\n}}\nclass Derived<T>: Base<T> {{\n  var own: Tracked\n  deinit {{ print(2) }}\n}}\nfunc main() {{\n  let d = Derived<Int>(item: 0, own: Tracked(id: 7))\n  print(d.item)\n}}"
+    );
+    assert_eq!(run(&source), "0\n2\n1\n-7\n");
+}
+
+#[test]
+fn a_plain_subclass_of_a_generic_class_runs_both_deinits_and_one_that_adds_none_inherits_the_base_one()
+ {
+    let source = "class Base<T> {\n  var item: T\n  deinit { print(1) }\n}\nclass Sub: Base<Int> {\n  deinit { print(2) }\n}\nclass Quiet: Base<Bool> { }\nfunc main() {\n  let s = Sub(item: 0)\n  let q = Quiet(item: true)\n  print(s.item)\n}";
+    assert_eq!(run(source), "0\n1\n2\n1\n");
+}
+
+#[test]
+fn a_deinit_of_a_generic_class_may_use_the_constraint_of_its_parameter() {
+    let source = "protocol Shape {\n  func area() -> Int\n}\nstruct Square: Shape {\n  var side: Int\n  func area() -> Int { return side * side }\n}\nclass Holder<T: Shape> {\n  var item: T\n  deinit { print(item.area()) }\n}\nfunc main() {\n  let h = Holder(item: Square(side: 3))\n  print(0)\n}";
+    assert_eq!(run(source), "0\n9\n");
+}
+
+#[test]
+fn a_generic_class_created_inside_a_generic_function_runs_its_deinit() {
+    let source = "class Counted<T> {\n  var item: T\n  deinit { print(7) }\n}\nfunc make<U>(_ x: U) -> Counted<U> { return Counted<U>(item: x) }\nfunc use<U>(_ x: U) {\n  let c = make(x)\n  print(1)\n}\nfunc main() {\n  use(5)\n  use(true)\n}";
+    assert_eq!(run(source), "1\n7\n1\n7\n");
+}
+
+#[test]
+fn a_deinit_of_a_generic_class_may_not_return_a_value_or_take_parameters() {
+    let source = "class C<T> {\n  var item: T\n  deinit() { }\n}\nfunc main() { }";
+    assert!(!build_error(source).is_empty());
+}
