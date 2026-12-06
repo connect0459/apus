@@ -4693,6 +4693,12 @@ fn a_character_can_be_made_from_a_value_or_a_one_character_string() {
 }
 
 #[test]
+fn a_unicode_scalar_is_another_name_of_a_character() {
+    let source = "struct P { var c: UnicodeScalar\n  init(_ x: UnicodeScalar) { c = x } }\nfunc next(_ x: UnicodeScalar) -> Character { return x }\nfunc main() {\n  let p = P(\"a\")\n  var t: (Int, UnicodeScalar) = (1, \"b\")\n  t.1 = p.c\n  print(t.1)\n  print(next(\"z\"))\n}";
+    assert_eq!(run(source), "a\nz\n");
+}
+
+#[test]
 fn an_invalid_character_value_or_string_traps() {
     run_expecting_a_crash("func main() {\n  let n = 55296\n  print(Character(n))\n}");
     run_expecting_a_crash("func main() {\n  let n = -1\n  print(Character(n))\n}");

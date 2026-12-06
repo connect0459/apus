@@ -418,7 +418,7 @@ fn basic_type(name: &str) -> Option<Ty> {
         "Int" => Some(Ty::Int),
         "Bool" => Some(Ty::Bool),
         "String" => Some(Ty::Str),
-        "Character" => Some(Ty::Char),
+        "Character" | "UnicodeScalar" => Some(Ty::Char),
         _ => None,
     }
 }
@@ -1011,7 +1011,7 @@ impl Signatures {
             "Int" => Some(Ty::Int),
             "Bool" => Some(Ty::Bool),
             "String" => Some(Ty::Str),
-            "Character" => Some(Ty::Char),
+            "Character" | "UnicodeScalar" => Some(Ty::Char),
             _ => None,
         };
         if let Some(ty) = basic {
