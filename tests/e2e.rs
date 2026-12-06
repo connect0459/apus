@@ -8044,7 +8044,7 @@ fn print_arguments_are_checked() {
             "print takes",
         ),
         ("print(terminator: \"x\", 1)", "print takes"),
-        ("print([1])", "cannot print"),
+        ("print([1: 2])", "cannot print"),
     ] {
         let source = format!("func main() {{\n  {body}\n}}");
         assert!(build_error(&source).contains(message), "{body}");
@@ -9870,4 +9870,32 @@ fn an_index_is_not_an_integer() {
     assert!(message.contains("String.Index"), "{message}");
     let message = build_error("func main() {\n  let s = \"ab\"\n  print(s.index(1))\n}");
     assert!(message.contains("index"), "{message}");
+}
+
+#[test]
+fn an_array_prints_its_elements_between_brackets() {
+    assert_eq!(
+        run(
+            "let a = [1, 2, 3]\nlet e: [Int] = []\nprint(a)\nprint(e)\nprint([\"a\", \"b\"])\nprint([true, false])\nlet c: Character = \"x\"\nprint([c])\nprint([[1, 2], [3]])\nprint([(1, \"p\"), (2, \"q\")])"
+        ),
+        "[1, 2, 3]\n[]\n[\"a\", \"b\"]\n[true, false]\n[\"x\"]\n[[1, 2], [3]]\n[(1, \"p\"), (2, \"q\")]\n"
+    );
+}
+
+#[test]
+fn an_array_prints_among_other_items_and_inside_a_tuple() {
+    assert_eq!(
+        run(
+            "let a = [1, 2]\nprint(\"v\", a, separator: \"=\")\nprint((a, 3))\nenum Color {\n  case red\n  case blue\n}\nprint([Color.red, Color.blue])"
+        ),
+        "v=[1, 2]\n([1, 2], 3)\n[red, blue]\n"
+    );
+}
+
+#[test]
+fn a_variadic_parameter_prints_as_an_array() {
+    assert_eq!(
+        run("func show(_ names: String...) {\n  print(names)\n}\nshow(\"a\", \"b\")\nshow()"),
+        "[\"a\", \"b\"]\n[]\n"
+    );
 }

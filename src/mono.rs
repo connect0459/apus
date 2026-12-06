@@ -4,14 +4,15 @@ use std::rc::Rc;
 
 use crate::ast::BinOp;
 use crate::check::{
-    EntryOp, HofOp, Listing, SetOp, boxed_requirement, characters_function, contains_function,
-    entry_function, env_drop_function, equality_function, hash_function, higher_order_function,
-    joined_function, pairs_function, property_function, range_function, repeating_function,
-    set_from_array_function, set_function, split_function, table_listing_function,
+    EntryOp, HofOp, Listing, SetOp, array_text_function, boxed_requirement, characters_function,
+    contains_function, entry_function, env_drop_function, equality_function, hash_function,
+    higher_order_function, joined_function, pairs_function, property_function, range_function,
+    repeating_function, set_from_array_function, set_function, split_function,
+    table_listing_function,
 };
 use crate::sigs::{
-    CHARACTERS, COMPARABLE, CONTAINS, Conformer, EQUAL, EQUATABLE, HASH, JOINED, RANGE, REPEATING,
-    SPLIT, Signatures, TO_SET,
+    ARRAY_TEXT, CHARACTERS, COMPARABLE, CONTAINS, Conformer, EQUAL, EQUATABLE, HASH, JOINED, RANGE,
+    REPEATING, SPLIT, Signatures, TO_SET,
 };
 use crate::tir::{Descriptor, TFunc, Witnessed};
 use crate::types::Ty;
@@ -393,6 +394,13 @@ impl<'a> Instantiator<'a> {
             Rc::new(split_function(sigs, mangled.clone()).map_err(|e| e.message().to_string())?)
         } else if callee == JOINED {
             Rc::new(joined_function(sigs, mangled.clone()).map_err(|e| e.message().to_string())?)
+        } else if callee == ARRAY_TEXT {
+            Rc::new(
+                args.first()
+                    .map(|ty| array_text_function(sigs, *ty, mangled.clone()))
+                    .ok_or_else(|| "internal error: no type for array text".to_string())?
+                    .map_err(|e| e.message().to_string())?,
+            )
         } else if callee == CONTAINS {
             Rc::new(
                 args.first()

@@ -10,10 +10,10 @@ use crate::capture::EnvKind;
 use crate::init_check::{InitScope, check_enum_initialization, check_initialization};
 use crate::items::{operator_call_name, operator_of_call};
 use crate::sigs::{
-    ANY, ARRAY, ARRAY_COUNT, CHARACTERS, COMPARABLE, CONTAINS, CResult, DICT_COUNT, DICT_USED,
-    DICTIONARY, ENTRIES, ENUMERATED, EQUAL, EQUATABLE, ERROR, EnumSig, FATAL_ERROR, FROM_PAIRS,
-    FieldSig, FuncSig, HASH, JOINED, KEYS, MethodCandidate, NONE_CASE, PRINT, ParamSig, RANGE,
-    REPEATING, SET, SOME_CASE, SPLIT, TO_SET, VALUES, ZIP, bound_includes, scope_of,
+    ANY, ARRAY, ARRAY_COUNT, ARRAY_TEXT, CHARACTERS, COMPARABLE, CONTAINS, CResult, DICT_COUNT,
+    DICT_USED, DICTIONARY, ENTRIES, ENUMERATED, EQUAL, EQUATABLE, ERROR, EnumSig, FATAL_ERROR,
+    FROM_PAIRS, FieldSig, FuncSig, HASH, JOINED, KEYS, MethodCandidate, NONE_CASE, PRINT, ParamSig,
+    RANGE, REPEATING, SET, SOME_CASE, SPLIT, TO_SET, VALUES, ZIP, bound_includes, scope_of,
 };
 use crate::tir::{ArrayOp, DESC_SLOT, DictOp, LocalId, StrOp, TExpr, TFunc, TStmt};
 use crate::types::{StructId, Ty};
@@ -2502,6 +2502,48 @@ pub fn joined_function(sigs: &Signatures, name: String) -> CResult<TFunc> {
         TStmt::Return(Some(local(result, Ty::Str))),
     ];
     Ok(TFunc::new(name, 2, Ty::Str, cx.locals, body))
+}
+
+pub fn array_text_function(sigs: &Signatures, ty: Ty, name: String) -> CResult<TFunc> {
+    let elem = sigs
+        .array_element(ty)
+        .ok_or_else(|| CheckError::at(0, "internal error: array text needs an array"))?;
+    let mut cx = synthetic_cx(sigs, &name, Ty::Str);
+    let array = cx.declare(0, "array", ty, false)?;
+    let result = cx.temp(Ty::Str);
+    let position = cx.temp(Ty::Int);
+    let append = |piece: TExpr| TStmt::Assign {
+        local: result,
+        value: text_op(StrOp::Concat, vec![local(result, Ty::Str), piece]),
+    };
+    let shown = cx.element_text(0, array_get(array, ty, position, elem))?;
+    let body = vec![
+        TStmt::Let {
+            local: result,
+            init: TExpr::Str("[".to_string()),
+        },
+        TStmt::Let {
+            local: position,
+            init: TExpr::Int(0),
+        },
+        TStmt::While {
+            cond: compare(BinOp::Lt, local(position, Ty::Int), array_count(array, ty)),
+            body: vec![
+                TStmt::If {
+                    cond: compare(BinOp::Gt, local(position, Ty::Int), TExpr::Int(0)),
+                    then_body: vec![append(TExpr::Str(", ".to_string()))],
+                    else_body: Vec::new(),
+                },
+                append(shown),
+                step(position),
+            ],
+        },
+        TStmt::Return(Some(text_op(
+            StrOp::Concat,
+            vec![local(result, Ty::Str), TExpr::Str("]".to_string())],
+        ))),
+    ];
+    Ok(TFunc::new(name, 1, Ty::Str, cx.locals, body))
 }
 
 pub fn contains_function(sigs: &Signatures, ty: Ty, name: String) -> CResult<TFunc> {
@@ -10673,6 +10715,7 @@ impl<'a> FnCx<'a> {
             Ty::Enum(_) => Ok(self.enum_name(value)),
             other if self.sigs.meta_target(other).is_some() => Ok(self.meta_text(value)),
             other if self.sigs.tuple_elements(other).is_some() => self.tuple_text(line, value),
+            other if self.sigs.array_element(other).is_some() => Ok(self.array_text(value)),
             other => Err(CheckError::at(
                 line,
                 format!(
@@ -10853,6 +10896,32 @@ impl<'a> FnCx<'a> {
         Some(self.sigs.resolve_type(&written, &self.scope, line))
     }
 
+    fn element_text(&mut self, line: u32, value: TExpr) -> CResult<TExpr> {
+        let quote = |text: TExpr| {
+            text_op(
+                StrOp::Concat,
+                vec![
+                    text_op(StrOp::Concat, vec![TExpr::Str("\"".to_string()), text]),
+                    TExpr::Str("\"".to_string()),
+                ],
+            )
+        };
+        match value.ty() {
+            Ty::Str => Ok(quote(value)),
+            Ty::Char => Ok(quote(text_op(StrOp::FromChar, vec![value]))),
+            _ => self.text_of(line, value),
+        }
+    }
+
+    fn array_text(&self, value: TExpr) -> TExpr {
+        TExpr::Call {
+            callee: ARRAY_TEXT.to_string(),
+            type_args: vec![value.ty()],
+            args: vec![value],
+            ret: Ty::Str,
+        }
+    }
+
     fn tuple_text(&mut self, line: u32, value: TExpr) -> CResult<TExpr> {
         let ty = value.ty();
         let Some(elements) = self.sigs.tuple_elements(ty) else {
@@ -10900,6 +10969,7 @@ impl<'a> FnCx<'a> {
                 other if self.sigs.tuple_elements(other).is_some() => {
                     self.tuple_text(line, field)?
                 }
+                other if self.sigs.array_element(other).is_some() => self.array_text(field),
                 other => {
                     return Err(CheckError::at(
                         line,
@@ -11382,6 +11452,7 @@ impl<'a> FnCx<'a> {
                 value.ty(),
                 Ty::Int | Ty::Bool | Ty::Str | Ty::Char | Ty::Enum(_) | Ty::Void
             ) && self.sigs.tuple_elements(value.ty()).is_none()
+                && self.sigs.array_element(value.ty()).is_none()
             {
                 return Err(CheckError::at(
                     line,
@@ -11472,6 +11543,9 @@ impl<'a> FnCx<'a> {
         }
         if self.sigs.meta_target(value.ty()).is_some() {
             return Ok(TStmt::Print(self.meta_text(value)));
+        }
+        if self.sigs.array_element(value.ty()).is_some() {
+            return Ok(TStmt::Print(self.text_of(line, value)?));
         }
         if !matches!(value.ty(), Ty::Int | Ty::Bool | Ty::Str) {
             return Err(CheckError::at(
