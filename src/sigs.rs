@@ -1545,6 +1545,9 @@ impl Signatures {
                         generics.iter().cloned().zip(args.iter().copied()).collect();
                     return self.resolve_type(alias, &scope, 0).ok();
                 }
+                if let Some(index) = generics.iter().position(|g| g == name) {
+                    return args.get(index).copied();
+                }
             }
             current = self.superclass(t);
         }

@@ -747,6 +747,11 @@ impl Parser<'_> {
                 }
             }
         }
+        let context = if self.eat_keyword("where") {
+            self.where_requirements()?
+        } else {
+            Vec::new()
+        };
         self.expect_punct("{")?;
         let mut requirements = Vec::new();
         let mut associated: Vec<String> = Vec::new();
@@ -798,6 +803,20 @@ impl Parser<'_> {
                 requirement
             });
             self.end_of_statement()?;
+        }
+        for requirement in &context {
+            let target = requirement
+                .name()
+                .strip_prefix("Self.")
+                .unwrap_or(requirement.name());
+            let Constraint::Conforms(protocols) = requirement.constraint() else {
+                continue;
+            };
+            if target == "Self" {
+                inherited.extend(protocols.iter().cloned());
+            } else if let Some(index) = associated.iter().position(|a| a == target) {
+                associated_bounds[index].extend(protocols.iter().cloned());
+            }
         }
         if let Some(missing) = primary.iter().find(|p| !associated.contains(p)) {
             return self.fail(&format!(

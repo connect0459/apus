@@ -4777,6 +4777,30 @@ fn a_function_whose_body_is_one_expression_returns_it() {
 }
 
 #[test]
+fn a_protocol_may_constrain_its_associated_types_and_itself_in_a_where_clause() {
+    let source = "protocol Named { var name: String { get } }\nprotocol Base { func base() -> Int }\nprotocol Shelf where Item: Named, Self: Base {\n  associatedtype Item\n  func first() -> Item\n}\nstruct Cat: Named { var name: String }\nstruct Cats: Shelf {\n  typealias Item = Cat\n  func first() -> Cat { return Cat(name: \"tom\") }\n  func base() -> Int { return 4 }\n}\nfunc show<S: Shelf>(_ s: S) -> String { return s.first().name }\nfunc count<S: Shelf>(_ s: S) -> Int { return s.base() }\nfunc main() {\n  print(show(Cats()), count(Cats()))\n}";
+    assert_eq!(run(source), "tom 4\n");
+}
+
+#[test]
+fn a_where_clause_of_a_protocol_is_enforced_on_the_conforming_types() {
+    let source = "protocol Named { var name: String { get } }\nprotocol Shelf where Item: Named {\n  associatedtype Item\n}\nstruct Plain { var x: Int }\nstruct Bad: Shelf {\n  typealias Item = Plain\n}\nfunc main() { }";
+    assert!(!build_error(source).is_empty());
+}
+
+#[test]
+fn a_where_clause_of_a_protocol_may_hold_requirements_that_are_not_checked() {
+    let source = "protocol P { }\nprotocol Factory { associatedtype Built: P }\nprotocol Q: P where Maker.Built == Self {\n  associatedtype Maker: Factory\n}\nstruct M: Factory { typealias Built = T }\nstruct T: Q { typealias Maker = M }\nfunc f<X: Q>(_ x: X.Type) { }\nfunc main() { f(T.self)\n  print(1) }";
+    assert_eq!(run(source), "1\n");
+}
+
+#[test]
+fn a_type_parameter_named_like_an_associated_type_binds_it() {
+    let source = "protocol Source { associatedtype Output\n  func make() -> Output }\nstruct Wrap<Output>: Source {\n  var value: Output\n  func make() -> Output { return value }\n}\nfunc run<S: Source>(_ s: S) -> S.Output { return s.make() }\nfunc main() {\n  print(run(Wrap(value: 5)))\n  print(run(Wrap(value: \"x\")))\n}";
+    assert_eq!(run(source), "5\nx\n");
+}
+
+#[test]
 fn a_unicode_scalar_is_another_name_of_a_character() {
     let source = "struct P { var c: UnicodeScalar\n  init(_ x: UnicodeScalar) { c = x } }\nfunc next(_ x: UnicodeScalar) -> Character { return x }\nfunc main() {\n  let p = P(\"a\")\n  var t: (Int, UnicodeScalar) = (1, \"b\")\n  t.1 = p.c\n  print(t.1)\n  print(next(\"z\"))\n}";
     assert_eq!(run(source), "a\nz\n");

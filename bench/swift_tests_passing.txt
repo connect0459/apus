@@ -17,6 +17,7 @@ generic_tuple.swift
 hello_func.swift
 hello_toplevel.swift
 interpolation.swift
+issue-53332.swift
 object.swift
 protocols.swift
 selector_arguments.swift
