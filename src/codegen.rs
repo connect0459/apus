@@ -3094,6 +3094,9 @@ impl Emitter<'_, '_> {
             TExpr::ClassDesc(_) => {
                 return Err(CodegenError::from("a class descriptor was not resolved"));
             }
+            TExpr::Conforms { .. } => {
+                return Err(CodegenError::from("a protocol cast was not resolved"));
+            }
             TExpr::Descriptor(descriptor) => self.descriptor_address(descriptor),
             TExpr::VCall { slot, args, ret } => return self.table_call(*slot, args, *ret),
             TExpr::InstanceOf { object, class } => {

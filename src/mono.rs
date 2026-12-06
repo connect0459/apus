@@ -14,7 +14,7 @@ use crate::sigs::{
     ARRAY_TEXT, CHARACTERS, COMPARABLE, CONTAINS, Conformer, EQUAL, EQUATABLE, HASH, JOINED, RANGE,
     REPEATING, SPLIT, Signatures, TO_SET,
 };
-use crate::tir::{Descriptor, Dispatched, TFunc, Witnessed};
+use crate::tir::{CONFORMS_METHOD, CONFORMS_NONCLASS, Descriptor, Dispatched, TFunc, Witnessed};
 use crate::types::Ty;
 
 const INSTANCE_LIMIT: usize = 2000;
@@ -241,6 +241,30 @@ impl<'a> Instantiator<'a> {
         direct: &RefCell<Vec<usize>>,
     ) -> Result<Dispatched, String> {
         let sigs = self.sigs;
+        if method == CONFORMS_NONCLASS {
+            return Err(format!(
+                "a value that is not a class reference cannot be cast to the protocol '{protocol}'; store it in a protocol value first"
+            ));
+        }
+        if method == CONFORMS_METHOD {
+            if let Some(slot) = sigs.witness_slot(protocol, None) {
+                return Ok(Dispatched::Witness(slot));
+            }
+            let tags = sigs
+                .existential_conformers(protocol)
+                .map_err(|e| e.message().to_string())?
+                .into_iter()
+                .map(|conformer| match conformer {
+                    Conformer::Class(Ty::Class(id))
+                    | Conformer::Boxed {
+                        boxed: Ty::Class(id),
+                        ..
+                    } => (i64::try_from(id.index()).unwrap_or(i64::MAX), String::new()),
+                    _ => (-1, String::new()),
+                })
+                .collect();
+            return Ok(Dispatched::Chain(tags));
+        }
         if let Some(slot) = sigs.witness_slot(protocol, Some(method)) {
             return Ok(Dispatched::Witness(slot));
         }

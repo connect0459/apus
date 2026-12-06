@@ -842,6 +842,10 @@ impl Pass<'_> {
                 args: self.borrowed_all(args),
                 ret: *ret,
             },
+            TExpr::Conforms { object, protocol } => TExpr::Conforms {
+                object: Box::new(self.borrowed(object)),
+                protocol: protocol.clone(),
+            },
             TExpr::InstanceOf { object, class } => TExpr::InstanceOf {
                 object: Box::new(self.borrowed(object)),
                 class: Box::new(self.expr(class)),

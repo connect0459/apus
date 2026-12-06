@@ -513,11 +513,14 @@ impl Parser<'_> {
             };
             TypeRef::new(name, args)
         };
-        if self.is_punct("&") && ty.args().is_empty() && self.peek_at(1).is_some_and(is_name) {
+        if self.is_punct("&") && self.peek_at(1).is_some_and(is_name) {
             let mut members = vec![ty.name().to_string()];
             while self.is_punct("&") && self.peek_at(1).is_some_and(is_name) {
                 self.pos += 1;
                 members.push(self.name()?);
+                if self.is_punct("<") {
+                    self.type_args()?;
+                }
             }
             ty = TypeRef::from(composition_name(&members).as_str());
         }
@@ -720,6 +723,16 @@ impl Parser<'_> {
 
     fn protocol_decl(&mut self, line: u32) -> PResult<ProtocolDecl> {
         let name = self.name()?;
+        let mut primary: Vec<String> = Vec::new();
+        if self.eat_punct("<") {
+            loop {
+                primary.push(self.name()?);
+                if !self.eat_punct(",") {
+                    break;
+                }
+            }
+            self.expect_punct(">")?;
+        }
         let mut inherited = Vec::new();
         let mut class_only = false;
         if self.eat_punct(":") {
@@ -785,6 +798,11 @@ impl Parser<'_> {
                 requirement
             });
             self.end_of_statement()?;
+        }
+        if let Some(missing) = primary.iter().find(|p| !associated.contains(p)) {
+            return self.fail(&format!(
+                "the primary associated type '{missing}' is not declared with 'associatedtype'"
+            ));
         }
         Ok(ProtocolDecl::new(line, name, requirements)
             .with_associated(associated)

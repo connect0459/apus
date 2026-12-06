@@ -278,6 +278,8 @@ pub const DESC_NAME: usize = 2;
 pub const DESC_WITNESS: usize = 3;
 pub const DESC_METHODS: usize = 4;
 pub const WITNESS_CALL: usize = 1 << 20;
+pub const CONFORMS_METHOD: &str = "$conforms";
+pub const CONFORMS_NONCLASS: &str = "$conforms-nonclass";
 pub const UNOWNED_SLOT: usize = 3;
 pub const HEADER_SLOTS: usize = 4;
 
@@ -502,6 +504,10 @@ pub enum TExpr {
         object: Box<TExpr>,
         class: Box<TExpr>,
     },
+    Conforms {
+        object: Box<TExpr>,
+        protocol: String,
+    },
     StrOp {
         op: StrOp,
         args: Vec<TExpr>,
@@ -631,7 +637,7 @@ impl TExpr {
             TExpr::CallValue { ret, .. } => *ret,
             TExpr::DictOp { ty, .. } => *ty,
             TExpr::FuncAddr(_) | TExpr::ClassDesc(_) | TExpr::Descriptor(_) => Ty::Int,
-            TExpr::InstanceOf { .. } => Ty::Bool,
+            TExpr::InstanceOf { .. } | TExpr::Conforms { .. } => Ty::Bool,
             TExpr::StrOp { op, .. } => op.result(),
             TExpr::Unwrap { ty, .. } | TExpr::Select { ty, .. } | TExpr::ArrayOp { ty, .. } => *ty,
             TExpr::StructInit { ty, .. }
@@ -911,6 +917,55 @@ impl<E> Rewriter<'_, E> {
         })
     }
 
+    #[inline(never)]
+    fn conforms_expr(&mut self, object: &TExpr, protocol: &str) -> Result<TExpr, E> {
+        let object = self.expr(object)?;
+        let method = if object.ty().is_class() || matches!(object.ty(), Ty::Param(_) | Ty::Assoc(_))
+        {
+            CONFORMS_METHOD
+        } else {
+            CONFORMS_NONCLASS
+        };
+        Ok(match (self.dispatch)(protocol, method)? {
+            None => TExpr::Conforms {
+                object: Box::new(object),
+                protocol: protocol.to_string(),
+            },
+            Some(Dispatched::Witness(slot)) => TExpr::InstanceOf {
+                object: Box::new(object),
+                class: Box::new(TExpr::Int(-1 - i64::try_from(slot).unwrap_or(0))),
+            },
+            Some(Dispatched::Chain(cases)) => {
+                let (first, held) = match object {
+                    TExpr::Bind { local, init } => {
+                        let ty = init.ty();
+                        (TExpr::Bind { local, init }, (local, ty))
+                    }
+                    other => return Ok(other),
+                };
+                let tag = |object: TExpr, tag: i64| TExpr::Binary {
+                    op: BinOp::Eq,
+                    lhs: Box::new(TExpr::Field {
+                        base: Box::new(object),
+                        index: TAG_SLOT,
+                        ty: Ty::Int,
+                    }),
+                    rhs: Box::new(TExpr::Int(tag)),
+                };
+                let mut tags = cases.into_iter().map(|(tag, _)| tag);
+                let mut test = tag(first, tags.next().unwrap_or(-2));
+                for next in tags {
+                    test = TExpr::Binary {
+                        op: BinOp::Or,
+                        lhs: Box::new(test),
+                        rhs: Box::new(tag(TExpr::Local(held.0, held.1), next)),
+                    };
+                }
+                test
+            }
+        })
+    }
+
     fn exprs(&mut self, exprs: &[TExpr]) -> Result<Vec<TExpr>, E> {
         exprs.iter().map(|e| self.expr(e)).collect()
     }
@@ -1008,6 +1063,7 @@ impl<E> Rewriter<'_, E> {
                 args: self.exprs(args)?,
                 ret: (self.ty)(*ret)?,
             },
+            TExpr::Conforms { object, protocol } => self.conforms_expr(object, protocol)?,
             TExpr::InstanceOf { object, class } => TExpr::InstanceOf {
                 object: Box::new(self.expr(object)?),
                 class: Box::new(self.expr(class)?),

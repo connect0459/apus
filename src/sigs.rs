@@ -1248,7 +1248,6 @@ impl Signatures {
         name != EQUATABLE
             && name != COMPARABLE
             && name != ERROR
-            && sig.associated().is_empty()
             && !sig.requirements().iter().any(|r| {
                 !r.name().starts_with("init(")
                     && (self.has_param(r.ret())
@@ -1284,8 +1283,11 @@ impl Signatures {
         name == ANY
             || name == ANY_OBJECT
             || self.protocols.contains_key(name)
-            || composition_members(name)
-                .is_some_and(|members| members.iter().all(|m| self.protocols.contains_key(*m)))
+            || composition_members(name).is_some_and(|members| {
+                members
+                    .iter()
+                    .all(|m| *m == ANY_OBJECT || self.protocols.contains_key(*m))
+            })
     }
 
     fn existential_implies(&self, held: &str, wanted: &str) -> bool {
@@ -1648,6 +1650,9 @@ impl Signatures {
             composition_members(protocol).unwrap_or_else(|| vec![protocol])
         };
         for member in members {
+            if member == ANY_OBJECT {
+                continue;
+            }
             let sig = self
                 .protocols
                 .get(member)
@@ -1658,7 +1663,7 @@ impl Signatures {
                     && (self.has_param(r.ret())
                         || r.params().iter().any(|p| self.has_param(p.ty())))
             });
-            if standard || mentions_self || !sig.associated().is_empty() {
+            if standard || mentions_self {
                 return Err(CheckError::at(
                     line,
                     format!(
@@ -3329,7 +3334,13 @@ impl Signatures {
             return Ok(self.enum_ty(id));
         }
         if self.is_protocol_type(name) {
-            self.reject_args(args_given, name, line)?;
+            let primary = self
+                .protocols
+                .get(name)
+                .is_some_and(|sig| !sig.associated().is_empty());
+            if !primary {
+                self.reject_args(args_given, name, line)?;
+            }
             return self.existential(name, line);
         }
         if let Some(members) = composition_members(name) {

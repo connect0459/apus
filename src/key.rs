@@ -322,6 +322,11 @@ impl Encoder<'_> {
                     self.expr(arg);
                 }
             }
+            TExpr::Conforms { object, protocol } => {
+                self.tag(120);
+                self.expr(object);
+                self.str(protocol);
+            }
             TExpr::InstanceOf { object, class } => {
                 self.tag(59);
                 self.expr(object);

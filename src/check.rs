@@ -3610,14 +3610,8 @@ impl<'a> FnCx<'a> {
         forced: bool,
         checked: bool,
     ) -> CResult<TExpr> {
-        let Some(slot) = self.sigs.witness_slot(protocol, None) else {
-            return Err(CheckError::at(
-                line,
-                "'is' and 'as' cast to a protocol only when a generic type conforms to it",
-            ));
-        };
         let source = value.ty();
-        if !source.is_class() {
+        if !source.is_class() && !matches!(source, Ty::Param(_)) {
             return Err(CheckError::at(
                 line,
                 format!(
@@ -3628,12 +3622,12 @@ impl<'a> FnCx<'a> {
         }
         let optional_target = self.sigs.optional_of(target)?;
         let object = self.temp(source);
-        let condition = TExpr::InstanceOf {
+        let condition = TExpr::Conforms {
             object: Box::new(TExpr::Bind {
                 local: object,
                 init: Box::new(value),
             }),
-            class: Box::new(TExpr::Int(-1 - i64::try_from(slot).unwrap_or(0))),
+            protocol: protocol.to_string(),
         };
         let result = if checked {
             TExpr::Select {

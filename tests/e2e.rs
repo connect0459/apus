@@ -3497,10 +3497,15 @@ fn calling_a_requirement_of_a_protocol_nobody_conforms_to_is_rejected() {
 }
 
 #[test]
-fn a_cast_to_a_protocol_is_rejected() {
-    let source =
-        format!("{PROTOCOL_SHAPES}func main() {{\n  let c = Circle(r: 1)\n  print(c is Shape)\n}}");
-    assert!(!build_error(&source).is_empty());
+fn a_cast_to_a_protocol_tests_a_class_reference_and_rejects_a_plain_value() {
+    let ok = format!(
+        "{PROTOCOL_SHAPES}func main() {{\n  let c: Any = Circle(r: 1)\n  print(c is Shape)\n}}"
+    );
+    assert_eq!(run(&ok), "true\n");
+    let rejected = build_error(&format!(
+        "{PROTOCOL_SHAPES}func main() {{\n  let n = 5\n  print(n is Shape)\n}}"
+    ));
+    assert!(rejected.contains("class references"), "{rejected}");
 }
 
 fn run_failing(source: &str) -> (String, String) {
@@ -9954,4 +9959,42 @@ fn a_type_nested_in_an_extension_with_a_same_type_requirement_uses_the_fixed_par
 fn an_extension_may_name_a_nested_type_by_its_path_and_constrain_its_parameter() {
     let source = "protocol P {\n  func foo() -> Int\n}\nstruct Outer<T> {\n}\nextension Outer where T == Int {\n  struct Inner<U> {\n    var b: U?\n  }\n}\nextension Outer.Inner: P where U == String {\n  func foo() -> Int { return 1 }\n}\nfunc probe(_ value: Any) -> Bool {\n  return value is P\n}\nlet yes: Any = Outer.Inner<String>()\nlet no: Any = Outer.Inner<Int>()\nprint(probe(yes))\nprint(probe(no))\nprint(Outer.Inner<String>().foo())";
     assert_eq!(run(source), "true\nfalse\n1\n");
+}
+
+const PRIMARY_PROGRAM: &str = "protocol P1<T1> {\n  associatedtype T1\n  func show()\n}\nprotocol P2<T2> {\n  associatedtype T2\n}\nstruct Small: P1, P2 {\n  typealias T1 = Int\n  typealias T2 = Int\n  var s = \"small\"\n  func show() { print(s) }\n}\nclass Heavy: P1, P2 {\n  typealias T1 = Int\n  typealias T2 = Int\n  func show() { print(\"heavy\") }\n}\n";
+
+#[test]
+fn a_protocol_with_primary_associated_types_is_a_type_when_no_requirement_mentions_them() {
+    let source = format!(
+        "{PRIMARY_PROGRAM}let a: any P1<Int> = Small()\nlet b: any P1<Int> & P2<Int> = Heavy()\nlet c: any AnyObject & P1<Int> = Heavy()\na.show()\nb.show()\nc.show()"
+    );
+    assert_eq!(run(&source), "small\nheavy\nheavy\n");
+}
+
+#[test]
+fn a_value_of_a_type_parameter_is_cast_to_a_protocol_when_it_is_a_class_reference() {
+    let source = format!(
+        "{PRIMARY_PROGRAM}func test<T>(_ value: T) {{\n  var items: [T] = []\n  items.append(value)\n  for v in items {{\n    (v as? P1)?.show()\n  }}\n}}\ntest(Small() as any P1<Int>)\ntest(Heavy() as any P1<Int> & P2<Int>)\ntest(Heavy())\ntest(Heavy() as any AnyObject & P1<Int>)"
+    );
+    assert_eq!(run(&source), "small\nheavy\nheavy\nheavy\n");
+}
+
+#[test]
+fn a_cast_to_a_protocol_tells_the_conforming_from_the_other_class_references() {
+    let source = "protocol P {\n  func foo() -> Int\n}\nclass A: P {\n  func foo() -> Int { return 1 }\n}\nclass B {\n}\nstruct S: P {\n  func foo() -> Int { return 2 }\n}\nlet items: [Any] = [A(), B(), S()]\nfor item in items {\n  print(item is P)\n}\nfunc total(_ item: Any) -> Int {\n  if let p = item as? P { return p.foo() }\n  return 0\n}\nprint(total(A()) + total(B()) + total(S()))";
+    assert_eq!(run(source), "true\nfalse\ntrue\n3\n");
+}
+
+#[test]
+fn a_value_that_is_not_a_class_reference_cannot_be_cast_to_a_protocol_through_a_parameter() {
+    let message = build_error(&format!(
+        "{PRIMARY_PROGRAM}func test<T>(_ value: T) {{\n  (value as? P1)?.show()\n}}\nfunc main() {{\n  test(5)\n}}"
+    ));
+    assert!(message.contains("class reference"), "{message}");
+}
+
+#[test]
+fn a_primary_associated_type_must_be_declared() {
+    let message = build_error("protocol P<T> {\n  func f()\n}\nfunc main() { }");
+    assert!(message.contains("primary"), "{message}");
 }
