@@ -9698,3 +9698,49 @@ fn a_generic_type_named_without_arguments_inside_its_own_body_takes_its_own_para
         "7\ntrue\n3\n"
     );
 }
+
+#[test]
+fn an_associated_type_is_inferred_from_a_method_result() {
+    assert_eq!(
+        run(
+            "protocol Source {\n  associatedtype Item\n  func next() -> Item\n}\nstruct Counter: Source {\n  func next() -> Int { return 4 }\n}\nfunc pull<S: Source>(_ s: S) -> S.Item {\n  return s.next()\n}\nprint(pull(Counter()))"
+        ),
+        "4\n"
+    );
+}
+
+#[test]
+fn an_associated_type_is_inferred_from_a_parameter_and_a_nested_type() {
+    assert_eq!(
+        run(
+            "protocol Sink {\n  associatedtype Item\n  func put(_ xs: [Item])\n}\nstruct Printer: Sink {\n  func put(_ xs: [String]) {\n    for x in xs { print(x) }\n  }\n}\nfunc fill<S: Sink>(_ s: S, _ xs: [S.Item]) {\n  s.put(xs)\n}\nfill(Printer(), [\"a\", \"b\"])"
+        ),
+        "a\nb\n"
+    );
+}
+
+#[test]
+fn an_associated_type_inferred_from_a_generic_type_follows_its_arguments() {
+    assert_eq!(
+        run(
+            "protocol A {\n  associatedtype B\n  func b(_: B)\n}\nstruct X<Y>: A {\n  func b(_ b: X.Type) {\n    print(b)\n  }\n}\nfunc foo<T: A>(_ x: T, _ y: T.B) {\n  x.b(y)\n}\nfoo(X<Int>(), X<Int>.self)\nfoo(X<String>(), X<String>.self)"
+        ),
+        "X<Int>\nX<String>\n"
+    );
+}
+
+#[test]
+fn an_explicit_typealias_wins_over_inference() {
+    let message = build_error(
+        "protocol Source {\n  associatedtype Item\n  func next() -> Item\n}\nstruct Counter: Source {\n  typealias Item = String\n  func next() -> Int { return 4 }\n}\nfunc main() { }",
+    );
+    assert!(message.contains("next"), "{message}");
+}
+
+#[test]
+fn an_associated_type_that_no_requirement_mentions_still_needs_a_typealias() {
+    let message = build_error(
+        "protocol P {\n  associatedtype Item\n  func go()\n}\nstruct S: P {\n  func go() { }\n}\nfunc main() { }",
+    );
+    assert!(message.contains("associated type"), "{message}");
+}

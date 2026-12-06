@@ -793,6 +793,7 @@ impl Signatures {
                 sigs.merge_extension(&mut normalized, extension)?;
             }
         }
+        infer_associated_types(&mut normalized);
         let decls = &normalized[..];
         sigs.register_enum_def(&optional_decl())?;
         sigs.register_enum_def(&result_decl())?;
@@ -4497,4 +4498,139 @@ impl Signatures {
             other => slots.push(other),
         }
     }
+}
+
+fn infer_associated_types(decls: &mut [Decl]) {
+    let protocols: HashMap<String, ProtocolDecl> = decls
+        .iter()
+        .filter_map(|decl| match decl {
+            Decl::Protocol(p) => Some((p.name().to_string(), p.clone())),
+            _ => None,
+        })
+        .collect();
+    let methods: Vec<FuncDecl> = decls
+        .iter()
+        .filter_map(|decl| match decl {
+            Decl::Func(f) if f.owner().is_some() => Some(f.clone()),
+            _ => None,
+        })
+        .collect();
+    for decl in decls.iter_mut() {
+        match decl {
+            Decl::Struct(s) => {
+                let inferred = inferred_aliases(
+                    s.name(),
+                    s.generics(),
+                    s.conformances(),
+                    s.aliases(),
+                    &protocols,
+                    &methods,
+                );
+                if !inferred.is_empty() {
+                    let mut aliases = s.aliases().to_vec();
+                    aliases.extend(inferred);
+                    *s = s.clone().with_aliases(aliases);
+                }
+            }
+            Decl::Enum(e) => {
+                let inferred = inferred_aliases(
+                    e.name(),
+                    e.generics(),
+                    e.conformances(),
+                    e.aliases(),
+                    &protocols,
+                    &methods,
+                );
+                if !inferred.is_empty() {
+                    let mut aliases = e.aliases().to_vec();
+                    aliases.extend(inferred);
+                    *e = e.clone().with_aliases(aliases);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn inferred_aliases(
+    owner: &str,
+    generics: &[String],
+    conformances: &[String],
+    declared: &[(String, TypeRef)],
+    protocols: &HashMap<String, ProtocolDecl>,
+    methods: &[FuncDecl],
+) -> Vec<(String, TypeRef)> {
+    let mut found: Vec<(String, TypeRef)> = Vec::new();
+    let mut pending: Vec<&str> = conformances.iter().map(String::as_str).collect();
+    let mut seen: Vec<&str> = Vec::new();
+    while let Some(name) = pending.pop() {
+        if seen.contains(&name) {
+            continue;
+        }
+        seen.push(name);
+        let Some(protocol) = protocols.get(name) else {
+            continue;
+        };
+        pending.extend(protocol.inherited().iter().map(String::as_str));
+        for item in protocol.associated() {
+            if declared.iter().chain(&found).any(|(n, _)| n == item) {
+                continue;
+            }
+            let binding = protocol.requirements().iter().find_map(|requirement| {
+                methods
+                    .iter()
+                    .filter(|m| m.owner() == Some(owner))
+                    .filter(|m| {
+                        m.name().rsplit('.').next() == requirement.name().rsplit('.').next()
+                            && m.params().len() == requirement.params().len()
+                    })
+                    .find_map(|method| {
+                        let mut bound = None;
+                        let pairs = requirement
+                            .params()
+                            .iter()
+                            .zip(method.params())
+                            .filter(|(r, m)| r.label() == m.label())
+                            .map(|(r, m)| (r.ty(), m.ty()))
+                            .chain(requirement.ret().zip(method.ret()));
+                        for (pattern, actual) in pairs {
+                            match_associated(pattern, actual, item, &mut bound);
+                        }
+                        bound
+                    })
+            });
+            if let Some(binding) = binding {
+                found.push((item.clone(), with_own_parameters(&binding, owner, generics)));
+            }
+        }
+    }
+    found
+}
+
+fn match_associated(pattern: &TypeRef, actual: &TypeRef, item: &str, bound: &mut Option<TypeRef>) {
+    if pattern.name() == item && pattern.args().is_empty() {
+        if bound.is_none() {
+            *bound = Some(actual.clone());
+        }
+    } else if pattern.name() == actual.name() && pattern.args().len() == actual.args().len() {
+        for (p, a) in pattern.args().iter().zip(actual.args()) {
+            match_associated(p, a, item, bound);
+        }
+    }
+}
+
+fn with_own_parameters(ty: &TypeRef, owner: &str, generics: &[String]) -> TypeRef {
+    if ty.name() == owner && ty.args().is_empty() && !generics.is_empty() {
+        let args = generics
+            .iter()
+            .map(|g| TypeRef::new(g.clone(), Vec::new()))
+            .collect();
+        return TypeRef::new(owner.to_string(), args);
+    }
+    let args = ty
+        .args()
+        .iter()
+        .map(|a| with_own_parameters(a, owner, generics))
+        .collect();
+    TypeRef::new(ty.name().to_string(), args)
 }
