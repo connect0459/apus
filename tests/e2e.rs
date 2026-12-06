@@ -4812,8 +4812,8 @@ fn trimmed_removes_ascii_whitespace_from_both_ends() {
 
 #[test]
 fn first_index_gives_the_character_offset_of_the_first_match() {
-    let source = "func main() {\n  let s = \"héllo😀l\"\n  print(s.firstIndex(of: \"h\") == 0)\n  print(s.firstIndex(of: \"l\") == 2)\n  print(s.firstIndex(of: \"😀\") == 5)\n  print(s.firstIndex(of: \"x\") == nil)\n  if let i = s.firstIndex(of: \"é\") { print(i) }\n  print(\"\".firstIndex(of: \"a\") == nil)\n  let c: Character = \"o\"\n  print(s.firstIndex(of: c) == 4)\n}";
-    assert_eq!(run(source), "true\ntrue\ntrue\ntrue\n1\ntrue\ntrue\n");
+    let source = "func main() {\n  let s = \"héllo😀l\"\n  func at(_ i: String.Index?) -> Int {\n    if let k = i { return s.distance(from: s.startIndex, to: k) }\n    return -1\n  }\n  print(at(s.firstIndex(of: \"h\")))\n  print(at(s.firstIndex(of: \"l\")))\n  print(at(s.firstIndex(of: \"😀\")))\n  print(at(s.firstIndex(of: \"x\")))\n  print(at(\"\".firstIndex(of: \"a\")))\n  let c: Character = \"o\"\n  print(at(s.firstIndex(of: c)))\n}";
+    assert_eq!(run(source), "0\n2\n5\n-1\n-1\n4\n");
 }
 
 #[test]
@@ -4824,7 +4824,7 @@ fn contains_accepts_a_character_as_well_as_a_string() {
 
 #[test]
 fn replacing_trimming_and_searching_in_a_loop_do_not_leak() {
-    let source = "func main() {\n  var total = 0\n  var i = 0\n  while i < 20000 {\n    let s = \" k\" + String(i) + \" \"\n    let t = s.trimmed().replacingOccurrences(of: \"k\", with: \"key\")\n    total += t.count\n    if let at = t.firstIndex(of: \"y\") { total += at }\n    i += 1\n  }\n  print(total)\n}";
+    let source = "func main() {\n  var total = 0\n  var i = 0\n  while i < 20000 {\n    let s = \" k\" + String(i) + \" \"\n    let t = s.trimmed().replacingOccurrences(of: \"k\", with: \"key\")\n    total += t.count\n    if let at = t.firstIndex(of: \"y\") { total += t.distance(from: t.startIndex, to: at) }\n    i += 1\n  }\n  print(total)\n}";
     assert_eq!(run(source), "188890\n");
 }
 
@@ -9832,4 +9832,42 @@ fn a_do_block_at_the_top_level_catches_what_a_call_throws() {
         ),
         "caught\n"
     );
+}
+
+#[test]
+fn a_string_is_read_through_its_indices() {
+    assert_eq!(
+        run(
+            "let s = \"héllo\"\nlet a = s.startIndex\nlet b = s.index(after: a)\nlet e = s.endIndex\nprint(s[a])\nprint(s[b])\nprint(s[s.index(before: e)])\nprint(s[s.index(a, offsetBy: 2)])\nprint(s.distance(from: a, to: e))\nprint(s[b..<e])\nprint(s[a...b])"
+        ),
+        "h\né\no\nl\n5\néllo\nhé\n"
+    );
+}
+
+#[test]
+fn string_indices_compare_by_position() {
+    assert_eq!(
+        run(
+            "let s = \"abc\"\nlet a = s.startIndex\nlet b = s.index(after: a)\nprint(a < b)\nprint(b <= b)\nprint(a > b)\nprint(a == s.startIndex)\nprint(a != b)\nprint(s.endIndex >= b)"
+        ),
+        "true\ntrue\nfalse\ntrue\ntrue\ntrue\n"
+    );
+}
+
+#[test]
+fn an_index_of_a_string_walks_the_string() {
+    assert_eq!(
+        run(
+            "let s = \"héllo\"\nvar i = s.startIndex\nvar n = 0\nwhile i < s.endIndex {\n  n += 1\n  i = s.index(after: i)\n}\nprint(n)\nprint(\"\".startIndex == \"\".endIndex)"
+        ),
+        "5\ntrue\n"
+    );
+}
+
+#[test]
+fn an_index_is_not_an_integer() {
+    let message = build_error("func main() {\n  let s = \"ab\"\n  let n: Int = s.startIndex\n}");
+    assert!(message.contains("String.Index"), "{message}");
+    let message = build_error("func main() {\n  let s = \"ab\"\n  print(s.index(1))\n}");
+    assert!(message.contains("index"), "{message}");
 }

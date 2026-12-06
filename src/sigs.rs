@@ -67,6 +67,8 @@ pub const WEAK_CELL_DEF: usize = TUPLE_DEF + MAX_TUPLE - 1;
 pub const UNOWNED_CELL_DEF: usize = WEAK_CELL_DEF + 1;
 pub const META: &str = "$Meta";
 pub const META_DEF: usize = UNOWNED_CELL_DEF + 1;
+pub const STRING_INDEX: &str = "String.Index";
+pub const STRING_INDEX_DEF: usize = META_DEF + 1;
 pub const DICTIONARY: &str = "Dictionary";
 pub const SET: &str = "Set";
 pub const DICT_COUNT: usize = 4;
@@ -177,6 +179,18 @@ fn meta_decl() -> StructDecl {
         vec![Field::new("desc".to_string(), false, TypeRef::from("Int"))],
     )
     .with_generics(vec!["T".to_string()])
+}
+
+fn string_index_decl() -> StructDecl {
+    StructDecl::new(
+        0,
+        STRING_INDEX.to_string(),
+        vec![Field::new(
+            "offset".to_string(),
+            false,
+            TypeRef::from("Int"),
+        )],
+    )
 }
 
 fn cell_decl() -> StructDecl {
@@ -808,6 +822,7 @@ impl Signatures {
         sigs.register_struct_def(&weak_cell_decl())?;
         sigs.register_struct_def(&unowned_cell_decl())?;
         sigs.register_struct_def(&meta_decl())?;
+        sigs.register_struct_def(&string_index_decl())?;
         for decl in decls {
             match decl {
                 Decl::Struct(s) => sigs.register_struct_def(s)?,
@@ -4115,6 +4130,11 @@ impl Signatures {
             .iter()
             .find(|(n, _, _)| n == name)
             .map(|(_, ty, mutable)| (*ty, *mutable))
+    }
+
+    pub fn string_index(&self) -> CResult<Ty> {
+        let id = self.instantiate_struct(STRING_INDEX_DEF, Vec::new(), &[], 0)?;
+        Ok(self.struct_ty(STRING_INDEX_DEF, id))
     }
 
     pub fn meta_of(&self, ty: Ty) -> CResult<Ty> {

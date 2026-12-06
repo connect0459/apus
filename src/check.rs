@@ -3366,6 +3366,24 @@ impl<'a> FnCx<'a> {
                 "count" => StrOp::Count,
                 "isEmpty" => StrOp::IsEmpty,
                 "first" | "last" => return Ok(self.string_end(base, name == "first")),
+                "startIndex" => return self.string_position(TExpr::Int(0)),
+                "endIndex" => {
+                    let held = self.temp(Ty::Str);
+                    let bytes = TExpr::StrOp {
+                        op: StrOp::Count,
+                        args: vec![TExpr::Local(held, Ty::Str)],
+                    };
+                    return self.string_position(TExpr::StrOp {
+                        op: StrOp::ScalarCount,
+                        args: vec![
+                            TExpr::Bind {
+                                local: held,
+                                init: Box::new(base),
+                            },
+                            bytes,
+                        ],
+                    });
+                }
                 _ => {
                     return Err(CheckError::at(
                         line,
@@ -11036,6 +11054,9 @@ impl<'a> FnCx<'a> {
         if name == "firstIndex" {
             return self.string_first_index(line, receiver, args);
         }
+        if matches!(name, "index" | "distance") {
+            return self.string_index_method(line, name, args);
+        }
         if name == "split" {
             return self.string_split(line, receiver, args);
         }
@@ -11152,16 +11173,71 @@ impl<'a> FnCx<'a> {
         })
     }
 
+    fn string_position(&self, offset: TExpr) -> CResult<TExpr> {
+        let ty = self.sigs.string_index()?;
+        Ok(self.sigs.construct(ty, vec![offset]))
+    }
+
+    fn string_offset(&mut self, expr: &Expr) -> CResult<TExpr> {
+        let value = self.value(expr)?;
+        if value.ty() == self.sigs.string_index()? {
+            return Ok(TExpr::Field {
+                base: Box::new(value),
+                index: 0,
+                ty: Ty::Int,
+            });
+        }
+        self.expect(expr.line(), Ty::Int, value.ty())?;
+        Ok(value)
+    }
+
+    fn string_index_method(&mut self, line: u32, name: &str, args: &[Arg]) -> CResult<TExpr> {
+        let usage = "'index' takes 'after:', 'before:' or an index and 'offsetBy:'; 'distance' takes 'from:' and 'to:'";
+        let labels: Vec<Option<&str>> = args.iter().map(Arg::label).collect();
+        let index = self.sigs.string_index()?;
+        let offset = |cx: &mut Self, arg: &Arg| -> CResult<TExpr> {
+            cx.expected = Some(index);
+            let value = cx.value(arg.value())?;
+            cx.expect(line, index, value.ty())?;
+            Ok(TExpr::Field {
+                base: Box::new(value),
+                index: 0,
+                ty: Ty::Int,
+            })
+        };
+        match (name, labels.as_slice()) {
+            ("index", [Some("after")]) => {
+                let at = offset(self, &args[0])?;
+                self.string_position(compare(BinOp::Add, at, TExpr::Int(1)))
+            }
+            ("index", [Some("before")]) => {
+                let at = offset(self, &args[0])?;
+                self.string_position(compare(BinOp::Sub, at, TExpr::Int(1)))
+            }
+            ("index", [None, Some("offsetBy")]) => {
+                let at = offset(self, &args[0])?;
+                let by = self.int_value(args[1].value())?;
+                self.string_position(compare(BinOp::Add, at, by))
+            }
+            ("distance", [Some("from"), Some("to")]) => {
+                let from = offset(self, &args[0])?;
+                let to = offset(self, &args[1])?;
+                Ok(compare(BinOp::Sub, to, from))
+            }
+            _ => Err(CheckError::at(line, usage)),
+        }
+    }
+
     fn string_subscript(&mut self, text: TExpr, index: &Expr) -> CResult<TExpr> {
         if let ExprKind::Range { lo, hi, inclusive } = index.kind() {
-            let low = self.int_value(lo)?;
-            let mut high = self.int_value(hi)?;
+            let low = self.string_offset(lo)?;
+            let mut high = self.string_offset(hi)?;
             if *inclusive {
                 high = compare(BinOp::Add, high, TExpr::Int(1));
             }
             return Ok(text_op(StrOp::ScalarSlice, vec![text, low, high]));
         }
-        let position = self.int_value(index)?;
+        let position = self.string_offset(index)?;
         Ok(text_op(StrOp::ScalarAt, vec![text, position]))
     }
 
@@ -11197,7 +11273,7 @@ impl<'a> FnCx<'a> {
         self.expected = Some(Ty::Char);
         let needle = self.value(arg.value())?;
         self.expect(line, Ty::Char, needle.ty())?;
-        let optional = self.sigs.optional_of(Ty::Int)?;
+        let optional = self.sigs.optional_of(self.sigs.string_index()?)?;
         let text = self.temp(Ty::Str);
         let at = self.temp(Ty::Int);
         let found = TExpr::Bind {
@@ -11227,10 +11303,10 @@ impl<'a> FnCx<'a> {
                 ty: optional,
                 args: vec![
                     TExpr::Int(SOME_CASE as i64),
-                    TExpr::StrOp {
+                    self.string_position(TExpr::StrOp {
                         op: StrOp::ScalarCount,
                         args: vec![TExpr::Local(text, Ty::Str), TExpr::Local(at, Ty::Int)],
-                    },
+                    })?,
                 ],
             }),
             ty: optional,
@@ -11676,6 +11752,21 @@ impl<'a> FnCx<'a> {
                         elem,
                         args: vec![lhs, rhs],
                         ty,
+                    });
+                }
+                if matches!(op, BinOp::Lt | BinOp::Gt | BinOp::Le | BinOp::Ge)
+                    && lhs.ty() == self.sigs.string_index()?
+                {
+                    self.expect(line, lhs.ty(), rhs.ty())?;
+                    let offset = |value: TExpr| TExpr::Field {
+                        base: Box::new(value),
+                        index: 0,
+                        ty: Ty::Int,
+                    };
+                    return Ok(TExpr::Binary {
+                        op: *op,
+                        lhs: Box::new(offset(lhs)),
+                        rhs: Box::new(offset(rhs)),
                     });
                 }
                 if *op == BinOp::Add && lhs.ty() == Ty::Str {
