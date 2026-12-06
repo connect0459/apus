@@ -1,0 +1,807 @@
+use super::*;
+
+impl<'a> FnCx<'a> {
+    pub(super) fn for_elements(
+        &mut self,
+        line: u32,
+        var: &str,
+        array: TExpr,
+        elem: Ty,
+        body: &[Stmt],
+    ) -> CResult<TStmt> {
+        let array_ty = array.ty();
+        let held = self.temp(array_ty);
+        let position = self.temp(Ty::Int);
+        let count = |held: LocalId| TExpr::Field {
+            base: Box::new(TExpr::Local(held, array_ty)),
+            index: ARRAY_COUNT,
+            ty: Ty::Int,
+        };
+        self.scopes.push(HashMap::new());
+        let result = self.declare(line, var, elem, false).and_then(|local| {
+            let mut stmts = vec![
+                TStmt::Let {
+                    local,
+                    init: TExpr::ArrayOp {
+                        op: ArrayOp::Get,
+                        elem,
+                        args: vec![
+                            TExpr::Local(held, array_ty),
+                            TExpr::Local(position, Ty::Int),
+                        ],
+                        ty: elem,
+                    },
+                },
+                TStmt::Assign {
+                    local: position,
+                    value: TExpr::Binary {
+                        op: BinOp::Add,
+                        lhs: Box::new(TExpr::Local(position, Ty::Int)),
+                        rhs: Box::new(TExpr::Int(1)),
+                    },
+                },
+            ];
+            stmts.extend(self.in_target(TargetKind::Loop, |cx| cx.block(body))?);
+            Ok(TStmt::While {
+                cond: TExpr::Binary {
+                    op: BinOp::Lt,
+                    lhs: Box::new(TExpr::Local(position, Ty::Int)),
+                    rhs: Box::new(count(held)),
+                },
+                body: stmts,
+            })
+        });
+        self.scopes.pop();
+        Ok(TStmt::If {
+            cond: TExpr::Bool(true),
+            then_body: vec![
+                TStmt::Let {
+                    local: held,
+                    init: array,
+                },
+                TStmt::Let {
+                    local: position,
+                    init: TExpr::Int(0),
+                },
+                result?,
+            ],
+            else_body: Vec::new(),
+        })
+    }
+
+    pub(super) fn for_characters(
+        &mut self,
+        line: u32,
+        var: &str,
+        text: TExpr,
+        body: &[Stmt],
+    ) -> CResult<TStmt> {
+        let held = self.temp(Ty::Str);
+        let offset = self.temp(Ty::Int);
+        self.scopes.push(HashMap::new());
+        let result = self.declare(line, var, Ty::Char, false).and_then(|local| {
+            let mut stmts = vec![
+                TStmt::Let {
+                    local,
+                    init: TExpr::StrOp {
+                        op: StrOp::CharAt,
+                        args: vec![TExpr::Local(held, Ty::Str), TExpr::Local(offset, Ty::Int)],
+                    },
+                },
+                TStmt::Assign {
+                    local: offset,
+                    value: TExpr::Binary {
+                        op: BinOp::Add,
+                        lhs: Box::new(TExpr::Local(offset, Ty::Int)),
+                        rhs: Box::new(TExpr::StrOp {
+                            op: StrOp::CharWidth,
+                            args: vec![TExpr::Local(local, Ty::Char)],
+                        }),
+                    },
+                },
+            ];
+            stmts.extend(self.in_target(TargetKind::Loop, |cx| cx.block(body))?);
+            Ok(TStmt::While {
+                cond: TExpr::Binary {
+                    op: BinOp::Lt,
+                    lhs: Box::new(TExpr::Local(offset, Ty::Int)),
+                    rhs: Box::new(TExpr::StrOp {
+                        op: StrOp::Count,
+                        args: vec![TExpr::Local(held, Ty::Str)],
+                    }),
+                },
+                body: stmts,
+            })
+        });
+        self.scopes.pop();
+        Ok(TStmt::If {
+            cond: TExpr::Bool(true),
+            then_body: vec![
+                TStmt::Let {
+                    local: held,
+                    init: text,
+                },
+                TStmt::Let {
+                    local: offset,
+                    init: TExpr::Int(0),
+                },
+                result?,
+            ],
+            else_body: Vec::new(),
+        })
+    }
+
+    pub(super) fn character_literal(line: u32, text: &str) -> CResult<TExpr> {
+        let mut chars = text.chars();
+        match (chars.next(), chars.next()) {
+            (Some(c), None) => Ok(TExpr::Char(u32::from(c))),
+            _ => Err(CheckError::at(
+                line,
+                "a Character literal must hold exactly one character",
+            )),
+        }
+    }
+
+    pub(super) fn character_conversion(&mut self, line: u32, args: &[Arg]) -> CResult<TExpr> {
+        let usage = "Character takes exactly one unlabeled argument";
+        let [arg] = args else {
+            return Err(CheckError::at(line, usage));
+        };
+        if arg.label().is_some() {
+            return Err(CheckError::at(line, usage));
+        }
+        self.expected = Some(Ty::Char);
+        let value = self.value(arg.value())?;
+        match value.ty() {
+            Ty::Char => Ok(value),
+            Ty::Int => Ok(TExpr::StrOp {
+                op: StrOp::CharFromInt,
+                args: vec![value],
+            }),
+            Ty::Str => Ok(TExpr::StrOp {
+                op: StrOp::CharFromString,
+                args: vec![value],
+            }),
+            other => Err(CheckError::at(
+                line,
+                format!(
+                    "cannot convert a value of type {} to Character",
+                    self.name_of(other)
+                ),
+            )),
+        }
+    }
+
+    pub(super) fn character_property(
+        &mut self,
+        line: u32,
+        base: TExpr,
+        name: &str,
+    ) -> CResult<TExpr> {
+        let value = TExpr::StrOp {
+            op: StrOp::CharValue,
+            args: vec![base],
+        };
+        let ranges: &[(i64, i64)] = match name {
+            "unicodeValue" => return Ok(value),
+            "isLetter" => &[(65, 90), (97, 122)],
+            "isNumber" => &[(48, 57)],
+            "isUppercase" => &[(65, 90)],
+            "isLowercase" => &[(97, 122)],
+            "isWhitespace" => &[(9, 13), (32, 32)],
+            "isPunctuation" => &[(33, 47), (58, 64), (91, 96), (123, 126)],
+            "isASCII" => &[(0, 127)],
+            _ => {
+                return Err(CheckError::at(
+                    line,
+                    format!("Character has no member '{name}'"),
+                ));
+            }
+        };
+        let held = self.temp(Ty::Int);
+        let mut source = Some(value);
+        let mut any: Option<TExpr> = None;
+        for (low, high) in ranges {
+            let operand = match source.take() {
+                Some(value) => TExpr::Bind {
+                    local: held,
+                    init: Box::new(value),
+                },
+                None => TExpr::Local(held, Ty::Int),
+            };
+            let inside = TExpr::Binary {
+                op: BinOp::And,
+                lhs: Box::new(TExpr::Binary {
+                    op: BinOp::Ge,
+                    lhs: Box::new(operand),
+                    rhs: Box::new(TExpr::Int(*low)),
+                }),
+                rhs: Box::new(TExpr::Binary {
+                    op: BinOp::Le,
+                    lhs: Box::new(TExpr::Local(held, Ty::Int)),
+                    rhs: Box::new(TExpr::Int(*high)),
+                }),
+            };
+            any = Some(match any {
+                None => inside,
+                Some(before) => TExpr::Binary {
+                    op: BinOp::Or,
+                    lhs: Box::new(before),
+                    rhs: Box::new(inside),
+                },
+            });
+        }
+        Ok(any.unwrap_or(TExpr::Bool(false)))
+    }
+
+    pub(super) fn string_conversion(&mut self, line: u32, args: &[Arg]) -> CResult<TExpr> {
+        let usage = "String takes exactly one unlabeled argument";
+        let [arg] = args else {
+            return Err(CheckError::at(line, usage));
+        };
+        if arg.label().is_some() {
+            return Err(CheckError::at(line, usage));
+        }
+        let value = self.value(arg.value())?;
+        self.text_of(line, value)
+    }
+
+    pub(super) fn text_of(&mut self, line: u32, value: TExpr) -> CResult<TExpr> {
+        match value.ty() {
+            Ty::Str => Ok(value),
+            Ty::Char => Ok(TExpr::StrOp {
+                op: StrOp::FromChar,
+                args: vec![value],
+            }),
+            Ty::Int => Ok(TExpr::StrOp {
+                op: StrOp::FromInt,
+                args: vec![value],
+            }),
+            Ty::Bool => Ok(TExpr::Select {
+                cond: Box::new(value),
+                then: Box::new(TExpr::Str("true".to_string())),
+                otherwise: Box::new(TExpr::Str("false".to_string())),
+                ty: Ty::Str,
+            }),
+            Ty::Void => Ok(TExpr::Then {
+                value: Box::new(TExpr::Str("()".to_string())),
+                after: vec![TStmt::Eval(value)],
+            }),
+            Ty::Enum(_) if !self.is_describable(value.ty()) => Ok(self.enum_name(value)),
+            other if self.sigs.meta_target(other).is_some() => Ok(self.meta_text(value)),
+            other if self.sigs.tuple_elements(other).is_some() => self.tuple_text(line, value),
+            other if self.sigs.array_element(other).is_some() => Ok(self.array_text(value)),
+            other if self.is_describable(other) => self.description_of(line, value),
+            other => Err(CheckError::at(
+                line,
+                format!(
+                    "cannot convert a value of type {} to String",
+                    self.name_of(other)
+                ),
+            )),
+        }
+    }
+
+    pub(super) fn is_describable(&self, ty: Ty) -> bool {
+        self.sigs.conforms(ty, CUSTOM_STRING_CONVERTIBLE)
+    }
+
+    pub(super) fn description_of(&mut self, line: u32, value: TExpr) -> CResult<TExpr> {
+        let text = self.field_of(line, value, "description")?;
+        self.expect(line, Ty::Str, text.ty())?;
+        Ok(text)
+    }
+
+    pub(super) fn element_text(&mut self, line: u32, value: TExpr) -> CResult<TExpr> {
+        let quote = |text: TExpr| {
+            text_op(
+                StrOp::Concat,
+                vec![
+                    text_op(StrOp::Concat, vec![TExpr::Str("\"".to_string()), text]),
+                    TExpr::Str("\"".to_string()),
+                ],
+            )
+        };
+        match value.ty() {
+            Ty::Str => Ok(quote(value)),
+            Ty::Char => Ok(quote(text_op(StrOp::FromChar, vec![value]))),
+            _ => self.text_of(line, value),
+        }
+    }
+
+    pub(super) fn array_text(&self, value: TExpr) -> TExpr {
+        TExpr::Call {
+            callee: ARRAY_TEXT.to_string(),
+            type_args: vec![value.ty()],
+            args: vec![value],
+            ret: Ty::Str,
+        }
+    }
+
+    pub(super) fn tuple_text(&mut self, line: u32, value: TExpr) -> CResult<TExpr> {
+        let ty = value.ty();
+        let Some(elements) = self.sigs.tuple_elements(ty) else {
+            return Err(CheckError::at(line, "internal error: not a tuple"));
+        };
+        let labels = self.sigs.tuple_labels(ty).unwrap_or_default();
+        let held = self.temp(ty);
+        let mut source = Some(value);
+        let concat = |left: TExpr, right: TExpr| text_op(StrOp::Concat, vec![left, right]);
+        let literal = |text: &str| TExpr::Str(text.to_string());
+        let mut text = literal("(");
+        for (index, element) in elements.iter().enumerate() {
+            if index > 0 {
+                text = concat(text, literal(", "));
+            }
+            if let Some(Some(label)) = labels.get(index) {
+                text = concat(text, literal(&format!("{label}: ")));
+            }
+            let base = match source.take() {
+                Some(value) => TExpr::Bind {
+                    local: held,
+                    init: Box::new(value),
+                },
+                None => TExpr::Local(held, ty),
+            };
+            let field = TExpr::Field {
+                base: Box::new(base),
+                index,
+                ty: *element,
+            };
+            let shown = match *element {
+                Ty::Int => text_op(StrOp::FromInt, vec![field]),
+                Ty::Bool => TExpr::Select {
+                    cond: Box::new(field),
+                    then: Box::new(literal("true")),
+                    otherwise: Box::new(literal("false")),
+                    ty: Ty::Str,
+                },
+                Ty::Str => concat(concat(literal("\""), field), literal("\"")),
+                Ty::Char => concat(
+                    concat(literal("\""), text_op(StrOp::FromChar, vec![field])),
+                    literal("\""),
+                ),
+                Ty::Enum(_) if !self.is_describable(*element) => self.enum_name(field),
+                other if self.sigs.tuple_elements(other).is_some() => {
+                    self.tuple_text(line, field)?
+                }
+                other if self.sigs.array_element(other).is_some() => self.array_text(field),
+                other if self.is_describable(other) => self.description_of(line, field)?,
+                other => {
+                    return Err(CheckError::at(
+                        line,
+                        format!(
+                            "cannot print a tuple that holds a value of type {}",
+                            self.name_of(other)
+                        ),
+                    ));
+                }
+            };
+            text = concat(text, shown);
+        }
+        Ok(concat(text, literal(")")))
+    }
+
+    pub(super) fn enum_name(&mut self, value: TExpr) -> TExpr {
+        let ty = value.ty();
+        let names: Vec<String> = self
+            .sigs
+            .enum_of(ty)
+            .map(|sig| sig.cases().iter().map(|c| c.name().to_string()).collect())
+            .unwrap_or_default();
+        let held = self.temp(ty);
+        let mut subject = Some(value);
+        let mut conditions: Vec<(TExpr, String)> = Vec::new();
+        for (index, name) in names.iter().enumerate().take(names.len().saturating_sub(1)) {
+            let lhs = match subject.take() {
+                Some(value) => TExpr::Bind {
+                    local: held,
+                    init: Box::new(value),
+                },
+                None => TExpr::Local(held, ty),
+            };
+            conditions.push((
+                TExpr::Binary {
+                    op: BinOp::Eq,
+                    lhs: Box::new(lhs),
+                    rhs: Box::new(TExpr::EnumCase { ty, index }),
+                },
+                name.clone(),
+            ));
+        }
+        let mut result = TExpr::Str(names.last().cloned().unwrap_or_default());
+        for (condition, name) in conditions.into_iter().rev() {
+            result = TExpr::Select {
+                cond: Box::new(condition),
+                then: Box::new(TExpr::Str(name)),
+                otherwise: Box::new(result),
+                ty: Ty::Str,
+            };
+        }
+        result
+    }
+
+    pub(super) fn string_end(&mut self, text: TExpr, first: bool) -> TExpr {
+        let optional = self.sigs.optional_of(Ty::Char).unwrap_or(Ty::Int);
+        let held = self.temp(Ty::Str);
+        let source = TExpr::Local(held, Ty::Str);
+        let character = if first {
+            TExpr::StrOp {
+                op: StrOp::CharAt,
+                args: vec![source, TExpr::Int(0)],
+            }
+        } else {
+            TExpr::StrOp {
+                op: StrOp::LastChar,
+                args: vec![source],
+            }
+        };
+        TExpr::Select {
+            cond: Box::new(TExpr::StrOp {
+                op: StrOp::IsEmpty,
+                args: vec![TExpr::Bind {
+                    local: held,
+                    init: Box::new(text),
+                }],
+            }),
+            then: Box::new(self.none_of(optional)),
+            otherwise: Box::new(TExpr::StructInit {
+                ty: optional,
+                args: vec![TExpr::Int(SOME_CASE as i64), character],
+            }),
+            ty: optional,
+        }
+    }
+
+    pub(super) fn character_method(
+        &mut self,
+        line: u32,
+        receiver: TExpr,
+        name: &str,
+        args: &[Arg],
+    ) -> CResult<TExpr> {
+        let op = match name {
+            "uppercased" => StrOp::Uppercased,
+            "lowercased" => StrOp::Lowercased,
+            _ => {
+                return Err(CheckError::at(
+                    line,
+                    format!("Character has no method '{name}'"),
+                ));
+            }
+        };
+        if !args.is_empty() {
+            return Err(CheckError::at(line, format!("'{name}' takes no arguments")));
+        }
+        Ok(TExpr::StrOp {
+            op,
+            args: vec![TExpr::StrOp {
+                op: StrOp::FromChar,
+                args: vec![receiver],
+            }],
+        })
+    }
+
+    pub(super) fn string_method(
+        &mut self,
+        line: u32,
+        receiver: TExpr,
+        name: &str,
+        args: &[Arg],
+    ) -> CResult<TExpr> {
+        let whole = match name {
+            "reversed" => Some(StrOp::Reversed),
+            "uppercased" => Some(StrOp::Uppercased),
+            "lowercased" => Some(StrOp::Lowercased),
+            "trimmed" => Some(StrOp::Trimmed),
+            _ => None,
+        };
+        if let Some(op) = whole {
+            if !args.is_empty() {
+                return Err(CheckError::at(line, format!("'{name}' takes no arguments")));
+            }
+            return Ok(TExpr::StrOp {
+                op,
+                args: vec![receiver],
+            });
+        }
+        if args.first().and_then(Arg::label) == Some("while") {
+            let callee = match name {
+                "prefix" => Some("_stringPrefixWhile"),
+                "drop" => Some("_stringDropWhile"),
+                _ => None,
+            };
+            if let Some(callee) = callee {
+                return self.library_call(line, callee, name, vec![receiver], args);
+            }
+        }
+        if name == "replacingOccurrences" {
+            return self.string_replacement(line, receiver, args);
+        }
+        if name == "firstIndex" {
+            return self.string_first_index(line, receiver, args);
+        }
+        if matches!(name, "index" | "distance") {
+            return self.string_index_method(line, name, args);
+        }
+        if name == "split" {
+            return self.string_split(line, receiver, args);
+        }
+        let counted = match name {
+            "prefix" => Some(StrOp::Prefix),
+            "suffix" => Some(StrOp::Suffix),
+            "dropFirst" => Some(StrOp::DropFirst),
+            "dropLast" => Some(StrOp::DropLast),
+            _ => None,
+        };
+        if let Some(op) = counted {
+            let usage = format!("'{name}' takes exactly one unlabeled argument");
+            let [arg] = args else {
+                return Err(CheckError::at(line, usage));
+            };
+            if arg.label().is_some() {
+                return Err(CheckError::at(line, usage));
+            }
+            self.expected = Some(Ty::Int);
+            let value = self.value(arg.value())?;
+            self.expect(line, Ty::Int, value.ty())?;
+            return Ok(TExpr::StrOp {
+                op,
+                args: vec![receiver, value],
+            });
+        }
+        let op = match name {
+            "hasPrefix" => StrOp::HasPrefix,
+            "hasSuffix" => StrOp::HasSuffix,
+            "contains" => StrOp::Contains,
+            _ => {
+                return Err(CheckError::at(
+                    line,
+                    format!("String has no method '{name}'"),
+                ));
+            }
+        };
+        let usage = format!("'{name}' takes exactly one unlabeled argument");
+        let [arg] = args else {
+            return Err(CheckError::at(line, usage));
+        };
+        if arg.label().is_some() {
+            return Err(CheckError::at(line, usage));
+        }
+        self.expected = Some(Ty::Str);
+        let mut value = self.value(arg.value())?;
+        if op == StrOp::Contains && value.ty() == Ty::Char {
+            value = TExpr::StrOp {
+                op: StrOp::FromChar,
+                args: vec![value],
+            };
+        }
+        self.expect(line, Ty::Str, value.ty())?;
+        Ok(TExpr::StrOp {
+            op,
+            args: vec![receiver, value],
+        })
+    }
+
+    pub(super) fn string_split(
+        &mut self,
+        line: u32,
+        receiver: TExpr,
+        args: &[Arg],
+    ) -> CResult<TExpr> {
+        let usage = "'split' takes the label 'separator:'";
+        let [arg] = args else {
+            return Err(CheckError::at(line, usage));
+        };
+        if arg.label() != Some("separator") {
+            return Err(CheckError::at(line, usage));
+        }
+        self.expected = Some(Ty::Str);
+        let mut separator = self.value(arg.value())?;
+        if separator.ty() == Ty::Char {
+            separator = text_op(StrOp::FromChar, vec![separator]);
+        }
+        self.expect(line, Ty::Str, separator.ty())?;
+        let parts = self.sigs.array_of(Ty::Str, line)?;
+        Ok(TExpr::Call {
+            callee: SPLIT.to_string(),
+            type_args: vec![Ty::Str],
+            args: vec![receiver, separator],
+            ret: parts,
+        })
+    }
+
+    pub(super) fn array_joined(
+        &mut self,
+        line: u32,
+        receiver: TExpr,
+        args: &[Arg],
+    ) -> CResult<TExpr> {
+        let separator = match args {
+            [] => TExpr::Str(String::new()),
+            [arg] if arg.label() == Some("separator") => {
+                self.expected = Some(Ty::Str);
+                let value = self.value(arg.value())?;
+                self.expect(line, Ty::Str, value.ty())?;
+                value
+            }
+            _ => {
+                return Err(CheckError::at(
+                    line,
+                    "'joined' takes no argument or the label 'separator:'",
+                ));
+            }
+        };
+        let strings = self.sigs.array_of(Ty::Str, line)?;
+        if receiver.ty() != strings {
+            return Err(CheckError::at(
+                line,
+                format!(
+                    "'joined' needs an array of String, but found {}",
+                    self.name_of(receiver.ty())
+                ),
+            ));
+        }
+        Ok(TExpr::Call {
+            callee: JOINED.to_string(),
+            type_args: vec![Ty::Str],
+            args: vec![receiver, separator],
+            ret: Ty::Str,
+        })
+    }
+
+    pub(super) fn string_position(&self, offset: TExpr) -> CResult<TExpr> {
+        let ty = self.sigs.string_index()?;
+        Ok(self.sigs.construct(ty, vec![offset]))
+    }
+
+    pub(super) fn string_offset(&mut self, expr: &Expr) -> CResult<TExpr> {
+        let value = self.value(expr)?;
+        if value.ty() == self.sigs.string_index()? {
+            return Ok(TExpr::Field {
+                base: Box::new(value),
+                index: 0,
+                ty: Ty::Int,
+            });
+        }
+        self.expect(expr.line(), Ty::Int, value.ty())?;
+        Ok(value)
+    }
+
+    pub(super) fn string_index_method(
+        &mut self,
+        line: u32,
+        name: &str,
+        args: &[Arg],
+    ) -> CResult<TExpr> {
+        let usage = "'index' takes 'after:', 'before:' or an index and 'offsetBy:'; 'distance' takes 'from:' and 'to:'";
+        let labels: Vec<Option<&str>> = args.iter().map(Arg::label).collect();
+        let index = self.sigs.string_index()?;
+        let offset = |cx: &mut Self, arg: &Arg| -> CResult<TExpr> {
+            cx.expected = Some(index);
+            let value = cx.value(arg.value())?;
+            cx.expect(line, index, value.ty())?;
+            Ok(TExpr::Field {
+                base: Box::new(value),
+                index: 0,
+                ty: Ty::Int,
+            })
+        };
+        match (name, labels.as_slice()) {
+            ("index", [Some("after")]) => {
+                let at = offset(self, &args[0])?;
+                self.string_position(compare(BinOp::Add, at, TExpr::Int(1)))
+            }
+            ("index", [Some("before")]) => {
+                let at = offset(self, &args[0])?;
+                self.string_position(compare(BinOp::Sub, at, TExpr::Int(1)))
+            }
+            ("index", [None, Some("offsetBy")]) => {
+                let at = offset(self, &args[0])?;
+                let by = self.int_value(args[1].value())?;
+                self.string_position(compare(BinOp::Add, at, by))
+            }
+            ("distance", [Some("from"), Some("to")]) => {
+                let from = offset(self, &args[0])?;
+                let to = offset(self, &args[1])?;
+                Ok(compare(BinOp::Sub, to, from))
+            }
+            _ => Err(CheckError::at(line, usage)),
+        }
+    }
+
+    pub(super) fn string_subscript(&mut self, text: TExpr, index: &Expr) -> CResult<TExpr> {
+        if let ExprKind::Range { lo, hi, inclusive } = index.kind() {
+            let low = self.string_offset(lo)?;
+            let mut high = self.string_offset(hi)?;
+            if *inclusive {
+                high = compare(BinOp::Add, high, TExpr::Int(1));
+            }
+            return Ok(text_op(StrOp::ScalarSlice, vec![text, low, high]));
+        }
+        let position = self.string_offset(index)?;
+        Ok(text_op(StrOp::ScalarAt, vec![text, position]))
+    }
+
+    pub(super) fn string_replacement(
+        &mut self,
+        line: u32,
+        receiver: TExpr,
+        args: &[Arg],
+    ) -> CResult<TExpr> {
+        let usage = "'replacingOccurrences' takes the labels 'of:' and 'with:'";
+        let [target, replacement] = args else {
+            return Err(CheckError::at(line, usage));
+        };
+        if target.label() != Some("of") || replacement.label() != Some("with") {
+            return Err(CheckError::at(line, usage));
+        }
+        let mut values = vec![receiver];
+        for arg in [target, replacement] {
+            self.expected = Some(Ty::Str);
+            let value = self.value(arg.value())?;
+            self.expect(line, Ty::Str, value.ty())?;
+            values.push(value);
+        }
+        Ok(TExpr::StrOp {
+            op: StrOp::Replace,
+            args: values,
+        })
+    }
+
+    pub(super) fn string_first_index(
+        &mut self,
+        line: u32,
+        receiver: TExpr,
+        args: &[Arg],
+    ) -> CResult<TExpr> {
+        let usage = "'firstIndex' takes the label 'of:'";
+        let [arg] = args else {
+            return Err(CheckError::at(line, usage));
+        };
+        if arg.label() != Some("of") {
+            return Err(CheckError::at(line, usage));
+        }
+        self.expected = Some(Ty::Char);
+        let needle = self.value(arg.value())?;
+        self.expect(line, Ty::Char, needle.ty())?;
+        let optional = self.sigs.optional_of(self.sigs.string_index()?)?;
+        let text = self.temp(Ty::Str);
+        let at = self.temp(Ty::Int);
+        let found = TExpr::Bind {
+            local: at,
+            init: Box::new(TExpr::StrOp {
+                op: StrOp::ByteIndex,
+                args: vec![
+                    TExpr::Bind {
+                        local: text,
+                        init: Box::new(receiver),
+                    },
+                    TExpr::StrOp {
+                        op: StrOp::FromChar,
+                        args: vec![needle],
+                    },
+                ],
+            }),
+        };
+        Ok(TExpr::Select {
+            cond: Box::new(TExpr::Binary {
+                op: BinOp::Lt,
+                lhs: Box::new(found),
+                rhs: Box::new(TExpr::Int(0)),
+            }),
+            then: Box::new(self.none_of(optional)),
+            otherwise: Box::new(TExpr::StructInit {
+                ty: optional,
+                args: vec![
+                    TExpr::Int(SOME_CASE as i64),
+                    self.string_position(TExpr::StrOp {
+                        op: StrOp::ScalarCount,
+                        args: vec![TExpr::Local(text, Ty::Str), TExpr::Local(at, Ty::Int)],
+                    })?,
+                ],
+            }),
+            ty: optional,
+        })
+    }
+}

@@ -1,0 +1,465 @@
+use super::*;
+
+impl<'a> FnCx<'a> {
+    pub(super) fn init_call(
+        &mut self,
+        line: u32,
+        owner: &str,
+        args: &[Arg],
+        expected: Option<Ty>,
+        explicit: Option<&[TypeRef]>,
+    ) -> CResult<TExpr> {
+        let sigs = self.sigs;
+        let names = sigs.initializers(owner);
+        let candidates: Vec<&String> = if names.len() == 1 {
+            names.iter().collect()
+        } else {
+            names
+                .iter()
+                .filter(|name| {
+                    sigs.func(name).is_some_and(|sig| {
+                        let completed = complete_arguments(sig.params(), args);
+                        completed.len() == sig.params().len()
+                            && sig
+                                .params()
+                                .iter()
+                                .zip(completed.iter())
+                                .all(|(param, arg)| param.label() == arg.label())
+                    })
+                })
+                .collect()
+        };
+        let exact: Vec<&String> = candidates
+            .iter()
+            .copied()
+            .filter(|name| {
+                sigs.func(name)
+                    .is_some_and(|sig| sig.params().len() == args.len())
+            })
+            .collect();
+        let candidates = if exact.is_empty() { candidates } else { exact };
+        let (name, checked) = match candidates.as_slice() {
+            [] => return Err(self.no_initializer(line, owner)),
+            [only] => {
+                let sig = sigs
+                    .func(only)
+                    .ok_or_else(|| CheckError::at(line, "internal error: unknown initializer"))?;
+                (
+                    (*only).clone(),
+                    self.check_arguments(line, only, sig, args)?,
+                )
+            }
+            several => self.choose_initializer(line, owner, several, args)?,
+        };
+        let sig = sigs
+            .func(&name)
+            .ok_or_else(|| CheckError::at(line, "internal error: unknown initializer"))?;
+        let explicit = match explicit {
+            Some(given) => {
+                let owned = sigs.owner_generics(owner).min(sig.generics().len());
+                Some(self.explicit_args(line, owner, owned, given)?)
+            }
+            None => None,
+        };
+        self.finish_call(line, &name, sig, checked, expected, explicit)
+    }
+
+    pub(super) fn no_initializer(&self, line: u32, owner: &str) -> CheckError {
+        let prefix = format!("{owner}.");
+        let choices: Vec<&str> = self
+            .sigs
+            .initializers(owner)
+            .iter()
+            .map(|name| name.strip_prefix(&prefix).unwrap_or(name))
+            .collect();
+        CheckError::at(
+            line,
+            format!(
+                "no initializer of '{owner}' takes these arguments; the choices are {}",
+                choices.join(", ")
+            ),
+        )
+    }
+
+    pub(super) fn choose_initializer(
+        &mut self,
+        line: u32,
+        owner: &str,
+        candidates: &[&String],
+        args: &[Arg],
+    ) -> CResult<(String, Vec<TExpr>)> {
+        let sigs = self.sigs;
+        let cands: Vec<Cand> = candidates
+            .iter()
+            .filter_map(|name| {
+                let sig = sigs.func(name)?;
+                Some(Cand {
+                    name,
+                    params: sig.params(),
+                    generics: sig.generics().len(),
+                })
+            })
+            .collect();
+        match self.best_candidate(&cands, args)? {
+            Choice::Chosen(name, checked) => Ok((name, checked)),
+            Choice::Tied => Err(CheckError::at(
+                line,
+                format!("ambiguous use of an initializer of '{owner}'"),
+            )),
+            Choice::Nothing => Err(self.no_initializer(line, owner)),
+        }
+    }
+
+    pub(super) fn best_candidate(&mut self, candidates: &[Cand], args: &[Arg]) -> CResult<Choice> {
+        let sigs = self.sigs;
+        let mut checked = Vec::with_capacity(args.len());
+        for (position, arg) in args.iter().enumerate() {
+            let wanted: Vec<Ty> = candidates
+                .iter()
+                .filter_map(|cand| cand.params.get(position))
+                .map(ParamSig::ty)
+                .collect();
+            if let Some(first) = wanted.first()
+                && wanted.iter().all(|ty| ty == first)
+                && !sigs.has_param(*first)
+            {
+                self.expected = Some(*first);
+            }
+            checked.push(self.value(arg.value())?);
+        }
+        let mut best: Option<(usize, &str)> = None;
+        let mut tied = false;
+        for cand in candidates {
+            let Some(score) = self.candidate_score(cand.params, cand.generics, &checked) else {
+                continue;
+            };
+            match best {
+                Some((top, _)) if score < top => {}
+                Some((top, _)) if score == top => tied = true,
+                _ => {
+                    best = Some((score, cand.name));
+                    tied = false;
+                }
+            }
+        }
+        Ok(match best {
+            None => Choice::Nothing,
+            Some(_) if tied => Choice::Tied,
+            Some((_, name)) => Choice::Chosen(name.to_string(), checked),
+        })
+    }
+
+    pub(super) fn method_member(
+        &mut self,
+        line: u32,
+        ty: Ty,
+        base: &str,
+        args: &[Arg],
+    ) -> CResult<Option<String>> {
+        let sigs = self.sigs;
+        let bound = self.bound_of(ty);
+        let found = sigs.method_candidates(ty, base, &bound, &self.bounds);
+        let by_labels: Vec<Cand> = found
+            .iter()
+            .filter(|cand| {
+                let completed = complete_arguments(cand.params(), args);
+                completed.len() == cand.params().len()
+                    && cand
+                        .params()
+                        .iter()
+                        .zip(completed.iter())
+                        .all(|(param, arg)| param.label() == arg.label())
+            })
+            .map(|cand| Cand {
+                name: cand.member(),
+                params: cand.params(),
+                generics: cand.generics(),
+            })
+            .collect();
+        let exact: Vec<Cand> = by_labels
+            .iter()
+            .filter(|cand| cand.params.len() == args.len())
+            .map(|cand| Cand {
+                name: cand.name,
+                params: cand.params,
+                generics: cand.generics,
+            })
+            .collect();
+        match (by_labels.as_slice(), exact.as_slice()) {
+            (_, _) if found.is_empty() => Ok(None),
+            ([], _) => Err(self.no_overload_among(line, base, &found)),
+            ([only], _) => Ok(Some(only.name.to_string())),
+            (_, []) => Err(self.no_overload_among(line, base, &found)),
+            (_, several) => match self.best_candidate(several, args)? {
+                Choice::Chosen(name, _) => Ok(Some(name)),
+                Choice::Tied => Err(CheckError::at(line, format!("ambiguous use of '{base}'"))),
+                Choice::Nothing => Err(self.no_overload_among(line, base, &found)),
+            },
+        }
+    }
+
+    pub(super) fn no_overload_among(
+        &self,
+        line: u32,
+        base: &str,
+        found: &[MethodCandidate],
+    ) -> CheckError {
+        let choices: Vec<&str> = found
+            .iter()
+            .map(|cand| cand.member().strip_prefix(base).unwrap_or(cand.member()))
+            .collect();
+        CheckError::at(
+            line,
+            format!(
+                "no overload of '{base}' takes these arguments; the choices are {}",
+                choices.join(", ")
+            ),
+        )
+    }
+
+    pub(super) fn overload_call(
+        &mut self,
+        line: u32,
+        base: &str,
+        args: &[Arg],
+        expected: Option<Ty>,
+        explicit: Option<&[TypeRef]>,
+    ) -> CResult<TExpr> {
+        let sigs = self.sigs;
+        let by_labels: Vec<&String> = sigs
+            .overloads(base)
+            .iter()
+            .filter(|name| {
+                sigs.func(name).is_some_and(|sig| {
+                    let completed = complete_arguments(sig.params(), args);
+                    completed.len() == sig.params().len()
+                        && sig
+                            .params()
+                            .iter()
+                            .zip(completed.iter())
+                            .all(|(param, arg)| param.label() == arg.label())
+                })
+            })
+            .collect();
+        let exact: Vec<&String> = by_labels
+            .iter()
+            .copied()
+            .filter(|name| {
+                sigs.func(name)
+                    .is_some_and(|sig| sig.params().len() == args.len())
+            })
+            .collect();
+        let (name, checked) = match (by_labels.as_slice(), exact.as_slice()) {
+            ([], _) => return Err(self.no_overload(line, base)),
+            ([only], _) => {
+                let sig = sigs
+                    .func(only)
+                    .ok_or_else(|| CheckError::at(line, "internal error: unknown overload"))?;
+                (
+                    (*only).clone(),
+                    self.check_arguments(line, only, sig, args)?,
+                )
+            }
+            (_, []) => return Err(self.no_overload(line, base)),
+            (_, several) => match self.best_candidate(&cands_of(sigs, several), args)? {
+                Choice::Chosen(name, checked) => (name, checked),
+                Choice::Tied => {
+                    return Err(CheckError::at(line, format!("ambiguous use of '{base}'")));
+                }
+                Choice::Nothing => return Err(self.no_overload(line, base)),
+            },
+        };
+        let sig = sigs
+            .func(&name)
+            .ok_or_else(|| CheckError::at(line, "internal error: unknown overload"))?;
+        let explicit = match explicit {
+            Some(given) => Some(self.explicit_args(line, &name, sig.generics().len(), given)?),
+            None => None,
+        };
+        self.finish_call(line, &name, sig, checked, expected, explicit)
+    }
+
+    pub(super) fn no_overload(&self, line: u32, base: &str) -> CheckError {
+        let choices: Vec<&str> = self
+            .sigs
+            .overloads(base)
+            .iter()
+            .map(|name| name.strip_prefix(base).unwrap_or(name))
+            .collect();
+        CheckError::at(
+            line,
+            format!(
+                "no overload of '{base}' takes these arguments; the choices are {}",
+                choices.join(", ")
+            ),
+        )
+    }
+
+    pub(super) fn candidate_score(
+        &self,
+        params: &[ParamSig],
+        generics: usize,
+        values: &[TExpr],
+    ) -> Option<usize> {
+        let sigs = self.sigs;
+        let mut bound: Vec<Option<Ty>> = vec![None; generics.max(8)];
+        let mut score = 0;
+        for (param, value) in params.iter().zip(values) {
+            let found = value.ty();
+            if param.ty() == found {
+                score += 3;
+            } else if sigs.has_param(param.ty()) {
+                if !sigs.unify(param.ty(), found, &mut bound) {
+                    return None;
+                }
+                score += if matches!(param.ty(), Ty::Param(_)) {
+                    1
+                } else {
+                    2
+                };
+            } else if !self.convertible(param.ty(), found) {
+                return None;
+            }
+        }
+        Some(score)
+    }
+
+    pub(super) fn expect_label(&self, line: u32, arg: &Arg, label: Option<&str>) -> CResult<()> {
+        if arg.label() == label {
+            Ok(())
+        } else {
+            Err(CheckError::at(
+                line,
+                format!(
+                    "argument label {:?} does not match the expected label {:?}",
+                    arg.label(),
+                    label
+                ),
+            ))
+        }
+    }
+
+    pub(super) fn finish_call(
+        &self,
+        line: u32,
+        callee: &str,
+        sig: &FuncSig,
+        checked: Vec<TExpr>,
+        expected: Option<Ty>,
+        explicit: Option<Vec<Ty>>,
+    ) -> CResult<TExpr> {
+        let sigs = self.sigs;
+        let patterns: Vec<Ty> = sig.params().iter().map(ParamSig::ty).collect();
+        let inout = sig.params().iter().any(ParamSig::is_inout);
+        let type_args = if sig.generics().is_empty() {
+            Vec::new()
+        } else if let Some(given) = explicit
+            .clone()
+            .filter(|given| given.len() == sig.generics().len())
+        {
+            given
+        } else {
+            let mut preset = sig.preset();
+            for (slot, ty) in preset.iter_mut().zip(explicit.iter().flatten()) {
+                *slot = Some(*ty);
+            }
+            let context = expected.map(|e| (sig.ret(), e));
+            let seen: Vec<TExpr>;
+            let values = if inout {
+                seen = sig
+                    .params()
+                    .iter()
+                    .zip(&checked)
+                    .map(
+                        |(p, v)| match sigs.cell_value(v.ty()).filter(|_| p.is_inout()) {
+                            Some(ty) => TExpr::Zero(ty),
+                            None => v.clone(),
+                        },
+                    )
+                    .collect();
+                &seen
+            } else {
+                &checked
+            };
+            self.infer_from(
+                preset,
+                line,
+                callee,
+                sig.generics(),
+                &patterns,
+                values,
+                context,
+            )?
+        };
+        if let Some((ty, protocol)) =
+            sigs.unsatisfied_bound(sig.bounds(), &type_args, &self.bounds, &self.extra_bounds)
+        {
+            return Err(CheckError::at(
+                line,
+                format!(
+                    "type '{}' does not conform to the protocol '{protocol}' required by '{callee}'",
+                    self.name_of(ty)
+                ),
+            ));
+        }
+        if let Some(message) =
+            sigs.unsatisfied_projection(sig, &type_args, &self.bounds, &self.extra_bounds)
+        {
+            return Err(CheckError::at(
+                line,
+                format!("{message}, required by '{callee}'"),
+            ));
+        }
+        let mut args = Vec::with_capacity(checked.len());
+        for ((pattern, param), value) in patterns.iter().zip(sig.params()).zip(checked) {
+            let wanted =
+                sigs.subst_with(*pattern, &type_args, &self.scope, &self.rewrites, line)?;
+            if param.is_inout() {
+                let held = sigs.cell_value(value.ty()).unwrap_or(value.ty());
+                self.expect(line, wanted, held)?;
+                args.push(value);
+            } else {
+                args.push(self.coerce(line, wanted, value)?);
+            }
+        }
+        let ret = sigs.subst_with(sig.ret(), &type_args, &self.scope, &self.rewrites, line)?;
+        Ok(TExpr::Call {
+            callee: callee.to_string(),
+            type_args,
+            args,
+            ret,
+        })
+    }
+
+    pub(super) fn generic_call(
+        &mut self,
+        line: u32,
+        callee: &str,
+        type_args: &[TypeRef],
+        args: &[Arg],
+        expected: Option<Ty>,
+    ) -> CResult<TExpr> {
+        if let Some(target) = self.alias_callee(callee, Some(type_args)) {
+            let inner = target.args().to_vec();
+            return self.call_with(line, target.name(), args, expected, Some(inner.as_slice()));
+        }
+        if matches!(callee, ARRAY | DICTIONARY | SET) {
+            return self.collection_init(line, callee, Some(type_args), args, expected);
+        }
+        let type_callee = self.qualified_type(callee);
+        let callee = type_callee.as_deref().unwrap_or(callee);
+        let is_type =
+            self.sigs.struct_def(callee).is_some() || self.sigs.enum_def(callee).is_some();
+        let completed = self
+            .sigs
+            .with_outer_arguments(callee, type_args, &self.scope);
+        let type_args = completed.as_deref().unwrap_or(type_args);
+        if is_type && self.sigs.has_init(callee) {
+            return self.init_call(line, callee, args, None, Some(type_args));
+        }
+        match self.sigs.struct_def(callee) {
+            Some(def) => self.struct_init(line, def, Some(type_args), args, None),
+            None => self.call_with(line, callee, args, expected, Some(type_args)),
+        }
+    }
+}

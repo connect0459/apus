@@ -1,0 +1,447 @@
+use super::*;
+
+pub(super) fn init_prelude(
+    cx: &mut FnCx,
+    func: &FuncDecl,
+    ty: Ty,
+    body: &[Stmt],
+) -> CResult<Vec<TStmt>> {
+    let methods = cx.sigs.method_names(ty);
+    let methods: Vec<&str> = methods.iter().map(String::as_str).collect();
+    let params: Vec<&str> = func.params().iter().map(|p| p.name()).collect();
+    let init = if cx.sigs.is_enum_ty(ty) {
+        let scope = InitScope::new(&[], &methods, &params);
+        check_enum_initialization(body, scope, func.line())
+            .map_err(|violation| CheckError::at(violation.line(), violation.message()))?;
+        match ty {
+            Ty::Struct(id) => zero_struct(cx, func, id, ty)?,
+            _ => TExpr::Zero(ty),
+        }
+    } else {
+        let (Ty::Struct(id) | Ty::Class(id)) = ty else {
+            return Err(CheckError::at(
+                func.line(),
+                "internal error: an initializer needs a struct, a class or an enum",
+            ));
+        };
+        let sig = cx
+            .sigs
+            .struct_sig(id)
+            .ok_or_else(|| CheckError::at(func.line(), "internal error: unknown struct"))?;
+        let members: Vec<&str> = sig.members().map(|(_, f)| f.name()).collect();
+        let parent = cx.sigs.superclass(ty);
+        let inherited = match parent {
+            Some(Ty::Class(parent)) => cx
+                .sigs
+                .struct_sig(parent)
+                .map_or(0, |s| s.members().count()),
+            _ => 0,
+        };
+        let own = &members[inherited.min(members.len())..];
+        let scope = InitScope::new(&members, &methods, &params);
+        let scope = if parent.is_some() {
+            scope.with_superclass(own)
+        } else {
+            scope
+        };
+        check_initialization(body, scope, func.line())
+            .map_err(|violation| CheckError::at(violation.line(), violation.message()))?;
+        zero_struct(cx, func, id, ty)?
+    };
+    let local = cx.declare(func.line(), "self", ty, true)?;
+    cx.init_self = Some(local);
+    Ok(vec![TStmt::Let { local, init }])
+}
+
+pub(super) fn with_member_defaults(sigs: &Signatures, func: &FuncDecl, ty: Ty) -> Vec<Stmt> {
+    let delegates = func.body().iter().any(|stmt| {
+        matches!(stmt.kind(), StmtKind::Expr(expr)
+            if matches!(expr.kind(), ExprKind::MemberCall { base, name, .. }
+                if name == "init" && matches!(base.kind(), ExprKind::Ident(n) if n == "self")))
+    });
+    let (Ty::Struct(id) | Ty::Class(id)) = ty else {
+        return func.body().to_vec();
+    };
+    let (Some(sig), Some(owner)) = (sigs.struct_sig(id), sigs.owner_name(ty)) else {
+        return func.body().to_vec();
+    };
+    if delegates || !sigs.has_field_defaults(&owner) {
+        return func.body().to_vec();
+    }
+    let inherited = match sigs.superclass(ty) {
+        Some(Ty::Class(parent)) => sigs.struct_sig(parent).map_or(0, |s| s.members().count()),
+        _ => 0,
+    };
+    let line = func.line();
+    let mut body: Vec<Stmt> = sig
+        .members()
+        .skip(inherited)
+        .filter_map(|(_, field)| {
+            let value = sigs.field_default(&owner, field.name())?;
+            let target = Expr::new(
+                line,
+                ExprKind::Member {
+                    base: Box::new(Expr::new(line, ExprKind::Ident("self".to_string()))),
+                    name: field.name().to_string(),
+                },
+            );
+            Some(Stmt::new(
+                line,
+                StmtKind::Assign {
+                    target,
+                    op: None,
+                    value: value.clone(),
+                },
+            ))
+        })
+        .collect();
+    body.extend(func.body().iter().cloned());
+    body
+}
+
+pub(super) fn zero_struct(cx: &FnCx, func: &FuncDecl, id: StructId, ty: Ty) -> CResult<TExpr> {
+    let sig = cx
+        .sigs
+        .struct_sig(id)
+        .ok_or_else(|| CheckError::at(func.line(), "internal error: unknown struct"))?;
+    let zeros: Vec<TExpr> = sig.members().map(|(_, f)| TExpr::Zero(f.ty())).collect();
+    Ok(cx.sigs.construct(ty, zeros))
+}
+
+impl<'a> FnCx<'a> {
+    pub(super) fn is_super_init(&self, expr: &Expr) -> bool {
+        matches!(
+            expr.kind(),
+            ExprKind::MemberCall { base, name, .. } if name == "init" && self.is_super(base)
+        )
+    }
+
+    pub(super) fn super_init(
+        &mut self,
+        line: u32,
+        expr: &Expr,
+        out: &mut Vec<TStmt>,
+    ) -> CResult<()> {
+        let ExprKind::MemberCall { args, .. } = expr.kind() else {
+            return Err(CheckError::at(
+                line,
+                "internal error: not a super.init call",
+            ));
+        };
+        let Some(target) = self.init_self else {
+            return Err(CheckError::at(
+                line,
+                "'super.init' can only be called from an initializer",
+            ));
+        };
+        let (_, parent) = self.super_receiver(line)?;
+        if std::mem::replace(&mut self.super_initialized, true) {
+            return Err(CheckError::at(line, "'super.init' is called twice"));
+        }
+        let sigs = self.sigs;
+        let parent_name = sigs.owner_name(parent).unwrap_or_default();
+        let built = self.call(line, &parent_name, args, Some(parent))?;
+        self.expect(line, parent, built.ty())?;
+        let Ty::Class(parent_id) = parent else {
+            return Err(CheckError::at(
+                line,
+                "internal error: a superclass is a class",
+            ));
+        };
+        self.adopt_members(line, target, parent_id, built, out)
+    }
+
+    pub(super) fn adopt_members(
+        &mut self,
+        line: u32,
+        target: LocalId,
+        source_id: StructId,
+        built: TExpr,
+        out: &mut Vec<TStmt>,
+    ) -> CResult<()> {
+        let source = built.ty();
+        let layout = self
+            .sigs
+            .struct_sig(source_id)
+            .ok_or_else(|| CheckError::at(line, "internal error: unknown class layout"))?;
+        let temporary = LocalId::new(self.locals.len());
+        self.locals.push(source);
+        out.push(TStmt::Let {
+            local: temporary,
+            init: built,
+        });
+        for (index, field) in layout.members() {
+            out.push(TStmt::AssignField {
+                local: target,
+                index,
+                value: TExpr::Moved(Box::new(TExpr::Field {
+                    base: Box::new(TExpr::Local(temporary, source)),
+                    index,
+                    ty: field.ty(),
+                })),
+            });
+        }
+        out.push(TStmt::Free(TExpr::Local(temporary, source)));
+        Ok(())
+    }
+
+    pub(super) fn is_self_init(&self, expr: &Expr) -> bool {
+        matches!(
+            expr.kind(),
+            ExprKind::MemberCall { base, name, .. }
+                if name == "init"
+                    && matches!(base.kind(), ExprKind::Ident(n) if n == "self")
+                    && self.lookup("self", base.line()).is_ok()
+        )
+    }
+
+    pub(super) fn self_init(
+        &mut self,
+        line: u32,
+        expr: &Expr,
+        out: &mut Vec<TStmt>,
+    ) -> CResult<()> {
+        let ExprKind::MemberCall { args, .. } = expr.kind() else {
+            return Err(CheckError::at(line, "internal error: not a self.init call"));
+        };
+        let Some(target) = self.init_self else {
+            return Err(CheckError::at(
+                line,
+                "'self.init' can only be called from an initializer",
+            ));
+        };
+        let ty = self.locals[target.index()];
+        let owner = self
+            .sigs
+            .owner_name(ty)
+            .ok_or_else(|| CheckError::at(line, "internal error: an initializer needs a type"))?;
+        let built = self.call(line, &owner, args, None)?;
+        if let TExpr::Call { callee, .. } = &built
+            && *callee == self.name
+        {
+            return Err(CheckError::at(
+                line,
+                "an initializer cannot delegate to itself",
+            ));
+        }
+        self.expect(line, ty, built.ty())?;
+        match ty {
+            Ty::Class(id) => self.adopt_members(line, target, id, built, out),
+            _ => {
+                out.push(TStmt::Assign {
+                    local: target,
+                    value: built,
+                });
+                Ok(())
+            }
+        }
+    }
+
+    pub(super) fn inherited_init(
+        &mut self,
+        line: u32,
+        ty: Ty,
+        base_name: &str,
+        args: &[Arg],
+    ) -> CResult<TExpr> {
+        let sigs = self.sigs;
+        let (Some(parent), Ty::Class(id)) = (sigs.superclass(ty), ty) else {
+            return Err(CheckError::at(
+                line,
+                "internal error: a class has a superclass",
+            ));
+        };
+        let Ty::Class(parent_id) = parent else {
+            return Err(CheckError::at(
+                line,
+                "internal error: a superclass is a class",
+            ));
+        };
+        let parent_name = sigs.owner_name(parent).unwrap_or_default();
+        let built = self.call(line, &parent_name, args, Some(parent))?;
+        self.expect(line, parent, built.ty())?;
+        let layout = sigs
+            .struct_sig(id)
+            .ok_or_else(|| CheckError::at(line, "internal error: unknown class layout"))?;
+        let parent_layout = sigs
+            .struct_sig(parent_id)
+            .ok_or_else(|| CheckError::at(line, "internal error: unknown class layout"))?;
+        let held = self.temp(parent);
+        let mut built = Some(built);
+        let mut values = Vec::new();
+        let inherited = parent_layout.members().count();
+        for (position, (index, field)) in layout.members().enumerate() {
+            if position < inherited {
+                let base = match built.take() {
+                    Some(init) => TExpr::Bind {
+                        local: held,
+                        init: Box::new(init),
+                    },
+                    None => TExpr::Local(held, parent),
+                };
+                values.push(TExpr::Moved(Box::new(TExpr::Field {
+                    base: Box::new(base),
+                    index,
+                    ty: field.ty(),
+                })));
+                continue;
+            }
+            let Some(default) = sigs.field_default(base_name, field.name()) else {
+                return Err(CheckError::at(
+                    line,
+                    "internal error: a member has no default",
+                ));
+            };
+            self.expected = Some(field.ty());
+            let value = self.value(default)?;
+            values.push(self.coerce(line, field.ty(), value)?);
+        }
+        let made = sigs.construct(ty, values);
+        Ok(match built {
+            Some(init) => TExpr::Then {
+                value: Box::new(made),
+                after: vec![TStmt::Eval(init)],
+            },
+            None => TExpr::Then {
+                value: Box::new(made),
+                after: vec![TStmt::Free(TExpr::Local(held, parent))],
+            },
+        })
+    }
+
+    pub(super) fn struct_init(
+        &mut self,
+        line: u32,
+        def: usize,
+        explicit: Option<&[TypeRef]>,
+        args: &[Arg],
+        expected: Option<Ty>,
+    ) -> CResult<TExpr> {
+        let sigs = self.sigs;
+        let generics = sigs.struct_generics(def);
+        let base_name = sigs.struct_sig_of_def(def).unwrap_or_default();
+        let inferring = !generics.is_empty() && explicit.is_none();
+        let pattern_id = if inferring {
+            let identity: Vec<Ty> = (0..generics.len()).map(Ty::Param).collect();
+            sigs.instantiate_struct(def, identity, &scope_of(generics), line)?
+        } else {
+            let type_args =
+                self.explicit_args(line, &base_name, generics.len(), explicit.unwrap_or(&[]))?;
+            sigs.instantiate_struct(def, type_args, &self.scope, line)?
+        };
+        let sig = sigs
+            .struct_sig(pattern_id)
+            .ok_or_else(|| CheckError::at(line, "internal error: unknown struct"))?;
+        let members: Vec<&FieldSig> = sig.members().map(|(_, f)| f).collect();
+        if let Some(parent) = sigs.inherited_init_owner(sigs.struct_ty(def, pattern_id)) {
+            let own_values_given = !inferring
+                && members
+                    .iter()
+                    .skip(sigs.inherited_member_count(sigs.struct_ty(def, pattern_id)))
+                    .all(|field| sigs.field_default(&base_name, field.name()).is_some());
+            if !own_values_given {
+                return Err(CheckError::at(
+                    line,
+                    format!(
+                        "'{base_name}' must declare an initializer because its superclass '{parent}' does"
+                    ),
+                ));
+            }
+            return self.inherited_init(line, sigs.struct_ty(def, pattern_id), &base_name, args);
+        }
+        let defaults = sigs.has_field_defaults(&base_name);
+        if inferring
+            && members.iter().any(|field| {
+                sigs.field_default(&base_name, field.name())
+                    .is_some_and(|value| !matches!(value.kind(), ExprKind::Nil))
+            })
+        {
+            return Err(CheckError::at(
+                line,
+                "a member with a default value is not supported in a generic type yet",
+            ));
+        }
+        if args.len() != members.len() && !defaults {
+            return Err(CheckError::at(
+                line,
+                format!(
+                    "'{}' takes {} member(s), but {} were given",
+                    sig.name(),
+                    members.len(),
+                    args.len()
+                ),
+            ));
+        }
+        let mut values = Vec::with_capacity(members.len());
+        let mut omitted = Vec::new();
+        let mut given = args.iter().peekable();
+        for (position, field) in members.iter().enumerate() {
+            let wanted = given
+                .peek()
+                .is_some_and(|a| a.label() == Some(field.name()));
+            let default = sigs.field_default(&base_name, field.name());
+            let value = match (wanted, default) {
+                (true, _) => given.next().map(Arg::value),
+                (false, Some(default)) => Some(default),
+                (false, None) => {
+                    return Err(CheckError::at(
+                        line,
+                        format!(
+                            "expected the label '{}' here, in the order the members are declared",
+                            field.name()
+                        ),
+                    ));
+                }
+            };
+            let Some(value) = value else { continue };
+            if inferring && !wanted {
+                omitted.push(position);
+                continue;
+            }
+            if !inferring {
+                self.expected = Some(field.ty());
+            }
+            let mut value = self.value(value)?;
+            if !inferring {
+                value = self.coerce(line, field.ty(), value)?;
+            }
+            values.push(value);
+        }
+        if let Some(extra) = given.next() {
+            return Err(CheckError::at(
+                line,
+                match extra.label() {
+                    Some(label) => format!(
+                        "'{label}' is not a member that can be given here, in the order the members are declared"
+                    ),
+                    None => format!("'{}' takes labeled values", sig.name()),
+                },
+            ));
+        }
+        let id = if inferring {
+            let patterns: Vec<Ty> = members
+                .iter()
+                .enumerate()
+                .filter(|(position, _)| !omitted.contains(position))
+                .map(|(_, f)| f.ty())
+                .collect();
+            let context = expected.map(|e| (sigs.struct_ty(def, pattern_id), e));
+            let type_args = self.infer(line, &base_name, generics, &patterns, &values, context)?;
+            sigs.instantiate_struct(def, type_args, &self.scope, line)?
+        } else {
+            pattern_id
+        };
+        if !omitted.is_empty() {
+            let concrete = sigs
+                .struct_sig(id)
+                .ok_or_else(|| CheckError::at(line, "internal error: unknown struct"))?;
+            let types: Vec<Ty> = concrete.members().map(|(_, f)| f.ty()).collect();
+            for position in omitted {
+                self.expected = Some(types[position]);
+                let nil = self.value(&Expr::new(line, ExprKind::Nil))?;
+                values.insert(position, self.coerce(line, types[position], nil)?);
+            }
+        }
+        Ok(sigs.construct(sigs.struct_ty(def, id), values))
+    }
+}

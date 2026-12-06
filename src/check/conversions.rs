@@ -1,0 +1,498 @@
+use super::*;
+
+impl<'a> FnCx<'a> {
+    pub(super) fn instance_test(&mut self, subject: TExpr, target: Ty) -> (TExpr, LocalId) {
+        let object = self.temp(subject.ty());
+        let condition = TExpr::InstanceOf {
+            object: Box::new(TExpr::Bind {
+                local: object,
+                init: Box::new(subject),
+            }),
+            class: Box::new(TExpr::ClassDesc(target)),
+        };
+        (condition, object)
+    }
+
+    #[inline(never)]
+    pub(super) fn coercion(&mut self, line: u32, expr: &Expr, ty: &TypeRef) -> CResult<TExpr> {
+        let target = self.sigs.resolve_type(ty, &self.scope, line)?;
+        self.expected = Some(target);
+        let value = self.value(expr)?;
+        let coerced = self.coerce(line, target, value)?;
+        if coerced.ty() == target {
+            Ok(coerced)
+        } else {
+            Ok(TExpr::Retag(Box::new(coerced), target))
+        }
+    }
+
+    pub(super) fn cast(
+        &mut self,
+        line: u32,
+        expr: &Expr,
+        ty: &TypeRef,
+        forced: bool,
+        checked: bool,
+    ) -> CResult<TExpr> {
+        let value = self.value(expr)?;
+        let target = self.sigs.resolve_type(ty, &self.scope, line)?;
+        if let Some(protocol) = self.sigs.existential_protocol(target) {
+            return self.cast_protocol(line, value, target, &protocol, forced, checked);
+        }
+        if !target.is_class()
+            && self.sigs.existential_protocol(value.ty()).is_some()
+            && self.sigs.type_arguments(target).is_empty()
+        {
+            return self.cast_boxed(line, value, target, forced, checked);
+        }
+        if !target.is_class() {
+            return Err(CheckError::at(
+                line,
+                format!(
+                    "'is' and 'as' cast class references, but {} is not a class",
+                    self.name_of(target)
+                ),
+            ));
+        }
+        let source = value.ty();
+        let (class, through_optional) = if source.is_class() {
+            (source, false)
+        } else if let Some(inner) = self.sigs.unwrapped(source).filter(|t| t.is_class()) {
+            (inner, true)
+        } else {
+            return Err(CheckError::at(
+                line,
+                format!(
+                    "'is' and 'as' cast class references, but found {}",
+                    self.name_of(source)
+                ),
+            ));
+        };
+        if !self.sigs.is_subclass(class, target) && !self.sigs.is_subclass(target, class) {
+            return Err(CheckError::at(
+                line,
+                format!(
+                    "cannot cast {} to {}: the classes are unrelated",
+                    self.name_of(class),
+                    self.name_of(target)
+                ),
+            ));
+        }
+        let optional_target = self.sigs.optional_of(target)?;
+        let result = if through_optional {
+            let held = self.temp(source);
+            let payload = TExpr::Field {
+                base: Box::new(TExpr::Local(held, source)),
+                index: 1,
+                ty: class,
+            };
+            let present = Self::is_some(held, value);
+            let inner = self.cast_class(payload, target, optional_target, checked);
+            let otherwise = if checked {
+                self.none_of(optional_target)
+            } else {
+                TExpr::Bool(false)
+            };
+            TExpr::Select {
+                cond: Box::new(present),
+                ty: otherwise.ty(),
+                then: Box::new(inner),
+                otherwise: Box::new(otherwise),
+            }
+        } else {
+            self.cast_class(value, target, optional_target, checked)
+        };
+        Ok(if forced {
+            TExpr::Unwrap {
+                base: Box::new(result),
+                ty: target,
+            }
+        } else {
+            result
+        })
+    }
+
+    pub(super) fn cast_protocol(
+        &mut self,
+        line: u32,
+        value: TExpr,
+        target: Ty,
+        protocol: &str,
+        forced: bool,
+        checked: bool,
+    ) -> CResult<TExpr> {
+        let source = value.ty();
+        if !source.is_class() && !matches!(source, Ty::Param(_)) {
+            return Err(CheckError::at(
+                line,
+                format!(
+                    "'is' and 'as' cast class references, but found {}",
+                    self.name_of(source)
+                ),
+            ));
+        }
+        let optional_target = self.sigs.optional_of(target)?;
+        let object = self.temp(source);
+        let condition = TExpr::Conforms {
+            object: Box::new(TExpr::Bind {
+                local: object,
+                init: Box::new(value),
+            }),
+            protocol: protocol.to_string(),
+        };
+        let result = if checked {
+            TExpr::Select {
+                cond: Box::new(condition),
+                then: Box::new(TExpr::StructInit {
+                    ty: optional_target,
+                    args: vec![
+                        TExpr::Int(SOME_CASE as i64),
+                        TExpr::Retag(Box::new(TExpr::Local(object, source)), target),
+                    ],
+                }),
+                otherwise: Box::new(self.none_of(optional_target)),
+                ty: optional_target,
+            }
+        } else {
+            condition
+        };
+        Ok(if forced {
+            TExpr::Unwrap {
+                base: Box::new(result),
+                ty: target,
+            }
+        } else {
+            result
+        })
+    }
+
+    pub(super) fn cast_boxed(
+        &mut self,
+        line: u32,
+        value: TExpr,
+        target: Ty,
+        forced: bool,
+        checked: bool,
+    ) -> CResult<TExpr> {
+        let boxed = self.sigs.box_of(target, line)?;
+        let optional_target = self.sigs.optional_of(target)?;
+        let (condition, object) = self.instance_test(value, boxed);
+        let result = if checked {
+            TExpr::Select {
+                cond: Box::new(condition),
+                then: Box::new(TExpr::StructInit {
+                    ty: optional_target,
+                    args: vec![
+                        TExpr::Int(SOME_CASE as i64),
+                        TExpr::Field {
+                            base: Box::new(TExpr::Local(object, boxed)),
+                            index: crate::tir::HEADER_SLOTS,
+                            ty: target,
+                        },
+                    ],
+                }),
+                otherwise: Box::new(self.none_of(optional_target)),
+                ty: optional_target,
+            }
+        } else {
+            condition
+        };
+        Ok(if forced {
+            TExpr::Unwrap {
+                base: Box::new(result),
+                ty: target,
+            }
+        } else {
+            result
+        })
+    }
+
+    pub(super) fn cast_class(
+        &mut self,
+        subject: TExpr,
+        target: Ty,
+        optional_target: Ty,
+        checked: bool,
+    ) -> TExpr {
+        let (condition, object) = self.instance_test(subject, target);
+        if !checked {
+            return condition;
+        }
+        TExpr::Select {
+            cond: Box::new(condition),
+            then: Box::new(TExpr::StructInit {
+                ty: optional_target,
+                args: vec![TExpr::Int(SOME_CASE as i64), TExpr::Local(object, target)],
+            }),
+            otherwise: Box::new(self.none_of(optional_target)),
+            ty: optional_target,
+        }
+    }
+
+    pub(super) fn optional_chain(
+        &mut self,
+        line: u32,
+        subject: &Expr,
+    ) -> CResult<(LocalId, TExpr, TExpr)> {
+        let value = self.value(subject)?;
+        let optional = value.ty();
+        let inner = self.sigs.unwrapped(optional).ok_or_else(|| {
+            CheckError::at(
+                line,
+                format!(
+                    "'?.' needs an optional, but found {}",
+                    self.name_of(optional)
+                ),
+            )
+        })?;
+        let held = self.temp(optional);
+        let payload = TExpr::Field {
+            base: Box::new(TExpr::Local(held, optional)),
+            index: 1,
+            ty: inner,
+        };
+        Ok((held, value, payload))
+    }
+
+    pub(super) fn is_some(held: LocalId, value: TExpr) -> TExpr {
+        TExpr::Binary {
+            op: BinOp::Ne,
+            lhs: Box::new(TExpr::Field {
+                base: Box::new(TExpr::Bind {
+                    local: held,
+                    init: Box::new(value),
+                }),
+                index: 0,
+                ty: Ty::Int,
+            }),
+            rhs: Box::new(TExpr::Int(NONE_CASE as i64)),
+        }
+    }
+
+    pub(super) fn chain_result(&self, condition: TExpr, access: TExpr) -> CResult<TExpr> {
+        let result = access.ty();
+        let (ty, then) = if self.sigs.unwrapped(result).is_some() {
+            (result, access)
+        } else {
+            let optional = self.sigs.optional_of(result)?;
+            (
+                optional,
+                TExpr::StructInit {
+                    ty: optional,
+                    args: vec![TExpr::Int(SOME_CASE as i64), access],
+                },
+            )
+        };
+        Ok(TExpr::Select {
+            cond: Box::new(condition),
+            then: Box::new(then),
+            otherwise: Box::new(self.none_of(ty)),
+            ty,
+        })
+    }
+
+    pub(super) fn branch_value(&mut self, expr: &Expr) -> CResult<TExpr> {
+        let mark = self.prelude.len();
+        let checked = self.value(expr)?;
+        if self.prelude.len() != mark {
+            return Err(CheckError::at(
+                expr.line(),
+                "'try' cannot appear in a conditionally evaluated operand: move it to its own statement",
+            ));
+        }
+        Ok(checked)
+    }
+
+    pub(super) fn coalesce(&mut self, line: u32, lhs: &Expr, rhs: &Expr) -> CResult<TExpr> {
+        let value = self.value(lhs)?;
+        let optional = value.ty();
+        let inner = self.sigs.unwrapped(optional).ok_or_else(|| {
+            CheckError::at(
+                line,
+                format!(
+                    "'??' needs an optional on its left, but found {}",
+                    self.name_of(optional)
+                ),
+            )
+        })?;
+        self.expected = Some(if matches!(rhs.kind(), ExprKind::Nil) {
+            optional
+        } else {
+            inner
+        });
+        let fallback = self.branch_value(rhs)?;
+        let held = self.temp(optional);
+        let condition = Self::is_some(held, value);
+        let (ty, then) = if self.convertible(inner, fallback.ty()) {
+            (
+                inner,
+                TExpr::Field {
+                    base: Box::new(TExpr::Local(held, optional)),
+                    index: 1,
+                    ty: inner,
+                },
+            )
+        } else if self.convertible(optional, fallback.ty()) {
+            (optional, TExpr::Local(held, optional))
+        } else {
+            self.expect(line, inner, fallback.ty())?;
+            (inner, TExpr::Local(held, optional))
+        };
+        let otherwise = self.coerce(line, ty, fallback)?;
+        Ok(TExpr::Select {
+            cond: Box::new(condition),
+            then: Box::new(then),
+            otherwise: Box::new(otherwise),
+            ty,
+        })
+    }
+
+    pub(super) fn ternary(
+        &mut self,
+        line: u32,
+        cond: &Expr,
+        then: &Expr,
+        otherwise: &Expr,
+        expected: Option<Ty>,
+    ) -> CResult<TExpr> {
+        let sigs = self.sigs;
+        self.expected = Some(Ty::Bool);
+        let test = self.value(cond)?;
+        self.expect(line, Ty::Bool, test.ty())?;
+        let optional_of = |ty: Ty| match sigs.unwrapped(ty) {
+            Some(_) => Ok(ty),
+            None => sigs.optional_of(ty),
+        };
+        let then_is_nil = matches!(then.kind(), ExprKind::Nil);
+        let (a, b) = if then_is_nil && !matches!(otherwise.kind(), ExprKind::Nil) {
+            self.expected = expected;
+            let b = self.branch_value(otherwise)?;
+            self.expected = Some(optional_of(b.ty())?);
+            let a = self.branch_value(then)?;
+            (a, b)
+        } else {
+            self.expected = expected;
+            let a = self.branch_value(then)?;
+            self.expected = Some(if matches!(otherwise.kind(), ExprKind::Nil) {
+                optional_of(a.ty())?
+            } else {
+                a.ty()
+            });
+            let b = self.branch_value(otherwise)?;
+            (a, b)
+        };
+        let ty = if self.convertible(a.ty(), b.ty()) {
+            a.ty()
+        } else if self.convertible(b.ty(), a.ty()) {
+            b.ty()
+        } else {
+            self.expect(line, a.ty(), b.ty())?;
+            a.ty()
+        };
+        let then = self.coerce(line, ty, a)?;
+        let otherwise = self.coerce(line, ty, b)?;
+        Ok(TExpr::Select {
+            cond: Box::new(test),
+            then: Box::new(then),
+            otherwise: Box::new(otherwise),
+            ty,
+        })
+    }
+
+    pub(super) fn boxable(&self, expected: Ty, found: Ty) -> bool {
+        self.sigs
+            .existential_protocol(expected)
+            .is_some_and(|protocol| {
+                !found.is_class()
+                    && (protocol == ANY
+                        || self.sigs.witness_slot(&protocol, None).is_some()
+                        || self.sigs.type_arguments(found).is_empty())
+                    && self.sigs.conforms(found, &protocol)
+            })
+    }
+
+    pub(super) fn coerce(&self, line: u32, expected: Ty, value: TExpr) -> CResult<TExpr> {
+        let found = value.ty();
+        if expected != found
+            && let (Some(to), Some(from)) = (
+                self.sigs.meta_target(expected),
+                self.sigs.meta_target(found),
+            )
+            && self.sigs.meta_converts(from, to)
+        {
+            return Ok(TExpr::Retag(Box::new(value), expected));
+        }
+        if expected == found || self.sigs.is_subclass(found, expected) {
+            return Ok(value);
+        }
+        if let (Some(wanted), Some(have)) = (
+            self.sigs.tuple_elements(expected),
+            self.sigs.tuple_elements(found),
+        ) && wanted == have
+            && let (Some(to), Some(from)) = (
+                self.sigs.tuple_labels(expected),
+                self.sigs.tuple_labels(found),
+            )
+            && to
+                .iter()
+                .zip(&from)
+                .all(|(a, b)| a == b || a.is_none() || b.is_none())
+        {
+            return Ok(TExpr::Retag(Box::new(value), expected));
+        }
+        if let Some(protocol) = self.sigs.existential_protocol(expected)
+            && !found.is_class()
+        {
+            if !self.sigs.conforms(found, &protocol) {
+                return Err(CheckError::at(
+                    line,
+                    format!(
+                        "type '{}' does not conform to the protocol '{protocol}'",
+                        self.name_of(found)
+                    ),
+                ));
+            }
+            if !self.boxable(expected, found) {
+                return Err(CheckError::at(
+                    line,
+                    format!(
+                        "{} is generic and cannot be stored in a value of the protocol '{protocol}' yet",
+                        self.name_of(found)
+                    ),
+                ));
+            }
+            let boxed = self.sigs.box_of(found, line)?;
+            return Ok(self.sigs.construct(boxed, vec![value]));
+        }
+        if let Some(inner) = self.sigs.unwrapped(expected)
+            && self.convertible(inner, found)
+        {
+            let payload = self.coerce(line, inner, value)?;
+            return Ok(TExpr::StructInit {
+                ty: expected,
+                args: vec![TExpr::Int(SOME_CASE as i64), payload],
+            });
+        }
+        self.expect(line, expected, found)?;
+        Ok(value)
+    }
+
+    pub(super) fn none_of(&self, ty: Ty) -> TExpr {
+        let inner = self.sigs.unwrapped(ty).unwrap_or(Ty::Int);
+        TExpr::StructInit {
+            ty,
+            args: vec![TExpr::Int(NONE_CASE as i64), TExpr::Zero(inner)],
+        }
+    }
+
+    pub(super) fn pad_payload(&self, ty: Ty, mut args: Vec<TExpr>) -> Vec<TExpr> {
+        if let Ty::Struct(id) = ty
+            && let Some(layout) = self.sigs.struct_sig(id)
+        {
+            for field in layout.fields().iter().skip(args.len()) {
+                args.push(TExpr::Zero(field.ty()));
+            }
+        }
+        args
+    }
+}
