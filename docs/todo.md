@@ -143,7 +143,8 @@
     - [x] inference of an associated type from the signature of a method that satisfies a requirement (see the associated type inference decision)
     - [x] a value of a generic type, such as `X<Int>.self`, stored in `Any` (see the generic Any decision)
     - [x] `catch .case(let x) as T where cond`, `where` on `catch let e as T` and `catch is T`, trailing commas in array and dictionary literals, and `try` at the top level (see the catch where decision)
-    - [ ] the next round, from the survey of the first errors: `expected '{'` (5 tests), `unknown type '_'` (4 tests); key paths are postponed until a test needs them (the one applicable test, `external_key_path_ref`, also needs `Collection`, ranges and `bitWidth`)
+    - [x] `String.Index`: `startIndex`, `endIndex`, `index(after:)`, `index(before:)`, `index(_:offsetBy:)`, `distance(from:to:)`, comparison, subscripts and slices by index, and `firstIndex(of:)` returning an index (see the string index decision)
+    - [ ] the next round, from the survey of the first errors: printing an array (`wildcard_dispatch_on_catch`), `expected '{'` (5 tests), `unknown type '_'` (4 tests); key paths are postponed until a test needs them (the one applicable test, `external_key_path_ref`, also needs `Collection`, ranges and `bitWidth`)
   - [ ] M12d: diagnostics tests (`-verify`, `expected-error`), after a `check` command exists
 
 ### Plan for M12
@@ -1306,3 +1307,13 @@ After M12b, 57 of the 62 applicable tests fail to build. The line of the first e
 **Decision.** `Catch` has an optional guard. A catch pattern may be followed by `as T`, which gives the pattern the type name that `catch T.case` spells out. `catch_chain` appends the guard to the condition list of the `if` that it lowers to: after the pattern for a case pattern, after the type test for `is T`, and after the binding for `let e as T`. The conditions of one `if` are evaluated in order, so the guard sees the bound names. A guard on a catch without a pattern is rejected, since there is no optional to bind in a condition list. `collection_literal` accepts a comma before `]`. A top-level function gets a `TopLevel` handler, so a throwing call under `try` that is not inside a `do` writes "Fatal error: Error raised at top level" and traps, like `try!`.
 
 **Consequences.** The harness stays at 20 of 62: `wildcard_dispatch_on_catch` now stops at `String.startIndex`, so it waits for `String.Index`. The other four tests of the `expected '{'` category are not syntax gaps in the same sense: `conditional_conformances_runtime` needs a type declared in a constrained extension and `is P` on `Any`, `extended_existential_copying` primary associated types, `issue-53332` a `where` clause on a protocol declaration, and `nested_generics` a superclass written as `Outer<Y>.Inner<X>`.
+
+### String.Index is a struct that holds a scalar offset (2026-12-06)
+
+**Problem.** `str[str.startIndex]` could not be written: a string subscript took an `Int`, and `firstIndex(of:)` returned an `Int` offset, which Swift does not allow.
+
+**Options.** An alias of `Int` (small, but an `Int` and an index would be interchangeable); a distinct type that holds a UTF-8 byte offset (O(1) subscripts, but every existing string operation counts scalars); a distinct type that holds the scalar offset the operations already use.
+
+**Decision.** The last, chosen with the user. `String.Index` is a built-in struct (`STRING_INDEX_DEF`, registered after `$Meta`, so the definition numbers of user types shift by one) with one `Int` member. `startIndex` is the offset 0 and `endIndex` the scalar count. `index(after:)`, `index(before:)`, `index(_:offsetBy:)` and `distance(from:to:)` are arithmetic on the member. `<`, `>`, `<=` and `>=` compare the members, and `==` and `!=` are the ordinary struct equality. A string subscript and a slice take an index or an `Int` for each bound (`string_offset`), and `firstIndex(of:)` returns `String.Index?`.
+
+**Consequences.** An index is not an `Int`: `let n: Int = s.startIndex` is rejected. The `Int` subscript stays as an extension of the dialect, so `s[3]` is accepted where Swift rejects it. An index carries no check against the string it came from, and `index(after:)` past the end is caught only when the index is used (the subscript traps). A subscript still costs a scan from the start, since the offset counts scalars. `wildcard_dispatch_on_catch` now stops at printing an array (`print(name)` for a variadic `String...`), so the harness stays at 20 of 62.
