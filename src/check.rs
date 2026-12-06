@@ -12549,11 +12549,16 @@ impl<'a> FnCx<'a> {
         Ok(TExpr::Local(cell, cell_ty))
     }
 
-    fn is_mutable_variable(&self, base: &Expr) -> bool {
+    fn is_mutable_variable(&mut self, base: &Expr) -> bool {
         match base.kind() {
             ExprKind::Ident(name) => self
                 .lookup(name, base.line())
                 .is_ok_and(|binding| binding.mutable),
+            ExprKind::Member { base: owner, .. } => {
+                let through_class = !matches!(owner.kind(), ExprKind::ChainValue)
+                    && self.value(owner).is_ok_and(|owner| owner.ty().is_class());
+                through_class || self.is_mutable_variable(owner)
+            }
             _ => false,
         }
     }

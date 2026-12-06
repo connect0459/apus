@@ -4709,6 +4709,20 @@ fn an_underscore_may_not_be_read_or_updated() {
     assert!(!build_error("func main() { var a = 1\n  _ += a }").is_empty());
 }
 
+const NESTED_COMPUTED: &str = "struct Foo {\n  var _x: Int\n  var x: Int {\n    get { return _x }\n    mutating set { _x = newValue }\n  }\n}\nstruct Bar {\n  var _foo: Foo\n  var foo: Foo {\n    get { return _foo }\n    mutating set { _foo = newValue }\n  }\n}\nclass Holder { var bar: Bar\n  init(_ bar: Bar) { self.bar = bar } }\n";
+
+#[test]
+fn a_property_of_a_computed_property_is_assigned_through_a_variable() {
+    let body = "var foo = Foo(_x: 1)\nvar bar = Bar(_foo: Foo(_x: 2))\nbar.foo.x = 5\n(foo.x, bar.foo.x) = (bar.foo.x, foo.x)\nlet h = Holder(bar)\nh.bar.foo.x = 9\nprint(foo.x)\nprint(bar.foo.x)\nprint(h.bar.foo.x)";
+    assert_eq!(run(&format!("{NESTED_COMPUTED}{body}")), "5\n1\n9\n");
+}
+
+#[test]
+fn a_property_of_a_computed_property_of_a_constant_is_not_assigned() {
+    let body = "let bar = Bar(_foo: Foo(_x: 2))\nbar.foo.x = 5";
+    assert!(build_error(&format!("{NESTED_COMPUTED}{body}")).contains("constant"));
+}
+
 #[test]
 fn a_unicode_scalar_is_another_name_of_a_character() {
     let source = "struct P { var c: UnicodeScalar\n  init(_ x: UnicodeScalar) { c = x } }\nfunc next(_ x: UnicodeScalar) -> Character { return x }\nfunc main() {\n  let p = P(\"a\")\n  var t: (Int, UnicodeScalar) = (1, \"b\")\n  t.1 = p.c\n  print(t.1)\n  print(next(\"z\"))\n}";

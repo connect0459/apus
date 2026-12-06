@@ -23,3 +23,4 @@ slices.swift
 super_constructor.swift
 ternary_expr.swift
 wildcard_dispatch_on_catch.swift
+writeback.swift
