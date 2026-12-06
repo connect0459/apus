@@ -9762,3 +9762,74 @@ fn a_generic_value_is_not_stored_in_a_protocol_with_requirements() {
     );
     assert!(message.contains("generic"), "{message}");
 }
+
+const WHERE_CATCH: &str = "enum Fail: Error {\n  case code(Int, String)\n  case plain\n}\nfunc fail(_ n: Int) throws {\n  throw Fail.code(n, \"x\")\n}\n";
+
+#[test]
+fn a_catch_pattern_may_name_its_error_type_with_as() {
+    let source = format!(
+        "{WHERE_CATCH}do {{\n  try fail(2)\n}} catch .code(let n, _) as Fail {{\n  print(n)\n}} catch {{\n  print(-1)\n}}"
+    );
+    assert_eq!(run(&source), "2\n");
+}
+
+#[test]
+fn a_where_clause_on_a_catch_pattern_selects_the_clause_that_runs() {
+    let source = format!(
+        "{WHERE_CATCH}func attempt(_ n: Int) {{\n  do {{\n    try fail(n)\n  }} catch .code(let k, _) as Fail where k == 2 {{\n    print(\"two\")\n  }} catch .code(let k, _) as Fail where k > 5 {{\n    print(\"big\")\n  }} catch {{\n    print(\"other\")\n  }}\n}}\nattempt(2)\nattempt(9)\nattempt(3)"
+    );
+    assert_eq!(run(&source), "two\nbig\nother\n");
+}
+
+#[test]
+fn a_where_clause_follows_a_cast_or_a_type_test_in_a_catch() {
+    let source = format!(
+        "{WHERE_CATCH}func attempt(_ n: Int) {{\n  do {{\n    try fail(n)\n  }} catch let e as Fail where n == 1 {{\n    print(\"cast\")\n  }} catch is Fail where n == 2 {{\n    print(\"is\")\n  }} catch {{\n    print(\"other\")\n  }}\n}}\nattempt(1)\nattempt(2)\nattempt(3)"
+    );
+    assert_eq!(run(&source), "cast\nis\nother\n");
+}
+
+#[test]
+fn a_where_clause_on_a_catch_without_a_pattern_is_rejected() {
+    let message = build_error(&format!(
+        "{WHERE_CATCH}func main() {{\n  do {{\n    try fail(1)\n  }} catch where true {{\n  }}\n}}"
+    ));
+    assert!(message.contains("where"), "{message}");
+}
+
+#[test]
+fn a_collection_literal_may_end_with_a_comma() {
+    assert_eq!(
+        run(
+            "let a = [\n  1,\n  2,\n]\nlet d = [\"x\": 1, \"y\": 2,]\nprint(a.count)\nprint(d.count)"
+        ),
+        "2\n2\n"
+    );
+}
+
+#[test]
+fn a_try_at_the_top_level_runs_a_call_that_does_not_throw() {
+    assert_eq!(
+        run(
+            "enum E: Error {\n  case bad\n}\nfunc half(_ n: Int) throws -> Int {\n  if n % 2 != 0 { throw E.bad }\n  return n / 2\n}\nprint(try half(8))\ntry half(2)"
+        ),
+        "4\n"
+    );
+}
+
+#[test]
+fn an_error_that_reaches_the_top_level_stops_the_program() {
+    run_expecting_a_crash(
+        "enum E: Error {\n  case bad\n}\nfunc half(_ n: Int) throws -> Int {\n  if n % 2 != 0 { throw E.bad }\n  return n / 2\n}\nprint(try half(7))",
+    );
+}
+
+#[test]
+fn a_do_block_at_the_top_level_catches_what_a_call_throws() {
+    assert_eq!(
+        run(
+            "enum E: Error {\n  case bad\n}\nfunc half(_ n: Int) throws -> Int {\n  if n % 2 != 0 { throw E.bad }\n  return n / 2\n}\ndo {\n  print(try half(7))\n} catch {\n  print(\"caught\")\n}"
+        ),
+        "caught\n"
+    );
+}

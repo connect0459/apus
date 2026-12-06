@@ -1035,12 +1035,26 @@ pub enum CatchKind {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Catch {
     kind: CatchKind,
+    guard: Option<Expr>,
     body: Vec<Stmt>,
 }
 
 impl Catch {
     pub fn new(kind: CatchKind, body: Vec<Stmt>) -> Self {
-        Self { kind, body }
+        Self {
+            kind,
+            guard: None,
+            body,
+        }
+    }
+
+    pub fn with_guard(mut self, guard: Expr) -> Self {
+        self.guard = Some(guard);
+        self
+    }
+
+    pub fn guard(&self) -> Option<&Expr> {
+        self.guard.as_ref()
     }
 
     pub fn kind(&self) -> &CatchKind {
@@ -1211,6 +1225,11 @@ impl Pattern {
 
     pub fn labels(&self) -> &[Option<String>] {
         &self.labels
+    }
+
+    pub fn with_type_name(mut self, type_name: String) -> Self {
+        self.type_name = Some(type_name);
+        self
     }
 
     pub fn bindings(&self) -> Option<&[Option<String>]> {

@@ -1501,7 +1501,7 @@ impl Parser<'_> {
         let body = self.block()?;
         let mut catches = Vec::new();
         while self.eat_keyword("catch") {
-            let kind = if self.is_punct("{") {
+            let kind = if self.is_punct("{") || self.is_keyword("where") {
                 CatchKind::All(None)
             } else if self.eat_keyword("is") {
                 CatchKind::Is(self.type_ref()?, None)
@@ -1513,9 +1513,24 @@ impl Parser<'_> {
                     CatchKind::All(Some(name))
                 }
             } else {
-                CatchKind::Case(self.pattern(None)?)
+                let pattern = self.pattern(None)?;
+                if self.eat_keyword("as") {
+                    let ty = self.name()?;
+                    CatchKind::Case(pattern.with_type_name(ty))
+                } else {
+                    CatchKind::Case(pattern)
+                }
             };
-            catches.push(Catch::new(kind, self.block()?));
+            let guard = if self.eat_keyword("where") {
+                Some(self.header_expr()?)
+            } else {
+                None
+            };
+            let mut catch = Catch::new(kind, self.block()?);
+            if let Some(guard) = guard {
+                catch = catch.with_guard(guard);
+            }
+            catches.push(catch);
         }
         Ok(StmtKind::Do { body, catches })
     }
@@ -2694,6 +2709,9 @@ impl Parser<'_> {
         if self.eat_punct(":") {
             let mut pairs = vec![(first, self.expr()?)];
             while self.eat_punct(",") {
+                if self.is_punct("]") {
+                    break;
+                }
                 let key = self.expr()?;
                 self.expect_punct(":")?;
                 pairs.push((key, self.expr()?));
@@ -2702,6 +2720,9 @@ impl Parser<'_> {
         }
         let mut items = vec![first];
         while self.eat_punct(",") {
+            if self.is_punct("]") {
+                break;
+            }
             items.push(self.expr()?);
         }
         Ok(Expr::new(line, ExprKind::ArrayLiteral(items)))

@@ -75,6 +75,9 @@ pub fn check_func(func: &FuncDecl, sigs: &Signatures) -> CResult<TFunc> {
         extra_bounds: sig.projected_bounds().to_vec(),
         defers: Vec::new(),
     };
+    if func.is_top_level() {
+        cx.handlers = vec![Handler::TopLevel];
+    }
     let receiver = sig.has_receiver();
     cx.scopes.push(HashMap::new());
     let mut cell_enum = None;
@@ -2828,6 +2831,7 @@ enum Handler {
     Function,
     Block { err: LocalId, target: usize },
     Force,
+    TopLevel,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -4284,6 +4288,12 @@ impl<'a> FnCx<'a> {
                 ));
                 Ok(())
             }
+            Some(Handler::TopLevel) => {
+                out.push(TStmt::Fatal(
+                    "Fatal error: Error raised at top level\n".to_string(),
+                ));
+                Ok(())
+            }
             Some(Handler::Function) if self.thrown.is_some() => {
                 let filler = TExpr::Zero(self.sigs.result_payload(self.ret).unwrap_or(Ty::Bool));
                 let failure =
@@ -4378,13 +4388,37 @@ impl<'a> FnCx<'a> {
             )
         };
         let mut body = first.body().to_vec();
+        let guard = |mut conditions: Vec<Condition>| {
+            conditions.extend(first.guard().cloned().map(Condition::Expr));
+            conditions
+        };
         let kind = match first.kind() {
+            CatchKind::All(_) if first.guard().is_some() => {
+                return Err(CheckError::at(
+                    line,
+                    "a 'where' clause on a catch without a pattern is not supported yet",
+                ));
+            }
             CatchKind::All(name) => {
                 body.insert(0, bind(name.as_deref().unwrap_or("error"), ident(held)));
                 return Ok(body);
             }
+            CatchKind::Is(ty, None) if first.guard().is_some() => StmtKind::IfConds {
+                conditions: guard(vec![Condition::Expr(cast(ty, false))]),
+                then_body: body,
+                else_body: Some(self.catch_chain(line, held, rest)?),
+            },
             CatchKind::Is(ty, None) => StmtKind::If {
                 cond: cast(ty, false),
+                then_body: body,
+                else_body: Some(self.catch_chain(line, held, rest)?),
+            },
+            CatchKind::Is(ty, Some(name)) if first.guard().is_some() => StmtKind::IfConds {
+                conditions: guard(vec![Condition::Let {
+                    name: name.clone(),
+                    mutable: false,
+                    value: cast(ty, true),
+                }]),
                 then_body: body,
                 else_body: Some(self.catch_chain(line, held, rest)?),
             },
@@ -4408,7 +4442,7 @@ impl<'a> FnCx<'a> {
                 };
                 let cast_name = self.fresh_name("$cast");
                 StmtKind::IfConds {
-                    conditions: vec![
+                    conditions: guard(vec![
                         Condition::Let {
                             name: cast_name.clone(),
                             mutable: false,
@@ -4418,7 +4452,7 @@ impl<'a> FnCx<'a> {
                             label: CaseLabel::Patterns(vec![pattern.clone()]),
                             subject: ident(&cast_name),
                         },
-                    ],
+                    ]),
                     then_body: body,
                     else_body: Some(self.catch_chain(line, held, rest)?),
                 }
