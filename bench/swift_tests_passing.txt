@@ -6,6 +6,7 @@ bool_as_generic.swift
 break_continue.swift
 callAsFunction_init_exec.swift
 capture_inout.swift
+capture_unowned.swift
 checked_cast_test.swift
 conditional_conformances_runtime.swift
 conditional_conformances_smoke.swift

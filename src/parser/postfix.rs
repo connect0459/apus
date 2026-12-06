@@ -230,6 +230,7 @@ impl Parser<'_> {
                     | ExprKind::Call { .. }
                     | ExprKind::MemberCall { .. }
                     | ExprKind::Apply { .. }
+                    | ExprKind::Closure(_)
                     | ExprKind::Unwrap(_)) => Expr::new(
                         line,
                         ExprKind::Apply {

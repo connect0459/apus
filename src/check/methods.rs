@@ -66,6 +66,15 @@ impl<'a> FnCx<'a> {
                 let function = self.field_of(line, receiver, name)?;
                 return self.apply_value(line, name, function, None, args);
             }
+            if sigs.resolve_method(ty, name).is_none()
+                && let Some(getter) = sigs.resolve_method(ty, &format!("$get_{name}"))
+                && sigs
+                    .func(&getter)
+                    .is_some_and(|sig| sigs.func_parts(sig.ret()).is_some())
+            {
+                let function = self.field_of(line, receiver, name)?;
+                return self.apply_value(line, name, function, None, args);
+            }
             let extended = (matches!(ty, Ty::Char | Ty::Str)
                 || sigs.array_element(ty).is_some()
                 || sigs.table_parts(ty).is_some())

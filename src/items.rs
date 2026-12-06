@@ -3,6 +3,8 @@ use crate::lexer::{Piece, Spanned, Token};
 
 mod accessors;
 use accessors::*;
+mod lazy;
+use lazy::*;
 mod members;
 use members::*;
 mod nesting;
@@ -181,6 +183,7 @@ pub fn split_items(tokens: &[Spanned]) -> Result<Vec<Item>, SplitError> {
     let renamed = rename_operator_functions(&hoist_static_operators(&nested)?)?;
     let (tokens, hoisted) = hoist_static_properties(&renamed)?;
     let tokens = hoist_global_properties(&tokens)?;
+    let tokens = desugar_lazy_properties(&tokens)?;
     let tokens = &tokens[..];
     let mut items = Vec::new();
     let mut top_level: Vec<Spanned> = hoisted.clone();

@@ -792,3 +792,23 @@ fn a_custom_operator_may_take_an_autoclosure_operand() {
         "false\nfalse\n5\n"
     );
 }
+
+#[test]
+fn a_closure_literal_can_be_called_where_it_is_written() {
+    assert_eq!(
+        run(
+            "let a: Int = { print(\"once\")\n  return 4 }()\nlet b = { (x: Int) -> Int in x * 2 }(5)\nprint(a + b)"
+        ),
+        "once\n14\n"
+    );
+}
+
+#[test]
+fn a_computed_property_of_a_function_type_is_called_through_its_name() {
+    assert_eq!(
+        run(
+            "struct S {\n  var base: Int\n  var adder: (Int) -> Int { return { $0 + self.base } }\n}\nlet s = S(base: 3)\nprint(s.adder(4))"
+        ),
+        "7\n"
+    );
+}

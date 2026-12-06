@@ -127,6 +127,9 @@ impl<'a> FnCx<'a> {
         args: &[Arg],
         expected: Option<Ty>,
     ) -> CResult<TExpr> {
+        if let (ExprKind::Closure(_), Some(result)) = (func.kind(), expected) {
+            self.expected = Some(self.sigs.func_ty(Vec::new(), result));
+        }
         let target = self.value(func)?;
         if self.sigs.func_parts(target.ty()).is_none() && self.has_call_as_function(target.ty()) {
             return self.method_call(line, func, CALL_AS_FUNCTION, args, expected, None);

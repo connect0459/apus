@@ -397,3 +397,59 @@ fn a_static_stored_property_of_a_generic_type_is_rejected() {
             .contains("generic")
     );
 }
+
+#[test]
+fn a_lazy_property_is_computed_on_first_use_and_kept() {
+    assert_eq!(
+        run(
+            "class C {\n  var base = 2\n  lazy var big: Int = {\n    print(\"computing\")\n    return base * 100\n  }()\n}\nlet c = C()\nprint(\"made\")\nprint(c.big)\nc.base = 5\nprint(c.big)"
+        ),
+        "made\ncomputing\n200\n200\n"
+    );
+}
+
+#[test]
+fn a_lazy_property_may_be_assigned_before_it_is_read() {
+    assert_eq!(
+        run(
+            "class C {\n  lazy var n: Int = { print(\"never\")\n    return 1 }()\n}\nlet c = C()\nc.n = 9\nprint(c.n)\nc.n += 1\nprint(c.n)"
+        ),
+        "9\n10\n"
+    );
+}
+
+#[test]
+fn a_lazy_optional_property_stays_nil_once_it_is_set_to_nil() {
+    assert_eq!(
+        run(
+            "class C {\n  lazy var x: Int? = 42\n}\nlet c = C()\nprint(c.x == 42)\nc.x = nil\nprint(c.x == nil)\nlet d = C()\nd.x = nil\nprint(d.x == nil)"
+        ),
+        "true\ntrue\ntrue\n"
+    );
+}
+
+#[test]
+fn a_lazy_closure_property_can_capture_self_without_a_cycle() {
+    assert_eq!(
+        run(
+            "class C {\n  let name: String\n  init(name: String) { self.name = name }\n  lazy var describe: () -> String = { [unowned self] in return self.name }\n  deinit { print(\"deinit\") }\n}\nvar c: C? = C(name: \"I am a C\")\nprint(c!.describe())\nc = nil"
+        ),
+        "I am a C\ndeinit\n"
+    );
+}
+
+#[test]
+fn a_lazy_property_of_a_struct_is_read_through_a_variable() {
+    assert_eq!(
+        run(
+            "struct S {\n  var k: Int\n  lazy var twice: Int = k * 2\n}\nvar s = S(k: 4)\nprint(s.twice)\ns.k = 10\nprint(s.twice)"
+        ),
+        "8\n8\n"
+    );
+}
+
+#[test]
+fn a_lazy_property_needs_a_type_and_an_initial_value() {
+    assert!(build_error("class C {\n  lazy var x = 1\n}\nprint(1)").contains("lazy"));
+    assert!(build_error("class C {\n  lazy var x: Int\n}\nprint(1)").contains("lazy"));
+}
