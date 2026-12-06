@@ -142,6 +142,7 @@
     - [x] a plain `as` coercion (`3 as Int?`, `Sq() as Shape`, `X.self as X.Type`) and a generic type named without arguments inside its own body (see the plain as decision)
     - [x] inference of an associated type from the signature of a method that satisfies a requirement (see the associated type inference decision)
     - [x] a value of a generic type, such as `X<Int>.self`, stored in `Any` (see the generic Any decision)
+    - [x] `catch .case(let x) as T where cond`, `where` on `catch let e as T` and `catch is T`, trailing commas in array and dictionary literals, and `try` at the top level (see the catch where decision)
     - [ ] the next round, from the survey of the first errors: `expected '{'` (5 tests), `unknown type '_'` (4 tests); key paths are postponed until a test needs them (the one applicable test, `external_key_path_ref`, also needs `Collection`, ranges and `bitWidth`)
   - [ ] M12d: diagnostics tests (`-verify`, `expected-error`), after a `check` command exists
 
@@ -1297,3 +1298,11 @@ After M12b, 57 of the 62 applicable tests fail to build. The line of the first e
 **Decision.** The second: `boxable` skips the type-argument test when the protocol is `Any`. The box is the ordinary `$Box<T>` instance of the generic type, so descriptors and reference counting need no change.
 
 **Consequences.** `Any` can hold `Box<Int>` and `Int.Type`-like metatypes of generic types. It still cannot be printed, cast back with `is` or `as?` (a cast to a protocol type is rejected), or built from an array literal or an array value (an array is a class, and a class is stored as it is). A generic type in a protocol with requirements is still rejected. `dependent_reabstraction` passes, so the harness is at 20 of 62.
+
+### A catch may carry a where clause, and a try at the top level ends the program on an error (2026-12-06)
+
+**Problem.** `wildcard_dispatch_on_catch` stopped at `catch .C2(let errno, _) as testError where errno == 2`, then at a trailing comma in an array literal, then at the `try` of a top-level statement.
+
+**Decision.** `Catch` has an optional guard. A catch pattern may be followed by `as T`, which gives the pattern the type name that `catch T.case` spells out. `catch_chain` appends the guard to the condition list of the `if` that it lowers to: after the pattern for a case pattern, after the type test for `is T`, and after the binding for `let e as T`. The conditions of one `if` are evaluated in order, so the guard sees the bound names. A guard on a catch without a pattern is rejected, since there is no optional to bind in a condition list. `collection_literal` accepts a comma before `]`. A top-level function gets a `TopLevel` handler, so a throwing call under `try` that is not inside a `do` writes "Fatal error: Error raised at top level" and traps, like `try!`.
+
+**Consequences.** The harness stays at 20 of 62: `wildcard_dispatch_on_catch` now stops at `String.startIndex`, so it waits for `String.Index`. The other four tests of the `expected '{'` category are not syntax gaps in the same sense: `conditional_conformances_runtime` needs a type declared in a constrained extension and `is P` on `Any`, `extended_existential_copying` primary associated types, `issue-53332` a `where` clause on a protocol declaration, and `nested_generics` a superclass written as `Outer<Y>.Inner<X>`.
