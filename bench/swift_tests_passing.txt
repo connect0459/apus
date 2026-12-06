@@ -5,6 +5,7 @@ break_continue.swift
 capture_inout.swift
 conditional_conformances_smoke.swift
 conversions.swift
+dependent_reabstraction.swift
 destructors.swift
 field_offset_generic.swift
 generalized_accessors.swift

@@ -141,7 +141,8 @@
     - [x] dynamic metatypes: `Any.Type`, `AnyObject` and `AnyClass`, `P.Type` with `t.init(...)`, `type(of:)` of an existential or a class, `==` and `!=` on metatypes (see the dynamic metatype decision)
     - [x] a plain `as` coercion (`3 as Int?`, `Sq() as Shape`, `X.self as X.Type`) and a generic type named without arguments inside its own body (see the plain as decision)
     - [x] inference of an associated type from the signature of a method that satisfies a requirement (see the associated type inference decision)
-    - [ ] the next round, from the survey of the first errors: boxing a metatype of a generic type into `Any` (`dependent_reabstraction`), `expected '{'` (5 tests), `unknown type '_'` (4 tests); key paths are postponed until a test needs them (the one applicable test, `external_key_path_ref`, also needs `Collection`, ranges and `bitWidth`)
+    - [x] a value of a generic type, such as `X<Int>.self`, stored in `Any` (see the generic Any decision)
+    - [ ] the next round, from the survey of the first errors: `expected '{'` (5 tests), `unknown type '_'` (4 tests); key paths are postponed until a test needs them (the one applicable test, `external_key_path_ref`, also needs `Collection`, ranges and `bitWidth`)
   - [ ] M12d: diagnostics tests (`-verify`, `expected-error`), after a `check` command exists
 
 ### Plan for M12
@@ -1286,3 +1287,13 @@ After M12b, 57 of the 62 applicable tests fail to build. The line of the first e
 **Decision.** The second, in `infer_associated_types`, right after extensions are merged. For each struct and enum, each protocol it conforms to (and the protocols those inherit) and each associated type without a typealias, the requirements are scanned in order. A method of the type with the same name, parameter count and labels is matched against the requirement position by position, parameters first and then the result, descending through type arguments of the same name (`[Item]` against `[String]`). The first position where the requirement writes the bare associated name gives the binding, which is appended to the aliases of the type. A bare name of the owner in the binding gets the owner's own parameters (`X` becomes `X<Y>`), so every later stage treats it like a written typealias, and conformance checking still compares the whole signature, so an inference that disagrees with another position is reported as a mismatch of that requirement.
 
 **Consequences.** An explicit typealias always wins. Only methods declared in the type's own body are searched: members from extensions, operators, properties, subscripts, initializers and overloaded methods (renamed before this pass) do not infer, and a binding that needs two positions to agree is taken from the first. Defaults declared in the protocol (`associatedtype Item = Int`) are still not supported. `dependent_reabstraction` now stops at boxing `X<Y>.Type` into `Any`, so the harness stays at 19 of 62.
+
+### Any holds a value of a generic type, other protocols do not (2026-12-06)
+
+**Problem.** `let x: Any = b` with `b: X<Y>.Type` failed with "generic and cannot be stored in a value of the protocol" because a box for an existential may only hold a type with no type arguments.
+
+**Options.** Lift the limit for every protocol (a requirement is called through a chain over `existential_conformers`, which lists only non-generic types, so a generic conformer would be unreachable); lift it for `Any`, which has no requirements.
+
+**Decision.** The second: `boxable` skips the type-argument test when the protocol is `Any`. The box is the ordinary `$Box<T>` instance of the generic type, so descriptors and reference counting need no change.
+
+**Consequences.** `Any` can hold `Box<Int>` and `Int.Type`-like metatypes of generic types. It still cannot be printed, cast back with `is` or `as?` (a cast to a protocol type is rejected), or built from an array literal or an array value (an array is a class, and a class is stored as it is). A generic type in a protocol with requirements is still rejected. `dependent_reabstraction` passes, so the harness is at 20 of 62.
