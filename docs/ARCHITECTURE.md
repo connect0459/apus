@@ -1,7 +1,5 @@
 # Architecture Overview
 
-This document gives agents and new contributors a fast, accurate picture of apus. Update it as the codebase evolves.
-
 apus compiles a Swift subset (a dialect, not Swift) to a native macOS arm64 executable. Its goal is a fast edit-and-rebuild loop: after editing one function, only that function is recompiled.
 
 The unit of incremental work is the **item**: a top-level `func`, `struct`, `class` or `enum`, or a method or initializer of a type, which `items` splits out of its type body. Everything is organized so that an item can be hashed, parsed, checked and compiled without looking at the bodies of other items.
@@ -133,7 +131,6 @@ All stages exist. `codegen` is split into `compile_function`, which turns one ty
 
 - **Untrusted input**: cache files are treated as untrusted. A corrupt or truncated file is ignored, never trusted partially.
 - **Resource limits**: `limits.rs` bounds nesting and recursion depth, and runs the compiler on a thread with a large stack.
-- **Compiled programs**: classes are allocated with `malloc` and never freed.
 - **Authentication, authorization and encryption**: not applicable.
 
 ## 8. Development & Testing Environment
