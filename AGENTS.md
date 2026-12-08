@@ -68,6 +68,7 @@ Baseline to keep in mind: `swiftc -Onone` takes 3.7–6.9 s to build the 1000-fu
 ### Code Comments
 
 - Do NOT write code comments unless explicitly permitted by the user.
+- Docstrings on public APIs are exempt from this rule and are allowed.
 - Let the code speak for itself; let tests document the behavior.
 - Code = How, Tests = What, Commit messages = Why.
 
