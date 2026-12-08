@@ -68,20 +68,13 @@ Baseline to keep in mind: `swiftc -Onone` takes 3.7–6.9 s to build the 1000-fu
 ### Code Comments
 
 - Do NOT write code comments unless explicitly permitted by the user.
+- Docstrings on public APIs are exempt from this rule and are allowed.
 - Let the code speak for itself; let tests document the behavior.
 - Code = How, Tests = What, Commit messages = Why.
 
 ## Git Conventions
 
-### Format
-
-```text
-<type>(<scope>): <subject>
-
-<body>
-
-<footer>
-```
+- Follow [Conventional Commits](https://www.conventionalcommits.org/).
 
 ### Types
 
@@ -105,22 +98,3 @@ Scope is optional; use the layer name when the change targets a specific part of
 ### Type vs. Scope Precedence
 
 The type vocabulary above mixes two axes: an **impact axis** (`feat`, `fix`, `perf`, `refactor`) and a **domain axis** (`docs`, `style`, `test`, `chore`, `ci`, `tidy`). When a change is fully contained within a domain, use that domain as `type` (e.g. `docs: fix typo`); do not use it as `scope` on an impact-axis type (avoid `fix(docs): ...`). Dependency updates use `chore` or `build`, never `fix(deps)`.
-
-### Subject Line
-
-- Use the imperative mood: "add", "fix", "remove" — not "added" or "adds".
-- 72 characters max.
-- No trailing period.
-
-### Body (optional)
-
-- Explain **why**, not what — the diff already shows what changed.
-
-### Footer (optional)
-
-- `BREAKING CHANGE: <description>` for breaking changes.
-- `Closes <https://github.com/owner/repo/issues/123>` to link issues; never use the `#123` form.
-
-### Branch naming
-
-`feat/xxx`, `fix/xxx`, `docs/xxx`.
