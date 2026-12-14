@@ -23,6 +23,9 @@ impl<'a> FnCx<'a> {
         {
             return self.super_member_assign(line, target, name, op, value);
         }
+        if let Some(stmt) = self.global_observed_assign(line, target, op, value)? {
+            return Ok(stmt);
+        }
         if let Some(stmt) = self.global_assign(line, target, op, value)? {
             return Ok(stmt);
         }

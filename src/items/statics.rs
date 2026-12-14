@@ -144,9 +144,21 @@ pub(super) fn hoist_global_properties(tokens: &[Spanned]) -> Result<Vec<Spanned>
                 depth = depth.saturating_sub(1);
             }
             Token::Ident(k) if k == "var" && depth == 0 && starts_declaration(tokens, i) => {
-                if let Some(property) = computed_property(tokens, i, false, false)?
-                    && property.kept.is_empty()
-                {
+                if let Some(property) = computed_property(tokens, i, false, false)? {
+                    if !property.kept.is_empty() {
+                        let line = property.kept[0].line();
+                        let declared = property.kept.iter().any(|t| is_punct(t.token(), "="));
+                        let optional = property
+                            .kept
+                            .last()
+                            .is_some_and(|t| is_punct(t.token(), "?"));
+                        kept.extend(property.kept.iter().cloned());
+                        if optional && !declared {
+                            kept.push(Spanned::new(Token::Punct("=".to_string()), line));
+                            kept.push(Spanned::new(Token::Ident("nil".to_string()), line));
+                        }
+                        kept.push(Spanned::new(Token::Punct(";".to_string()), line));
+                    }
                     for mut accessor in property.accessors {
                         for token in &mut accessor {
                             if let Token::Ident(name) = token.token()
@@ -171,8 +183,10 @@ pub(super) fn hoist_global_properties(tokens: &[Spanned]) -> Result<Vec<Spanned>
 }
 
 pub(super) fn global_accessor_name(name: &str) -> Option<String> {
-    ["get", "set", "modify"].iter().find_map(|kind| {
-        name.strip_prefix(&format!("${kind}_"))
-            .map(|rest| format!("$g{kind}_{rest}"))
-    })
+    ["get", "set", "modify", "willSet", "didSet"]
+        .iter()
+        .find_map(|kind| {
+            name.strip_prefix(&format!("${kind}_"))
+                .map(|rest| format!("$g{kind}_{rest}"))
+        })
 }

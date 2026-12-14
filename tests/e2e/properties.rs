@@ -483,3 +483,21 @@ fn a_class_property_is_read_and_assigned_on_the_class_like_a_static_one() {
         "10\n20\n1\n"
     );
 }
+
+#[test]
+fn a_top_level_variable_runs_its_observers_on_assignment() {
+    assert_eq!(
+        run(
+            "var log = \"\"\nvar level: Int = 1 {\n  willSet { log += \"w\" + String(newValue) }\n  didSet { log += \"d\" + String(oldValue) }\n}\nvar flag = false\nvar maybe: String? {\n  didSet { flag = true }\n}\nfunc bump() {\n  level += 5\n}\nlevel = 2\nbump()\nprint(log)\nprint(level)\nprint(flag)\nmaybe = \"x\"\nprint(flag)\nprint(maybe!)"
+        ),
+        "w2d1w7d2\n7\nfalse\ntrue\nx\n"
+    );
+}
+
+#[test]
+fn an_observer_of_a_top_level_variable_may_assign_it_without_running_itself_again() {
+    assert_eq!(
+        run("var n = 0 {\n  didSet {\n    if n > 3 { n = 3 }\n  }\n}\nn = 10\nprint(n)"),
+        "3\n"
+    );
+}

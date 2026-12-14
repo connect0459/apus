@@ -284,6 +284,88 @@ impl<'a> FnCx<'a> {
         }))
     }
 
+    pub(super) fn global_observed_assign(
+        &mut self,
+        line: u32,
+        target: &Expr,
+        op: Option<BinOp>,
+        value: &Expr,
+    ) -> CResult<Option<TStmt>> {
+        let ExprKind::Ident(name) = target.kind() else {
+            return Ok(None);
+        };
+        let will_name = format!("$gwillSet_{name}");
+        let did_name = format!("$gdidSet_{name}");
+        let will = self.sigs.func(&will_name).is_some();
+        let did = self.sigs.func(&did_name).is_some();
+        if self.raw_assign || (!will && !did) || self.name == will_name || self.name == did_name {
+            return Ok(None);
+        }
+        let Ok(binding) = self.lookup(name, line) else {
+            return Ok(None);
+        };
+        let number = self.counter.get();
+        self.counter.set(number + 1);
+        let new_name = format!("$new{number}");
+        let old_name = format!("$old{number}");
+        let named = |text: &str| Expr::new(line, ExprKind::Ident(text.to_string()));
+        let new_expr = match op {
+            None => value.clone(),
+            Some(op) => Expr::new(
+                line,
+                ExprKind::Binary {
+                    op,
+                    lhs: Box::new(target.clone()),
+                    rhs: Box::new(value.clone()),
+                },
+            ),
+        };
+        let mut stmts = Vec::new();
+        self.expected = Some(binding.ty);
+        let computed = self.value(&new_expr)?;
+        let computed = self.coerce(line, binding.ty, computed)?;
+        let local = self.declare(line, &new_name, binding.ty, false)?;
+        stmts.push(TStmt::Let {
+            local,
+            init: computed,
+        });
+        let call = |callee: &str, argument: &str| {
+            Expr::new(
+                line,
+                ExprKind::Call {
+                    callee: callee.to_string(),
+                    args: vec![Arg::new(None, named(argument))],
+                },
+            )
+        };
+        if will {
+            stmts.push(self.expr_stmt(&call(&will_name, &new_name))?);
+        }
+        if did {
+            stmts.push(self.stmt(&Stmt::new(
+                line,
+                StmtKind::Let {
+                    name: old_name.clone(),
+                    mutable: false,
+                    ty: None,
+                    init: Some(target.clone()),
+                },
+            ))?);
+        }
+        let saved = std::mem::replace(&mut self.raw_assign, true);
+        let stored = self.assign(line, target, None, &named(&new_name));
+        self.raw_assign = saved;
+        stmts.push(stored?);
+        if did {
+            stmts.push(self.expr_stmt(&call(&did_name, &old_name))?);
+        }
+        Ok(Some(TStmt::If {
+            cond: TExpr::Bool(true),
+            then_body: stmts,
+            else_body: Vec::new(),
+        }))
+    }
+
     pub(super) fn global_assign(
         &mut self,
         line: u32,
