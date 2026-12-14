@@ -91,6 +91,11 @@ impl Signatures {
         None
     }
 
+    pub fn superclass_name(&self, class_name: &str) -> Option<&str> {
+        let def = self.struct_def_ids.get(class_name)?;
+        self.struct_defs.get(*def)?.superclass().map(TypeRef::name)
+    }
+
     pub fn has_field_defaults(&self, struct_name: &str) -> bool {
         self.struct_def_ids
             .get(struct_name)

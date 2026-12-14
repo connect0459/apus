@@ -120,8 +120,15 @@ impl<'a> FnCx<'a> {
         if self.lookup(owner, base.line()).is_ok() {
             return None;
         }
-        let qualified = format!("{owner}.$sget_{name}");
-        self.sigs.func(&qualified).map(|_| qualified)
+        let mut current = owner.as_str();
+        for _ in 0..64 {
+            let qualified = format!("{current}.$sget_{name}");
+            if self.sigs.func(&qualified).is_some() {
+                return Some(qualified);
+            }
+            current = self.sigs.superclass_name(current)?;
+        }
+        None
     }
 
     pub(super) fn static_assign(

@@ -521,3 +521,33 @@ fn a_generic_base_may_override_its_own_property_through_a_generic_subclass() {
         "changed\n2\n"
     );
 }
+
+#[test]
+fn a_static_stored_property_is_reached_through_a_subclass() {
+    assert_eq!(
+        run(
+            "class A {}\nclass Holder {\n  static var a = A()\n  static var i = 1010\n  static let j = 2020\n}\nclass Mid: Holder {}\nclass Leaf: Mid {}\nprint(Holder.a === Leaf.a)\nprint(Mid.i == Leaf.i)\nHolder.i = 5\nprint(Leaf.i)\nLeaf.i += 1\nprint(Holder.i)\nprint(Mid.j)"
+        ),
+        "true\ntrue\n5\n6\n2020\n"
+    );
+}
+
+#[test]
+fn a_generic_subclass_reaches_a_static_property_of_its_superclass() {
+    assert_eq!(
+        run(
+            "class Holder {\n  static var count = 1\n}\nclass Sub<T>: Holder {}\nSub<Int>.count += 4\nprint(Holder.count)"
+        ),
+        "5\n"
+    );
+}
+
+#[test]
+fn a_static_computed_property_is_reached_through_a_subclass() {
+    assert_eq!(
+        run(
+            "var store = 1\nclass Holder {\n  static var twice: Int {\n    return store * 2\n  }\n  static var level: Int {\n    get { return store }\n    set { store = newValue }\n  }\n}\nclass Sub: Holder {}\nprint(Sub.twice)\nSub.level = 7\nprint(Holder.twice)"
+        ),
+        "2\n14\n"
+    );
+}

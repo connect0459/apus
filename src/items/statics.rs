@@ -34,6 +34,7 @@ pub(super) fn hoist_static_properties(
     let mut kept: Vec<Spanned> = Vec::with_capacity(tokens.len());
     let mut hoisted: Vec<Spanned> = Vec::new();
     let mut statics: Vec<(String, String)> = Vec::new();
+    let mut parents: Vec<(String, String)> = Vec::new();
     let mut bodies: Vec<(String, usize)> = Vec::new();
     let mut pending: Option<String> = None;
     let mut depth = 0usize;
@@ -43,6 +44,11 @@ pub(super) fn hoist_static_properties(
         match token {
             Token::Ident(k) if matches!(k.as_str(), "struct" | "class" | "enum" | "extension") => {
                 if let Some(Token::Ident(name)) = tokens.get(i + 1).map(Spanned::token) {
+                    if k == "class"
+                        && let Some(parent) = superclass_name(&tokens[i..])
+                    {
+                        parents.push((name.clone(), parent));
+                    }
                     if tokens.get(i + 2).is_some_and(|t| is_punct(t.token(), "<"))
                         && k != "extension"
                     {
@@ -109,22 +115,48 @@ pub(super) fn hoist_static_properties(
     if statics.is_empty() {
         return Ok((kept, hoisted));
     }
+    let declaring = |owner: &str, member: &str| -> Option<String> {
+        let mut current = owner.to_string();
+        for _ in 0..=parents.len() {
+            if statics.iter().any(|(o, m)| *o == current && m == member) {
+                return Some(current);
+            }
+            current = parents.iter().find(|(c, _)| *c == current)?.1.clone();
+        }
+        None
+    };
     let mut rewritten: Vec<Spanned> = Vec::with_capacity(kept.len());
     let mut k = 0;
     while k < kept.len() {
-        if k + 2 < kept.len()
-            && let (Token::Ident(owner), Token::Punct(dot), Token::Ident(member)) =
-                (kept[k].token(), kept[k + 1].token(), kept[k + 2].token())
-            && dot == "."
-            && statics.iter().any(|(o, m)| o == owner && m == member)
+        if let Token::Ident(owner) = kept[k].token()
             && !rewritten.last().is_some_and(|t| is_punct(t.token(), "."))
         {
-            rewritten.push(Spanned::new(
-                Token::Ident(format!("{owner}${member}")),
-                kept[k].line(),
-            ));
-            k += 3;
-            continue;
+            let mut dot = k + 1;
+            if kept.get(dot).is_some_and(|t| is_punct(t.token(), "<")) {
+                let mut depth = 0usize;
+                while let Some(token) = kept.get(dot) {
+                    match token.token() {
+                        Token::Punct(p) if p == "<" => depth += 1,
+                        Token::Punct(p) if p == ">" => depth = depth.saturating_sub(1),
+                        _ => {}
+                    }
+                    dot += 1;
+                    if depth == 0 {
+                        break;
+                    }
+                }
+            }
+            if kept.get(dot).is_some_and(|t| is_punct(t.token(), "."))
+                && let Some(Token::Ident(member)) = kept.get(dot + 1).map(Spanned::token)
+                && let Some(declared) = declaring(owner, member)
+            {
+                rewritten.push(Spanned::new(
+                    Token::Ident(format!("{declared}${member}")),
+                    kept[k].line(),
+                ));
+                k = dot + 2;
+                continue;
+            }
         }
         rewritten.push(kept[k].clone());
         k += 1;
