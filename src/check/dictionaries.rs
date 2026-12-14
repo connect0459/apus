@@ -109,6 +109,9 @@ impl<'a> FnCx<'a> {
             _ => sigs.array_element(ty).is_some(),
         };
         let contextual = declared.or_else(|| expected.filter(|ty| fits(*ty)));
+        if self.declares_init_for(name, args) {
+            return self.init_call(line, name, args, contextual, explicit);
+        }
         let unlabeled = |arg: &Arg| arg.label().is_none();
         match (name, args) {
             (DICTIONARY, []) => {
@@ -242,6 +245,20 @@ impl<'a> FnCx<'a> {
                 "Array takes a set or an array, or 'repeating:' and 'count:'",
             )),
         }
+    }
+
+    fn declares_init_for(&self, name: &str, args: &[Arg]) -> bool {
+        self.sigs.initializers(name).iter().any(|init| {
+            self.sigs.func(init).is_some_and(|sig| {
+                let completed = complete_arguments(sig.params(), args);
+                completed.len() == sig.params().len()
+                    && sig
+                        .params()
+                        .iter()
+                        .zip(completed.iter())
+                        .all(|(param, arg)| param.label() == arg.label())
+            })
+        })
     }
 
     pub(super) fn collection_from(

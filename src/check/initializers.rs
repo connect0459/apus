@@ -9,7 +9,10 @@ pub(super) fn init_prelude(
     let methods = cx.sigs.method_names(ty);
     let methods: Vec<&str> = methods.iter().map(String::as_str).collect();
     let params: Vec<&str> = func.params().iter().map(|p| p.name()).collect();
-    let init = if cx.sigs.is_enum_ty(ty) {
+    let whole_value = cx.sigs.is_enum_ty(ty)
+        || cx.sigs.array_element(ty).is_some()
+        || cx.sigs.table_parts(ty).is_some();
+    let init = if whole_value {
         let scope = InitScope::new(&[], &methods, &params);
         check_enum_initialization(body, scope, func.line())
             .map_err(|violation| CheckError::at(violation.line(), violation.message()))?;

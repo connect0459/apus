@@ -294,3 +294,31 @@ fn a_protocol_extension_method_may_require_more_of_self() {
         .contains("does not conform to the protocol 'Aged'")
     );
 }
+
+#[test]
+fn an_initializer_in_an_extension_of_array_builds_the_whole_array() {
+    assert_eq!(
+        run(
+            "extension Array {\n  init(twice x: Element) {\n    self = [x, x]\n  }\n  init(grown x: Element, by n: Int) {\n    self = []\n    for _ in 0..<n { self.append(x) }\n  }\n}\nfor i in 0..<3 {\n  print([String](grown: \"a\" + String(i), by: 2))\n}\nlet b = Array<String>(twice: \"s\")\nprint(b.count)\nlet c: [Int] = Array(twice: 9)\nprint(c)\nprint([Int](repeating: 1, count: 2))\nprint(Array([1, 2]))"
+        ),
+        "[\"a0\", \"a0\"]\n[\"a1\", \"a1\"]\n[\"a2\", \"a2\"]\n2\n[9, 9]\n[1, 1]\n[1, 2]\n"
+    );
+}
+
+#[test]
+fn an_initializer_in_an_extension_of_set_or_dictionary_builds_the_whole_collection() {
+    assert_eq!(
+        run(
+            "extension Set {\n  init(single x: Element) {\n    self = [x]\n  }\n}\nextension Dictionary {\n  init(one k: Key, _ v: Value) {\n    self = [k: v]\n  }\n}\nprint(Set<Int>(single: 5).count)\nprint(Dictionary<String, Int>(one: \"k\", 7)[\"k\"]!)"
+        ),
+        "1\n7\n"
+    );
+}
+
+#[test]
+fn an_initializer_in_an_extension_of_array_must_assign_self_on_every_path() {
+    let message = build_error(
+        "extension Array {\n  init(maybe x: Element, _ on: Bool) {\n    if on { self = [x] }\n  }\n}\nprint([Int](maybe: 1, true))",
+    );
+    assert!(message.contains("'self'"), "{message}");
+}
