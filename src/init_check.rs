@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use crate::ast::{CaseLabel, Condition, Expr, ExprKind, Stmt, StmtKind, TuplePart};
+use crate::ast::{CaseLabel, ClosureExpr, Condition, Expr, ExprKind, Stmt, StmtKind, TuplePart};
 
 const SELF: &str = "self";
 
@@ -609,6 +609,29 @@ impl Scan<'_> {
         used
     }
 
+    fn closure_uses_self(&self, closure: &ClosureExpr) -> bool {
+        let named = closure.captures().iter().any(|entry| match entry.value() {
+            Some(value) => self.expr_uses_self(value),
+            None => entry.name() == SELF || self.is_member(entry.name()),
+        });
+        if named {
+            return true;
+        }
+        let mut inner = Scan {
+            scope: self.scope,
+            locals: self.locals.clone(),
+        };
+        inner.locals.push(
+            closure
+                .params()
+                .unwrap_or_default()
+                .iter()
+                .map(|param| param.name().to_string())
+                .collect(),
+        );
+        inner.stmts_use_self(closure.body())
+    }
+
     fn expr_uses_self(&self, expr: &Expr) -> bool {
         match expr.kind() {
             ExprKind::Ident(name) => name == SELF || self.is_member(name),
@@ -664,7 +687,7 @@ impl Scan<'_> {
                 self.scope.methods.contains(&callee.as_str())
                     || args.iter().any(|a| self.expr_uses_self(a.value()))
             }
-            ExprKind::Closure(_) => true,
+            ExprKind::Closure(closure) => self.closure_uses_self(closure),
             ExprKind::Apply { func, args } => {
                 self.expr_uses_self(func) || args.iter().any(|a| self.expr_uses_self(a.value()))
             }
@@ -990,5 +1013,32 @@ mod tests {
     #[test]
     fn a_super_init_argument_may_not_use_self() {
         assert!(subclass_verdict("self.y = 1\nsuper.init(self.y)").is_err());
+    }
+
+    #[test]
+    fn a_closure_that_does_not_mention_self_may_run_before_the_members_are_set() {
+        assert!(verdict(&["a"], "let f = { (x: Int) in x + 1 }\nself.a = f(1)").is_ok());
+        assert!(verdict(&["a"], "let xs = [1, 2].map { $0 + 1 }\nself.a = xs[0]").is_ok());
+    }
+
+    #[test]
+    fn a_closure_that_reads_a_member_before_it_is_set_is_rejected() {
+        assert!(verdict(&["a"], "let f = { a + 1 }\nself.a = f()").is_err());
+        assert!(verdict(&["a"], "let f = { self.a + 1 }\nself.a = f()").is_err());
+    }
+
+    #[test]
+    fn a_closure_that_calls_a_method_before_the_members_are_set_is_rejected() {
+        assert!(verdict_with(&["a"], &["m"], "", &[], "let f = { m() }\nself.a = f()").is_err());
+    }
+
+    #[test]
+    fn a_closure_parameter_may_share_the_name_of_a_member() {
+        assert!(verdict(&["a"], "let f = { (a: Int) in a + 1 }\nself.a = f(1)").is_ok());
+    }
+
+    #[test]
+    fn a_capture_list_that_names_self_is_a_use_of_self() {
+        assert!(verdict(&["a"], "let f = { [self] in 1 }\nself.a = f()").is_err());
     }
 }

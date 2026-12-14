@@ -342,3 +342,13 @@ fn an_initializer_can_have_its_own_where_clause() {
         "5\n"
     );
 }
+
+#[test]
+fn an_initializer_of_an_array_extension_may_build_self_with_a_closure() {
+    assert_eq!(
+        run(
+            "class Foo {}\nclass Bar {\n  var foo = Foo()\n}\nextension Array where Element == Foo {\n  init(withAThing: String) {\n    self = [Bar(), Bar(), Bar()].map { $0.foo }\n  }\n}\nprint([Foo](withAThing: \"Hi\").count)"
+        ),
+        "3\n"
+    );
+}
