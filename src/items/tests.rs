@@ -411,6 +411,15 @@ fn a_function_with_type_parameters_is_generic() {
 }
 
 #[test]
+fn an_initializer_with_type_parameters_is_generic_even_in_a_plain_type() {
+    let found = items("class A {\n  init() { }\n  init<T>(_ x: T) { }\n}");
+    let inits: Vec<&Item> = found.iter().filter(|i| i.name().contains("init")).collect();
+    assert_eq!(inits.len(), 2);
+    assert!(!inits[0].is_generic());
+    assert!(inits[1].is_generic());
+}
+
+#[test]
 fn editing_a_generic_function_body_changes_the_signature_digest() {
     assert_ne!(
         digest_of("func id<T>(_ x: T) -> T { return x }"),

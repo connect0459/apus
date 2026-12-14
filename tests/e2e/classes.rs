@@ -344,12 +344,6 @@ fn a_method_type_parameter_that_no_argument_fixes_cannot_be_inferred() {
 }
 
 #[test]
-fn an_initializer_cannot_declare_type_parameters() {
-    let source = "struct C { var n: Int\n  init<T>(_ x: T) { self.n = 1 } }\nfunc main() { }";
-    assert!(build_error(source).contains("initializer"));
-}
-
-#[test]
 fn a_mutating_func_outside_a_type_is_rejected_at_the_top_level() {
     assert!(build_error("mutating func f() { }\nfunc main() { }").contains("top level"));
 }

@@ -201,8 +201,10 @@ pub(super) fn has_type_parameters(member: &[Spanned]) -> bool {
     if matches!(member.get(at).map(Spanned::token), Some(Token::Ident(k)) if k == "deinit") {
         return false;
     }
-    let name_at = at + 1;
-    matches!(member.get(name_at + 1).map(Spanned::token), Some(Token::Punct(p)) if p == "<")
+    let is_init =
+        matches!(member.get(at).map(Spanned::token), Some(Token::Ident(k)) if k == "init");
+    let angle_at = if is_init { at + 1 } else { at + 2 };
+    matches!(member.get(angle_at).map(Spanned::token), Some(Token::Punct(p)) if p == "<")
 }
 
 pub(super) fn member_name(tokens: &[Spanned]) -> Result<String, SplitError> {

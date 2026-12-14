@@ -401,12 +401,6 @@ impl Signatures {
         let mut owner_ty = owner.as_ref().map(|(ty, _)| *ty);
         let generics = match &owner {
             Some((_, generics)) => {
-                if func.is_init() && !func.generics().is_empty() && generics.is_empty() {
-                    return Err(CheckError::at(
-                        func.line(),
-                        "an initializer can declare type parameters only in a generic type",
-                    ));
-                }
                 if let Some(name) = func.generics().iter().find(|g| generics.contains(g)) {
                     return Err(CheckError::at(
                         func.line(),

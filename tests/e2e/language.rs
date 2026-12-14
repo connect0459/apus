@@ -150,8 +150,12 @@ fn an_inherited_initializer_runs_the_deinit_of_the_superclass_once() {
 fn an_initializer_of_a_generic_type_may_declare_type_parameters() {
     let body = "class Foo<T: Shown> {\n  var d: String\n  init<U: Shown>(_ t: T, _ u: U) { d = t.text() + \" \" + u.text() }\n}\nlet f = Foo<Int>(1, \"two\")\nprint(f.d)";
     assert_eq!(run(&format!("{SHOWN}{body}")), "1 two\n");
-    let rejected = "struct P {\n  var s: String\n  init<U: Shown>(_ u: U) { s = u.text() }\n}\nfunc main() { }";
-    assert!(build_error(&format!("{SHOWN}{rejected}")).contains("only in a generic type"));
+}
+
+#[test]
+fn an_initializer_of_a_plain_type_may_declare_type_parameters() {
+    let body = "struct P {\n  var s: String\n  init<U: Shown>(_ u: U) { s = u.text() }\n}\nclass A {\n  var n: Int\n  init() { n = 0 }\n  init<T>(_ x: Int, _ y: T) { n = x }\n}\nlet p = P(7)\nlet q = P(\"a\")\nprint(p.s, q.s, A(3, true).n, A().n)";
+    assert_eq!(run(&format!("{SHOWN}{body}")), "7 a 3 0\n");
 }
 
 #[test]
