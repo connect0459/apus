@@ -453,3 +453,23 @@ fn a_lazy_property_needs_a_type_and_an_initial_value() {
     assert!(build_error("class C {\n  lazy var x = 1\n}\nprint(1)").contains("lazy"));
     assert!(build_error("class C {\n  lazy var x: Int\n}\nprint(1)").contains("lazy"));
 }
+
+#[test]
+fn a_member_default_that_constructs_a_type_takes_that_type() {
+    assert_eq!(
+        run(
+            "class Foo {}\nclass Bar {\n  var foo = Foo()\n}\nstruct Box<T> {\n  var value: T\n}\nstruct Holder {\n  var box = Box<Int>(value: 4)\n}\nlet bar = Bar()\nprint(bar.foo === bar.foo)\nlet h = Holder()\nprint(h.box.value)"
+        ),
+        "true\n4\n"
+    );
+}
+
+#[test]
+fn a_class_nested_in_a_generic_type_may_have_a_constructed_member() {
+    assert_eq!(
+        run(
+            "class Foo {}\nstruct W<T> {\n  class Bar {\n    var foo = Foo()\n  }\n}\nlet b = W<Int>.Bar()\nprint(b.foo === b.foo)"
+        ),
+        "true\n"
+    );
+}

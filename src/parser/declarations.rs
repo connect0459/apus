@@ -346,9 +346,12 @@ impl Parser<'_> {
                     ExprKind::Int(_) => TypeRef::from("Int"),
                     ExprKind::Bool(_) => TypeRef::from("Bool"),
                     ExprKind::Str(_) => TypeRef::from("String"),
-                    _ => {
-                        return self.fail(&format!("give the member '{}' a type", names[0]));
-                    }
+                    other => match constructed_type(other) {
+                        Some(ty) => ty,
+                        None => {
+                            return self.fail(&format!("give the member '{}' a type", names[0]));
+                        }
+                    },
                 },
                 (None, None) => return self.fail("expected ':'"),
             };
@@ -434,5 +437,19 @@ impl Parser<'_> {
             self.expect_punct(")")?;
         }
         Ok(EnumCaseDecl::new(name, payload).with_labels(labels))
+    }
+}
+
+fn constructed_type(kind: &ExprKind) -> Option<TypeRef> {
+    let starts_uppercase = |name: &str| name.chars().next().is_some_and(char::is_uppercase);
+    match kind {
+        ExprKind::Call { callee, .. } if starts_uppercase(callee) => {
+            Some(TypeRef::from(callee.as_str()))
+        }
+        ExprKind::GenericCall {
+            callee, type_args, ..
+        } if starts_uppercase(callee) => Some(TypeRef::new(callee.clone(), type_args.clone())),
+        ExprKind::TypeCall { ty, .. } => Some(ty.clone()),
+        _ => None,
     }
 }
