@@ -116,6 +116,14 @@ impl Signatures {
 
     pub fn assoc_binding(&self, ty: Ty, id: usize) -> Option<Ty> {
         let (_, name) = self.assoc_types.get(id)?;
+        if ty == Ty::Str
+            && let Some((_, _, alias)) = self
+                .builtin_aliases
+                .iter()
+                .find(|(owner, alias_name, _)| owner == "String" && alias_name == name)
+        {
+            return self.resolve_type(alias, &[], 0).ok();
+        }
         let mut current = Some(ty);
         while let Some(t) = current {
             if let Some((kind, def, args)) = self.origin_of(t) {

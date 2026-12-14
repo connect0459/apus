@@ -134,3 +134,21 @@ fn a_for_loop_over_something_that_is_not_a_sequence_is_rejected() {
     let source = "struct S { var n: Int }\nfunc main() {\n  for x in S(n: 1) { print(x) }\n}";
     assert!(build_error(source).contains("Sequence"));
 }
+
+#[test]
+fn a_string_and_the_ranges_conform_to_sequence() {
+    let source = "func total<S: Sequence>(_ s: S) -> Int {\n  var n = 0\n  for _ in s { n += 1 }\n  return n\n}\nfunc first<S: Sequence>(_ s: S) -> S.Iterator.Element? {\n  var it = s.makeIterator()\n  return it.next()\n}\nfunc main() {\n  print(total(\"h\u{e9}llo\"), total(0..<5), total(1...5), total(2..<2))\n  print(first(\"abc\")!, first(3..<9)!, first(1...2)!)\n}";
+    assert_eq!(run(source), "5 5 5 0\na 3 1\n");
+}
+
+#[test]
+fn append_contents_of_takes_a_range_held_as_a_value() {
+    let source = "func main() {\n  var a = [Int]()\n  a.append(contentsOf: 3..<6)\n  print(a)\n}";
+    assert_eq!(run(source), "[3, 4, 5]\n");
+}
+
+#[test]
+fn a_range_is_not_a_value_where_no_sequence_is_named() {
+    let source = "func main() {\n  let r = 0..<3\n}";
+    assert!(build_error(source).contains("range"));
+}

@@ -299,11 +299,9 @@ impl Signatures {
         };
         if let Some(ty) = basic {
             validate_where(extension, &[])?;
-            if !extension.aliases().is_empty() {
-                return Err(CheckError::at(
-                    line,
-                    format!("an extension of '{name}' cannot declare a type alias yet"),
-                ));
+            for (alias, target) in extension.aliases() {
+                self.builtin_aliases
+                    .push((name.to_string(), alias.clone(), target.clone()));
             }
             self.primitive_conformances
                 .push((ty, extension.conformances().to_vec(), line));

@@ -37,3 +37,34 @@ extension Dictionary: Sequence {
     return IndexingIterator(items: items, index: 0)
   }
 }
+struct RangeIterator: IteratorProtocol {
+  var current: Int
+  var end: Int
+  mutating func next() -> Int? {
+    if current >= end { return nil }
+    current += 1
+    return current - 1
+  }
+}
+struct Range: Sequence {
+  var lowerBound: Int
+  var upperBound: Int
+  func makeIterator() -> RangeIterator {
+    return RangeIterator(current: lowerBound, end: upperBound)
+  }
+}
+struct ClosedRange: Sequence {
+  var lowerBound: Int
+  var upperBound: Int
+  func makeIterator() -> RangeIterator {
+    return RangeIterator(current: lowerBound, end: upperBound + 1)
+  }
+}
+extension String: Sequence {
+  typealias Iterator = IndexingIterator<Character>
+  func makeIterator() -> IndexingIterator<Character> {
+    var items = [Character]()
+    for c in self { items.append(c) }
+    return IndexingIterator(items: items, index: 0)
+  }
+}

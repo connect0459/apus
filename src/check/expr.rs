@@ -1,6 +1,28 @@
 use super::*;
 
 impl<'a> FnCx<'a> {
+    #[inline(never)]
+    fn range_value(&mut self, line: u32, lo: &Expr, hi: &Expr, inclusive: bool) -> CResult<TExpr> {
+        let name = if inclusive { "ClosedRange" } else { "Range" };
+        if self.sigs.struct_def(name).is_none() {
+            return Err(CheckError::at(
+                line,
+                "a range is a value only where a Sequence is named, and otherwise it can only be used in a for loop",
+            ));
+        }
+        let build = Expr::new(
+            line,
+            ExprKind::Call {
+                callee: name.to_string(),
+                args: vec![
+                    Arg::new(Some("lowerBound".to_string()), lo.clone()),
+                    Arg::new(Some("upperBound".to_string()), hi.clone()),
+                ],
+            },
+        );
+        self.expr(&build)
+    }
+
     pub(super) fn condition(&mut self, expr: &Expr) -> CResult<TExpr> {
         let cond = self.value(expr)?;
         self.expect(expr.line(), Ty::Bool, cond.ty())?;
@@ -440,10 +462,7 @@ impl<'a> FnCx<'a> {
                     CheckError::at(line, "internal error: no optional chain is open")
                 })
             }
-            ExprKind::Range { .. } => Err(CheckError::at(
-                line,
-                "a range can only be used in a for loop",
-            )),
+            ExprKind::Range { lo, hi, inclusive } => self.range_value(line, lo, hi, *inclusive),
             ExprKind::ArrayLiteral(items) => {
                 let expected = self.through_optionals(expected);
                 self.array_literal(line, items, expected)
