@@ -79,6 +79,18 @@ impl Signatures {
             .default()
     }
 
+    pub fn inherited_default(&self, ty: Ty, field: &str) -> Option<&Expr> {
+        let mut current = self.superclass(ty);
+        while let Some(parent) = current {
+            let name = self.owner_name(parent)?;
+            if let Some(default) = self.field_default(&name, field) {
+                return Some(default);
+            }
+            current = self.superclass(parent);
+        }
+        None
+    }
+
     pub fn has_field_defaults(&self, struct_name: &str) -> bool {
         self.struct_def_ids
             .get(struct_name)

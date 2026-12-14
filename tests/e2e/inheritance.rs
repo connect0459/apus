@@ -469,3 +469,37 @@ fn a_superclass_initializer_with_arguments_is_not_called_by_itself() {
             .contains("super.init")
     );
 }
+
+#[test]
+fn a_subclass_without_an_initializer_uses_the_defaults_of_inherited_members() {
+    assert_eq!(
+        run(
+            "class Base {\n  var a: Int = 1\n  var b = 2\n}\nclass D: Base {\n  var c = 3\n}\nlet d = D()\nprint(d.a, d.b, d.c)\nlet e = D(b: 20, c: 30)\nprint(e.a, e.b, e.c)"
+        ),
+        "1 2 3\n1 20 30\n"
+    );
+}
+
+#[test]
+fn the_memberwise_initializer_of_a_subclass_asks_for_inherited_members_without_a_default() {
+    assert_eq!(
+        run(
+            "class Base {\n  var a: Int = 1\n  var z: Int\n}\nclass D: Base {\n  var c = 3\n}\nlet d = D(z: 4)\nprint(d.a, d.z, d.c)"
+        ),
+        "1 4 3\n"
+    );
+    let message = build_error(
+        "class Base {\n  var a: Int = 1\n  var z: Int\n}\nclass D: Base {\n  var c = 3\n}\nlet d = D()",
+    );
+    assert!(message.contains("'z'"), "{message}");
+}
+
+#[test]
+fn a_generic_subclass_of_a_concrete_base_uses_the_inherited_defaults() {
+    assert_eq!(
+        run(
+            "class Base<T> {\n  var value: String = \"\"\n}\nclass Derived<T>: Base<String> {\n  override var value: String {\n    didSet(val) {\n      print(\"reached me \" + val)\n    }\n  }\n}\nlet d = Derived<Int>()\nd.value = \"foo\"\nprint(d.value)"
+        ),
+        "reached me \nfoo\n"
+    );
+}

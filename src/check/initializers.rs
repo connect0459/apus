@@ -401,11 +401,17 @@ impl<'a> FnCx<'a> {
             }
             return self.inherited_init(line, sigs.struct_ty(def, pattern_id), &base_name, args);
         }
-        let defaults = sigs.has_field_defaults(&base_name);
+        let class_ty = sigs.struct_ty(def, pattern_id);
+        let default_of = |name: &str| {
+            sigs.field_default(&base_name, name)
+                .or_else(|| sigs.inherited_default(class_ty, name))
+        };
+        let defaults = members
+            .iter()
+            .any(|field| default_of(field.name()).is_some());
         if inferring
             && members.iter().any(|field| {
-                sigs.field_default(&base_name, field.name())
-                    .is_some_and(|value| !matches!(value.kind(), ExprKind::Nil))
+                default_of(field.name()).is_some_and(|value| !matches!(value.kind(), ExprKind::Nil))
             })
         {
             return Err(CheckError::at(
@@ -431,7 +437,7 @@ impl<'a> FnCx<'a> {
             let wanted = given
                 .peek()
                 .is_some_and(|a| a.label() == Some(field.name()));
-            let default = sigs.field_default(&base_name, field.name());
+            let default = default_of(field.name());
             let value = match (wanted, default) {
                 (true, _) => given.next().map(Arg::value),
                 (false, Some(default)) => Some(default),
