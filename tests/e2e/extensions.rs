@@ -322,3 +322,23 @@ fn an_initializer_in_an_extension_of_array_must_assign_self_on_every_path() {
     );
     assert!(message.contains("'self'"), "{message}");
 }
+
+#[test]
+fn an_initializer_in_a_constrained_extension_of_array_applies_to_that_element_type() {
+    assert_eq!(
+        run(
+            "class Foo {}\nextension Array where Element == Foo {\n  init(withAThing: String) {\n    self = [Foo(), Foo(), Foo()]\n  }\n}\nlet foos = [Foo](withAThing: \"Hi\")\nprint(foos.count)"
+        ),
+        "3\n"
+    );
+}
+
+#[test]
+fn an_initializer_can_have_its_own_where_clause() {
+    assert_eq!(
+        run(
+            "struct Box<T> {\n  var v: T\n  init(_ v: T) {\n    self.v = v\n  }\n  init(same v: T) where T == Int {\n    self.v = v + 1\n  }\n}\nprint(Box(same: 4).v)"
+        ),
+        "5\n"
+    );
+}

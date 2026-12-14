@@ -187,7 +187,7 @@ impl Parser<'_> {
     }
 
     pub(super) fn init_decl(&mut self, line: u32) -> PResult<FuncDecl> {
-        let (generics, bounds) = self.generic_params()?;
+        let (generics, mut bounds) = self.generic_params()?;
         self.expect_punct("(")?;
         let mut params = Vec::new();
         while !self.is_punct(")") {
@@ -200,6 +200,7 @@ impl Parser<'_> {
         if self.is_keyword("throws") {
             return self.fail("a throwing initializer is not supported yet");
         }
+        let context = self.where_clause(&generics, &mut bounds)?;
         let body = if self.header_only {
             self.pos = self.tokens.len();
             Vec::new()
@@ -209,6 +210,7 @@ impl Parser<'_> {
         Ok(FuncDecl::new(line, "init".to_string(), params, None, body)
             .with_generics(generics)
             .with_bounds(bounds)
+            .with_context(context)
             .as_init())
     }
 
