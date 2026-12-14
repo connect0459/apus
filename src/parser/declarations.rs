@@ -271,7 +271,10 @@ impl Parser<'_> {
         } else {
             (None, self.conformance_list()?)
         };
-        let context = self.where_clause(&generics, &mut bounds)?;
+        let (fixed, context): (Vec<WhereRequirement>, Vec<WhereRequirement>) = self
+            .where_clause(&generics, &mut bounds)?
+            .into_iter()
+            .partition(|r| generics.iter().any(|g| g == r.name()));
         self.reject_context(&context)?;
         self.expect_punct("{")?;
         let mut fields = Vec::new();
@@ -371,6 +374,7 @@ impl Parser<'_> {
         let decl = StructDecl::new(line, name, fields)
             .with_generics(generics)
             .with_bounds(bounds)
+            .with_context(fixed)
             .with_conformances(inherited)
             .with_aliases(aliases);
         let decl = match superclass {

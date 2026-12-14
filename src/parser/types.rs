@@ -206,11 +206,7 @@ impl Parser<'_> {
                 (Some(index), Constraint::Conforms(protocols)) => {
                     bounds[index].extend(protocols.iter().cloned());
                 }
-                (Some(_), Constraint::SameType(_)) => {
-                    return self.fail(
-                        "a same-type requirement on a type parameter of the declaration itself is not supported yet",
-                    );
-                }
+                (Some(_), Constraint::SameType(_)) => context.push(requirement),
                 (None, _) => context.push(requirement),
             }
         }

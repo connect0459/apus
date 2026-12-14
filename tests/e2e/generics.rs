@@ -224,3 +224,21 @@ fn a_generic_type_may_bound_its_parameter_by_a_class_and_a_protocol() {
     );
     assert_eq!(run(&source), "bar\nd\n");
 }
+
+#[test]
+fn a_same_type_requirement_fixes_a_type_parameter_of_the_function_itself() {
+    let source = "protocol Bag {\n  associatedtype Item\n  func first() -> Item\n}\nstruct Ints: Bag {\n  func first() -> Int { return 5 }\n}\nfunc seen<T: Bag, V>(_ bag: T) -> Int where V == T.Item { return 1 }\nfunc next<T>(_ x: T) -> T where T == Int { return x + 1 }\nfunc main() {\n  print(seen(Ints()), next(2))\n}";
+    assert_eq!(run(source), "1 3\n");
+}
+
+#[test]
+fn a_type_with_a_same_type_requirement_on_its_parameter_sees_the_parameter_as_that_type() {
+    let source = "struct Outer<T: Equatable> {\n  struct OnlyText where T == String {\n    func text() -> T { return \"text\" }\n  }\n}\nfunc main() {\n  print(Outer<String>.OnlyText().text())\n}";
+    assert_eq!(run(source), "text\n");
+}
+
+#[test]
+fn naming_a_type_with_an_argument_that_breaks_its_same_type_requirement_is_rejected() {
+    let source = "struct Outer<T: Equatable> {\n  struct OnlyText where T == String {\n    var n: Int\n  }\n}\nfunc main() {\n  let x = Outer<Int>.OnlyText(n: 1)\n  print(x.n)\n}";
+    assert!(build_error(source).contains("same type"));
+}

@@ -424,12 +424,28 @@ impl Signatures {
         let owner_count = owner
             .as_ref()
             .map_or(0, |(_, owner_generics)| owner_generics.len());
+        let owner_context = func
+            .owner()
+            .and_then(|name| self.struct_def_ids.get(name))
+            .map_or(&[][..], |def| self.struct_defs[*def].context());
+        let context: Vec<WhereRequirement> = func
+            .context()
+            .iter()
+            .chain(owner_context)
+            .cloned()
+            .collect();
         let mut fixed: Vec<(usize, Ty)> = Vec::new();
-        let own_projection = |name: &str| {
-            name.split_once('.')
-                .is_some_and(|(base, _)| generics[owner_count..].iter().any(|g| g == base))
+        let own_projection = |requirement: &WhereRequirement| {
+            let own = |name: &str| generics[owner_count..].iter().any(|g| g == name);
+            match requirement.name().split_once('.') {
+                Some((base, _)) => own(base),
+                None => {
+                    own(requirement.name())
+                        && matches!(requirement.constraint(), Constraint::SameType(_))
+                }
+            }
         };
-        for requirement in func.context().iter().filter(|r| !own_projection(r.name())) {
+        for requirement in context.iter().filter(|r| !own_projection(r)) {
             let Some(index) = generics[..owner_count]
                 .iter()
                 .position(|g| g == requirement.name())
@@ -505,7 +521,7 @@ impl Signatures {
         )?;
         let mut rewrites: Vec<(Ty, Ty)> = Vec::new();
         let mut projected_bounds: Vec<(Ty, Vec<String>)> = Vec::new();
-        for requirement in func.context().iter().filter(|r| own_projection(r.name())) {
+        for requirement in context.iter().filter(|r| own_projection(r)) {
             let Some(target) = scope
                 .iter()
                 .find(|(name, _)| name == requirement.name())
@@ -528,6 +544,12 @@ impl Signatures {
                 }
                 Constraint::SameType(other) => {
                     let to = self.resolve_type(other, &scope, func.line())?;
+                    if matches!(to, Ty::Param(_)) && !requirement.name().contains('.') {
+                        return Err(CheckError::at(
+                            func.line(),
+                            "a same-type requirement between two type parameters of the declaration itself is not supported yet",
+                        ));
+                    }
                     if to != target {
                         rewrites.push((target, to));
                     }

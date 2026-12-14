@@ -174,6 +174,40 @@ impl Signatures {
         }
     }
 
+    pub(super) fn check_type_same_types(
+        &self,
+        decl: &StructDecl,
+        args: &[Ty],
+        line: u32,
+    ) -> CResult<()> {
+        if args.iter().any(|a| self.has_param(*a)) {
+            return Ok(());
+        }
+        let generics = scope_of(decl.generics());
+        for requirement in decl.context() {
+            let Constraint::SameType(target) = requirement.constraint() else {
+                continue;
+            };
+            let Some(index) = decl.generics().iter().position(|g| g == requirement.name()) else {
+                continue;
+            };
+            let wanted = self.resolve_type(target, &generics, line)?;
+            let wanted = self.subst(wanted, args, &[], line)?;
+            if wanted != args[index] {
+                return Err(CheckError::at(
+                    line,
+                    format!(
+                        "type '{}' is not the same type as '{}', required by '{}'",
+                        self.type_name(args[index]),
+                        self.type_name(wanted),
+                        decl.name()
+                    ),
+                ));
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn equatable_value(&self, ty: Ty) -> bool {
         match ty {
             Ty::Int | Ty::Bool | Ty::Str | Ty::Char | Ty::Enum(_) => true,

@@ -97,6 +97,7 @@ pub struct StructDecl {
     superclass: Option<TypeRef>,
     conformances: Vec<String>,
     aliases: Vec<(String, TypeRef)>,
+    context: Vec<WhereRequirement>,
 }
 
 impl StructDecl {
@@ -111,7 +112,17 @@ impl StructDecl {
             superclass: None,
             conformances: Vec::new(),
             aliases: Vec::new(),
+            context: Vec::new(),
         }
+    }
+
+    pub fn with_context(mut self, context: Vec<WhereRequirement>) -> Self {
+        self.context = context;
+        self
+    }
+
+    pub fn context(&self) -> &[WhereRequirement] {
+        &self.context
     }
 
     pub fn with_generics(mut self, generics: Vec<String>) -> Self {

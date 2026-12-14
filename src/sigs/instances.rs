@@ -36,6 +36,7 @@ impl Signatures {
             .map(|i| self.expanded_bound(decl.bound(i)))
             .collect();
         self.check_type_bounds(&bounds, &key.1, decl.name(), line)?;
+        self.check_type_same_types(decl, &key.1, line)?;
         if !self
             .instances
             .borrow_mut()
