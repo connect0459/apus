@@ -174,6 +174,7 @@ impl Parser<'_> {
                         depth: self.depth,
                         no_trailing: false,
                         levels: levels_for(code),
+                        function_name: self.function_name.clone(),
                     };
                     let value = inner.expr();
                     self.leave();
@@ -246,6 +247,11 @@ impl Parser<'_> {
             Some(Token::Ident(s)) if s == "true" => ExprKind::Bool(true),
             Some(Token::Ident(s)) if s == "false" => ExprKind::Bool(false),
             Some(Token::Ident(s)) if s == "nil" => ExprKind::Nil,
+            Some(Token::Ident(s)) if s == "#function" => ExprKind::Str(
+                self.function_name
+                    .clone()
+                    .unwrap_or_else(|| "main".to_string()),
+            ),
             Some(Token::Ident(s)) if !KEYWORDS.contains(&s.as_str()) => ExprKind::Ident(s.clone()),
             Some(Token::Punct(p)) if p == "." => {
                 self.pos += 1;

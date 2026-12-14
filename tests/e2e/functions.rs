@@ -236,3 +236,26 @@ fn overloaded_methods_dispatch_through_classes_bounds_and_existentials() {
         "B.int\nA.str\nB.intA.str\nS.intS.str\nS.strS.int\n"
     );
 }
+
+#[test]
+fn the_function_literal_names_the_enclosing_function_with_its_labels() {
+    let source = "func foo() { print(#function) }\nfunc bar(_ a: Int, label b: Int, c: Int) { print(#function, \"in \\(#function)\") }\nfoo()\nbar(1, label: 2, c: 3)";
+    assert_eq!(run(source), "foo()\nbar(_:label:c:) in bar(_:label:c:)\n");
+}
+
+#[test]
+fn the_function_literal_names_an_initializer_a_method_and_a_static_method() {
+    let source = "struct S {\n  var v: Int\n  init(x: Int) { v = x; print(#function) }\n  func m(lhs: Int) { print(#function) }\n  static func make() { print(#function) }\n}\nS(x: 1).m(lhs: 2)\nS.make()";
+    assert_eq!(run(source), "init(x:)\nm(lhs:)\nmake()\n");
+}
+
+#[test]
+fn the_function_literal_in_a_closure_or_a_property_names_the_enclosing_declaration() {
+    let source = "struct S {\n  var computed: Int { print(#function); return 1 }\n}\nfunc outer() {\n  let g = { () -> String in return #function }\n  print(g())\n}\n_ = S().computed\nouter()";
+    assert_eq!(run(source), "computed\nouter()\n");
+}
+
+#[test]
+fn the_function_literal_at_the_top_level_is_main() {
+    assert_eq!(run("print(#function)"), "main\n");
+}

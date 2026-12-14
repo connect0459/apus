@@ -292,6 +292,7 @@ fn parse_with(tokens: &[Spanned], header_only: bool) -> PResult<Decl> {
         depth: 0,
         no_trailing: false,
         levels: levels_for(tokens),
+        function_name: None,
     };
     let decl = parser.decl()?;
     match parser.tokens.get(parser.pos) {
@@ -311,6 +312,7 @@ struct Parser<'a> {
     depth: usize,
     no_trailing: bool,
     levels: Vec<Level>,
+    function_name: Option<String>,
 }
 
 #[cfg(test)]

@@ -157,12 +157,17 @@ impl Parser<'_> {
         };
         let mut bounds = bounds;
         let context = self.where_clause(&generics, &mut bounds)?;
+        let outer = self
+            .function_name
+            .replace(Self::display_name(&name, &params));
         let body = if self.header_only {
             self.pos = self.tokens.len();
-            Vec::new()
+            Ok(Vec::new())
         } else {
-            self.block()?
+            self.block()
         };
+        self.function_name = outer;
+        let body = body?;
         let setter = name.starts_with("$set_")
             || name.starts_with("$modify_")
             || name.starts_with("$willSet_")
@@ -174,6 +179,31 @@ impl Parser<'_> {
             .with_context(context);
         let decl = if throwing { decl.as_throwing() } else { decl };
         Ok(if setter { decl.as_mutating() } else { decl })
+    }
+
+    fn display_name(name: &str, params: &[Param]) -> String {
+        let shown = [
+            "$get_",
+            "$set_",
+            "$modify_",
+            "$willSet_",
+            "$didSet_",
+            "$read_",
+        ]
+        .iter()
+        .find_map(|prefix| name.strip_prefix(prefix));
+        if let Some(property) = shown {
+            return property.to_string();
+        }
+        if name.starts_with(crate::items::TOP_LEVEL) {
+            return "main".to_string();
+        }
+        let name = name.strip_prefix("$sfn_").unwrap_or(name);
+        let labels: String = params
+            .iter()
+            .map(|p| format!("{}:", p.label().unwrap_or("_")))
+            .collect();
+        format!("{name}({labels})")
     }
 
     pub(super) fn deinit_decl(&mut self, line: u32) -> PResult<FuncDecl> {
@@ -201,12 +231,17 @@ impl Parser<'_> {
             return self.fail("a throwing initializer is not supported yet");
         }
         let context = self.where_clause(&generics, &mut bounds)?;
+        let outer = self
+            .function_name
+            .replace(Self::display_name("init", &params));
         let body = if self.header_only {
             self.pos = self.tokens.len();
-            Vec::new()
+            Ok(Vec::new())
         } else {
-            self.block()?
+            self.block()
         };
+        self.function_name = outer;
+        let body = body?;
         Ok(FuncDecl::new(line, "init".to_string(), params, None, body)
             .with_generics(generics)
             .with_bounds(bounds)
