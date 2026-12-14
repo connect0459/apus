@@ -29,7 +29,7 @@ impl Signatures {
                 .protocols
                 .get(member)
                 .ok_or_else(|| CheckError::at(line, format!("unknown protocol '{member}'")))?;
-            let standard = member == EQUATABLE || member == COMPARABLE;
+            let standard = member == EQUATABLE || member == COMPARABLE || member == HASHABLE;
             let mentions_self = sig.requirements().iter().any(|r| {
                 !r.name().starts_with("init(")
                     && (self.has_param(r.ret())

@@ -34,6 +34,10 @@ impl Signatures {
                     })
             }
             COMPARABLE => matches!(ty, Ty::Int | Ty::Str | Ty::Char),
+            HASHABLE => {
+                self.declared_conformances(ty, caller).contains(&protocol)
+                    || (self.hashable(ty) && self.conforms_in(ty, EQUATABLE, caller))
+            }
             _ => self.declared_conformances(ty, caller).contains(&protocol),
         }
     }
@@ -367,6 +371,13 @@ impl Signatures {
                     ));
                 }
                 EQUATABLE => self.check_equatable(ty, name, generic, line)?,
+                HASHABLE if !self.hashable(ty) => {
+                    return Err(CheckError::at(
+                        line,
+                        format!("'{name}' cannot conform to 'Hashable': a member cannot be hashed"),
+                    ));
+                }
+                HASHABLE => {}
                 _ => self.check_requirements(ty, name, protocol, line)?,
             }
         }

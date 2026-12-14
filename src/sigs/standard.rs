@@ -181,6 +181,14 @@ pub(super) fn standard_protocols() -> HashMap<String, ProtocolSig> {
         inherits: Vec::new(),
         class_only: false,
     };
+    let hashable = ProtocolSig {
+        name: HASHABLE.to_string(),
+        requirements: Vec::new(),
+        associated: Vec::new(),
+        associated_bounds: Vec::new(),
+        inherits: vec![EQUATABLE.to_string()],
+        class_only: false,
+    };
     let error = ProtocolSig {
         name: ERROR.to_string(),
         requirements: Vec::new(),
@@ -189,7 +197,7 @@ pub(super) fn standard_protocols() -> HashMap<String, ProtocolSig> {
         inherits: Vec::new(),
         class_only: false,
     };
-    [equatable, comparable, error]
+    [equatable, comparable, hashable, error]
         .into_iter()
         .map(|p| (p.name.clone(), p))
         .collect()

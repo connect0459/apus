@@ -921,3 +921,27 @@ fn an_operator_function_taking_protocol_values_accepts_conforming_operands() {
         "true\nfalse\nfalse\n"
     );
 }
+
+#[test]
+fn hashable_is_a_bound_that_gives_equality_and_use_as_a_key() {
+    let source = "enum Color: Hashable { case red, green }\nstruct P: Hashable { var x: Int; var name: String }\nfunc same<T: Hashable>(_ a: T, _ b: T) -> Bool { return a == b }\nfunc unique<T: Hashable>(_ xs: [T]) -> Int {\n  var seen = Set<T>()\n  for x in xs { seen.insert(x) }\n  return seen.count\n}\nfunc count<K: Hashable>(_ keys: [K]) -> Int {\n  var d = [K: Int]()\n  for k in keys { d[k, default: 0] += 1 }\n  return d.count\n}\nfunc main() {\n  print(same(Color.red, Color.red), same(P(x: 1, name: \"a\"), P(x: 1, name: \"b\")))\n  print(unique([1, 1, 2]), unique([\"a\", \"b\"]), unique([P(x: 1, name: \"a\"), P(x: 1, name: \"a\")]))\n  print(count([Color.red, Color.green, Color.red]))\n}";
+    assert_eq!(run(source), "true false\n2 2 1\n2\n");
+}
+
+#[test]
+fn a_type_with_a_member_that_cannot_be_hashed_cannot_conform_to_hashable() {
+    let source = "class K { var n = 0 }\nstruct Bad: Hashable { var k: K }\nfunc main() { }";
+    assert!(build_error(source).contains("Hashable"));
+}
+
+#[test]
+fn hashable_cannot_be_declared_again() {
+    let source = "protocol Hashable {\n}\nfunc main() { }";
+    assert!(build_error(source).contains("standard protocol"));
+}
+
+#[test]
+fn hashable_is_not_used_as_a_protocol_value() {
+    let source = "func main() {\n  let x: Hashable = 1\n}";
+    assert!(!build_error(source).is_empty());
+}
