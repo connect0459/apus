@@ -152,3 +152,40 @@ fn a_range_is_not_a_value_where_no_sequence_is_named() {
     let source = "func main() {\n  let r = 0..<3\n}";
     assert!(build_error(source).contains("range"));
 }
+
+#[test]
+fn a_sequence_has_map_filter_compact_map_and_reduce() {
+    let source = format!(
+        "{COUNTER}func main() {{\n  print(Upto(end: 4).map {{ $0 * 2 }}, Upto(end: 5).filter {{ $0 % 2 == 1 }})\n  print((1...4).compactMap {{ $0 % 2 == 0 ? $0 : nil }}, (1...4).reduce(10) {{ $0 + $1 }})\n  print(\"abc\".map {{ String($0) + \".\" }})\n}}"
+    );
+    assert_eq!(
+        run(&source),
+        "[2, 4, 6, 8] [1, 3, 5]\n[2, 4] 20\n[\"a.\", \"b.\", \"c.\"]\n"
+    );
+}
+
+#[test]
+fn a_sequence_has_first_where_contains_where_all_satisfy_and_for_each() {
+    let source = format!(
+        "{COUNTER}func main() {{\n  let s = Upto(end: 3)\n  print(s.first(where: {{ $0 > 1 }})!, s.contains(where: {{ $0 == 9 }}), s.allSatisfy {{ $0 > 0 }})\n  s.forEach {{ print($0) }}\n}}"
+    );
+    assert_eq!(run(&source), "2 false true\n1\n2\n3\n");
+}
+
+#[test]
+fn the_element_of_a_sequence_is_written_without_the_iterator() {
+    let source = "func sum<S: Sequence>(_ s: S) -> Int where S.Element == Int {\n  return s.reduce(0) { $0 + $1 }\n}\nfunc first<S: Sequence>(_ s: S) -> S.Element? {\n  var it = s.makeIterator()\n  return it.next()\n}\nfunc main() {\n  print(sum(1...4), sum([1, 2]), first(\"xy\")!)\n}";
+    assert_eq!(run(source), "10 3 x\n");
+}
+
+#[test]
+fn the_builtin_methods_of_an_array_win_over_those_of_a_sequence() {
+    let source = "func total<S: Sequence>(_ s: S) -> Int { var n = 0\n  for _ in s { n += 1 }\n  return n }\nfunc main() {\n  print([1, 2, 3].map { $0 + 1 }, total([1]))\n}";
+    assert_eq!(run(source), "[2, 3, 4] 1\n");
+}
+
+#[test]
+fn a_protocol_extension_may_name_an_associated_type_without_self() {
+    let source = "protocol Bag {\n  associatedtype Item\n  func first() -> Item\n}\nextension Bag {\n  func again() -> Item { return first() }\n}\nstruct Ints: Bag { func first() -> Int { return 5 } }\nfunc main() {\n  print(Ints().again())\n}";
+    assert_eq!(run(source), "5\n");
+}

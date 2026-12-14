@@ -79,23 +79,39 @@ impl<'a> FnCx<'a> {
                 || sigs.array_element(ty).is_some()
                 || sigs.table_parts(ty).is_some())
                 && sigs.resolve_method(ty, name).is_some();
+            let fallback = !extended && sigs.extension_method(ty, name, &self.bounds).is_some();
+            let missing = |result: &CResult<TExpr>| {
+                fallback
+                    && result
+                        .as_ref()
+                        .is_err_and(|e| e.message().contains("has no method"))
+            };
             if ty == Ty::Char && !extended {
-                return self.character_method(line, receiver, name, args);
-            }
-            if ty == Ty::Str && !extended {
+                let result = self.character_method(line, receiver.clone(), name, args);
+                if !missing(&result) {
+                    return result;
+                }
+            } else if ty == Ty::Str && !extended {
                 if explicit.is_some() {
                     return Err(CheckError::at(
                         line,
                         "a method of String takes no explicit type arguments",
                     ));
                 }
-                return self.string_method(line, receiver, name, args);
-            }
-            if let Some(elem) = sigs.array_element(ty).filter(|_| !extended) {
-                return self.array_method(line, base, receiver, elem, name, args);
-            }
-            if let Some(parts) = sigs.table_parts(ty).filter(|_| !extended) {
-                return self.table_method(line, base, receiver, parts, name, args);
+                let result = self.string_method(line, receiver.clone(), name, args);
+                if !missing(&result) {
+                    return result;
+                }
+            } else if let Some(elem) = sigs.array_element(ty).filter(|_| !extended) {
+                let result = self.array_method(line, base, receiver.clone(), elem, name, args);
+                if !missing(&result) {
+                    return result;
+                }
+            } else if let Some(parts) = sigs.table_parts(ty).filter(|_| !extended) {
+                let result = self.table_method(line, base, receiver.clone(), parts, name, args);
+                if !missing(&result) {
+                    return result;
+                }
             }
             let requirement_call = matches!(ty, Ty::Param(_) | Ty::Assoc(_))
                 || sigs.existential_protocol(ty).is_some();

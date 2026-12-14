@@ -641,9 +641,14 @@ impl<'a> FnCx<'a> {
                 };
                 let known: Option<Vec<Ty>> = pattern_params
                     .iter()
-                    .map(|p| sigs.subst_known(*p, &bound))
+                    .map(|p| {
+                        sigs.subst_known(*p, &bound)
+                            .map(|ty| Signatures::rewritten(ty, &self.rewrites))
+                    })
                     .collect();
-                let ret = sigs.subst_known(pattern_ret, &bound);
+                let ret = sigs
+                    .subst_known(pattern_ret, &bound)
+                    .map(|ty| Signatures::rewritten(ty, &self.rewrites));
                 let value = self.closure_value(line, closure, known, ret)?;
                 checked[offset + index] = Some(value);
             }

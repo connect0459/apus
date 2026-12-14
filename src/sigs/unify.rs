@@ -216,7 +216,7 @@ impl Signatures {
         None
     }
 
-    pub(super) fn rewritten(ty: Ty, rewrites: &[(Ty, Ty)]) -> Ty {
+    pub fn rewritten(ty: Ty, rewrites: &[(Ty, Ty)]) -> Ty {
         rewrites
             .iter()
             .find(|(from, _)| *from == ty)

@@ -20,6 +20,14 @@ impl Signatures {
                         self.push_projection(&mut scope, &path, Ty::Param(index), &[id]);
                     }
                 }
+                if protocol == SEQUENCE
+                    && let Some(element) = scope
+                        .iter()
+                        .find(|(path, _)| *path == format!("{name}.Iterator.Element"))
+                        .map(|(_, ty)| *ty)
+                {
+                    scope.push((format!("{name}.Element"), element));
+                }
             }
         }
         scope
@@ -173,6 +181,16 @@ impl Signatures {
         line: u32,
     ) -> CResult<Vec<(String, Ty)>> {
         let mut scope = self.scope_for(generics, bounds);
+        if owner.is_some_and(|o| self.protocols.contains_key(o)) {
+            let bare: Vec<(String, Ty)> = scope
+                .iter()
+                .filter_map(|(name, ty)| {
+                    let rest = name.strip_prefix("Self.")?;
+                    Some((rest.to_string(), *ty))
+                })
+                .collect();
+            scope.extend(bare);
+        }
         scope.push((
             format!("{CONTEXT_MARK}{}", context.replace('.', "$")),
             Ty::Void,

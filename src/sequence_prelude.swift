@@ -68,3 +68,50 @@ extension String: Sequence {
     return IndexingIterator(items: items, index: 0)
   }
 }
+extension Sequence {
+  func map<T>(_ transform: (Element) -> T) -> [T] {
+    var result = [T]()
+    for x in self { result.append(transform(x)) }
+    return result
+  }
+  func filter(_ isIncluded: (Element) -> Bool) -> [Element] {
+    var result = [Element]()
+    for x in self {
+      if isIncluded(x) { result.append(x) }
+    }
+    return result
+  }
+  func compactMap<T>(_ transform: (Element) -> T?) -> [T] {
+    var result = [T]()
+    for x in self {
+      if let y = transform(x) { result.append(y) }
+    }
+    return result
+  }
+  func reduce<T>(_ initial: T, _ combine: (T, Element) -> T) -> T {
+    var total = initial
+    for x in self { total = combine(total, x) }
+    return total
+  }
+  func forEach(_ body: (Element) -> Void) {
+    for x in self { body(x) }
+  }
+  func allSatisfy(_ predicate: (Element) -> Bool) -> Bool {
+    for x in self {
+      if !predicate(x) { return false }
+    }
+    return true
+  }
+  func contains(where predicate: (Element) -> Bool) -> Bool {
+    for x in self {
+      if predicate(x) { return true }
+    }
+    return false
+  }
+  func first(where predicate: (Element) -> Bool) -> Element? {
+    for x in self {
+      if predicate(x) { return x }
+    }
+    return nil
+  }
+}
