@@ -501,3 +501,23 @@ fn an_observer_of_a_top_level_variable_may_assign_it_without_running_itself_agai
         "3\n"
     );
 }
+
+#[test]
+fn a_stored_property_of_a_generic_class_can_be_overridden_with_observers() {
+    assert_eq!(
+        run(
+            "class Base<T> {\n  var value: String = \"\"\n  var item: T\n  init(item: T) {\n    self.item = item\n  }\n}\nclass Derived<T>: Base<String> {\n  override var value: String {\n    didSet(val) {\n      print(\"reached me \" + val + \" \" + value)\n    }\n  }\n}\nlet d = Derived<Int>(item: \"i\")\nd.value = \"foo\"\nlet b: Base<String> = d\nb.value = \"bar\"\nprint(b.value)\nprint(d.item)"
+        ),
+        "reached me  foo\nreached me foo bar\nbar\ni\n"
+    );
+}
+
+#[test]
+fn a_generic_base_may_override_its_own_property_through_a_generic_subclass() {
+    assert_eq!(
+        run(
+            "class Base<T> {\n  var item: T\n  init(item: T) {\n    self.item = item\n  }\n}\nclass Derived<T>: Base<T> {\n  override var item: T {\n    didSet { print(\"changed\") }\n  }\n}\nlet d = Derived<Int>(item: 1)\nd.item = 2\nprint(d.item)"
+        ),
+        "changed\n2\n"
+    );
+}

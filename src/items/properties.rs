@@ -41,14 +41,7 @@ pub(super) fn stored_accessor_items(items: &[Item]) -> Result<Vec<Item>, SplitEr
                 current = superclass_name(&parent.tokens);
                 continue;
             };
-            if matches!(parent.tokens.get(2).map(Spanned::token), Some(Token::Punct(p)) if p == "<")
-            {
-                return Err(SplitError {
-                    line: item.tokens[0].line(),
-                    message: "a stored property of a generic class cannot be overridden yet"
-                        .to_string(),
-                });
-            }
+            let generic = matches!(parent.tokens.get(2).map(Spanned::token), Some(Token::Punct(p)) if p == "<");
             if !made.iter().any(|(c, p)| c == &name && p == property) {
                 let line = item.tokens[0].line();
                 let ident = |text: &str| Spanned::new(Token::Ident(text.to_string()), line);
@@ -56,7 +49,7 @@ pub(super) fn stored_accessor_items(items: &[Item]) -> Result<Vec<Item>, SplitEr
                 found.push(member_item(
                     &name,
                     accessor_function("get", property, None, Some(&ty), &read, line, false),
-                    false,
+                    generic,
                 )?);
                 let write = [
                     ident(property),
@@ -74,7 +67,7 @@ pub(super) fn stored_accessor_items(items: &[Item]) -> Result<Vec<Item>, SplitEr
                         line,
                         false,
                     ),
-                    false,
+                    generic,
                 )?);
                 made.push((name.clone(), property.to_string()));
             }

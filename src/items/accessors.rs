@@ -282,9 +282,24 @@ pub(super) fn stored_type(tokens: &[Spanned], name: &str) -> Option<Vec<Spanned>
 }
 
 pub(super) fn superclass_name(tokens: &[Spanned]) -> Option<String> {
+    let mut at = 2;
+    if tokens.get(at).is_some_and(|t| is_punct(t.token(), "<")) {
+        let mut depth = 0usize;
+        while let Some(token) = tokens.get(at) {
+            match token.token() {
+                Token::Punct(p) if p == "<" => depth += 1,
+                Token::Punct(p) if p == ">" => depth = depth.saturating_sub(1),
+                _ => {}
+            }
+            at += 1;
+            if depth == 0 {
+                break;
+            }
+        }
+    }
     match (
-        tokens.get(2).map(Spanned::token),
-        tokens.get(3).map(Spanned::token),
+        tokens.get(at).map(Spanned::token),
+        tokens.get(at + 1).map(Spanned::token),
     ) {
         (Some(Token::Punct(p)), Some(Token::Ident(parent))) if p == ":" => Some(parent.clone()),
         _ => None,
