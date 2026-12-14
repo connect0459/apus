@@ -812,3 +812,23 @@ fn a_computed_property_of_a_function_type_is_called_through_its_name() {
         "7\n"
     );
 }
+
+#[test]
+fn a_member_of_a_captured_struct_variable_can_be_assigned() {
+    assert_eq!(
+        run(
+            "struct S {\n  var a: Int\n  var b: Int\n}\nfunc f() -> Int {\n  var s = S(a: 1, b: 1)\n  s.a = 2\n  s.b += 5\n  let g = { s.a + s.b }\n  s.a = 10\n  return g()\n}\nprint(f())"
+        ),
+        "16\n"
+    );
+}
+
+#[test]
+fn a_struct_initializer_may_declare_a_closure() {
+    assert_eq!(
+        run(
+            "struct S {\n  var a: Int\n  var b: Int\n  init() {\n    let inc = { (x: Int) in x + 1 }\n    a = inc(1)\n    b = [1, 2].map { $0 * 2 }[1]\n  }\n}\nlet s = S()\nprint(s.a, s.b)"
+        ),
+        "2 4\n"
+    );
+}

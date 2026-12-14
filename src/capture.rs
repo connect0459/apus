@@ -61,6 +61,9 @@ impl LocalHook for Lowering<'_> {
     fn expr(&mut self, expr: &TExpr) -> Option<TExpr> {
         match expr {
             TExpr::Local(local, ty) => {
+                if self.cells.get(local).is_some_and(|cell| cell.cell == *ty) {
+                    return None;
+                }
                 let (address, _) = self.cell_address(*local)?;
                 Some(TExpr::Field {
                     base: Box::new(address),
