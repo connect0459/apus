@@ -473,3 +473,13 @@ fn a_class_nested_in_a_generic_type_may_have_a_constructed_member() {
         "true\n"
     );
 }
+
+#[test]
+fn a_class_property_is_read_and_assigned_on_the_class_like_a_static_one() {
+    assert_eq!(
+        run(
+            "var store = 0\nclass Settings {\n  class var level: Int {\n    get { return store }\n    set { store = newValue }\n  }\n  class var doubled: Int {\n    return store * 2\n  }\n  class var calls = 0\n}\nSettings.level += 10\nSettings.calls += 1\nprint(Settings.level)\nprint(Settings.doubled)\nprint(Settings.calls)"
+        ),
+        "10\n20\n1\n"
+    );
+}

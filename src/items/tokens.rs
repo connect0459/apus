@@ -92,10 +92,25 @@ pub(super) fn without_modifiers(tokens: &[Spanned]) -> Vec<Spanned> {
                 continue;
             }
         }
+        if is_class_member_modifier(tokens, at) {
+            kept.push(Spanned::new(
+                Token::Ident("static".to_string()),
+                tokens[at].line(),
+            ));
+            at += 1;
+            continue;
+        }
         kept.push(tokens[at].clone());
         at += 1;
     }
     kept
+}
+
+fn is_class_member_modifier(tokens: &[Spanned], at: usize) -> bool {
+    matches!(tokens[at].token(), Token::Ident(k) if k == "class")
+        && tokens
+            .get(at + 1)
+            .is_some_and(|next| is_word(next.token(), &["var", "let", "func", "subscript"]))
 }
 
 pub(super) fn is_punct(token: &Token, text: &str) -> bool {
