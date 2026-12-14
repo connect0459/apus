@@ -10,6 +10,7 @@ pub(super) fn init_prelude(
     let methods: Vec<&str> = methods.iter().map(String::as_str).collect();
     let params: Vec<&str> = func.params().iter().map(|p| p.name()).collect();
     let whole_value = cx.sigs.is_enum_ty(ty)
+        || (matches!(ty, Ty::Struct(_)) && assigns_whole_self(body))
         || cx.sigs.array_element(ty).is_some()
         || cx.sigs.table_parts(ty).is_some();
     let init = if whole_value {
@@ -68,7 +69,7 @@ pub(super) fn with_member_defaults(sigs: &Signatures, func: &FuncDecl, ty: Ty) -
     let (Some(sig), Some(owner)) = (sigs.struct_sig(id), sigs.owner_name(ty)) else {
         return func.body().to_vec();
     };
-    if delegates || !sigs.has_field_defaults(&owner) {
+    if delegates || assigns_whole_self(func.body()) || !sigs.has_field_defaults(&owner) {
         return func.body().to_vec();
     }
     let inherited = match sigs.superclass(ty) {

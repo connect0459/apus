@@ -421,7 +421,7 @@ impl<'a> FnCx<'a> {
             return self.method_call(line, &base, callee, args, expected, explicit);
         }
         let is_type = sigs.struct_def(callee).is_some() || sigs.enum_def(callee).is_some();
-        if is_type && sigs.has_init(callee) {
+        if is_type && self.init_replaces_memberwise(callee, args) {
             return self.init_call(line, callee, args, expected, explicit);
         }
         if let Some(def) = sigs.struct_def(callee) {

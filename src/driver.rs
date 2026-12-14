@@ -195,7 +195,14 @@ fn build_on_this_thread(
                 parse_signature
             };
             decls.push(match (parse(item.tokens())?, item.owner()) {
-                (Decl::Func(func), Some(owner)) => Decl::Func(func.with_owner(owner)),
+                (Decl::Func(func), Some(owner)) => {
+                    let func = func.with_owner(owner);
+                    Decl::Func(if item.is_in_extension() {
+                        func.in_extension()
+                    } else {
+                        func
+                    })
+                }
                 (Decl::Func(func), None) if item.is_top_level() => Decl::Func(func.as_top_level()),
                 (decl, _) => decl,
             });

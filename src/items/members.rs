@@ -74,6 +74,7 @@ pub(super) fn top_level_item(statements: Vec<Spanned>) -> Item {
         generic: false,
         owner: None,
         top_level: true,
+        in_extension: false,
     }
 }
 
@@ -287,5 +288,6 @@ pub(super) fn member_item(
         owner: Some(owner.to_string()),
         tokens,
         top_level: false,
+        in_extension: false,
     })
 }

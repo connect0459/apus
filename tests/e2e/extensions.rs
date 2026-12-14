@@ -352,3 +352,31 @@ fn an_initializer_of_an_array_extension_may_build_self_with_a_closure() {
         "3\n"
     );
 }
+
+#[test]
+fn an_initializer_in_an_extension_keeps_the_memberwise_initializer_of_a_struct() {
+    assert_eq!(
+        run(
+            "struct S {\n  var a = 1\n  var b: Int\n}\nextension S {\n  init(q: String) {\n    self = S(a: 2, b: 3)\n  }\n}\nprint(S(q: \"x\").a)\nprint(S(a: 5, b: 6).b)\nprint(S(b: 7).a)"
+        ),
+        "2\n6\n1\n"
+    );
+}
+
+#[test]
+fn an_initializer_in_the_body_of_a_struct_still_replaces_the_memberwise_initializer() {
+    let message = build_error(
+        "struct S {\n  var a: Int\n  init(z: Int) {\n    a = z\n  }\n}\nprint(S(a: 3).a)",
+    );
+    assert!(message.contains("label"), "{message}");
+}
+
+#[test]
+fn a_generic_struct_keeps_its_memberwise_initializer_next_to_an_extension_initializer() {
+    assert_eq!(
+        run(
+            "struct Box<T> {\n  var v: T\n}\nextension Box where T == Int {\n  init(zero: Bool) {\n    self = Box(v: 0)\n  }\n}\nprint(Box(zero: true).v)\nprint(Box(v: \"s\").v)"
+        ),
+        "0\ns\n"
+    );
+}

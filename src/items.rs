@@ -46,9 +46,23 @@ pub struct Item {
     generic: bool,
     owner: Option<String>,
     top_level: bool,
+    in_extension: bool,
 }
 
 impl Item {
+    pub fn is_in_extension(&self) -> bool {
+        self.in_extension
+    }
+
+    fn marked_in_extension(mut self) -> Self {
+        let mut hasher = Fnv1a::new();
+        hasher.write(&self.signature_hash.to_le_bytes());
+        hasher.write(b"in extension");
+        self.signature_hash = hasher.finish();
+        self.in_extension = true;
+        self
+    }
+
     pub fn is_top_level(&self) -> bool {
         self.top_level
     }
@@ -208,6 +222,7 @@ pub fn split_items(tokens: &[Spanned]) -> Result<Vec<Item>, SplitError> {
                 generic: false,
                 owner: None,
                 top_level: false,
+                in_extension: false,
             });
             i = end + usize::from(tokens.get(end).is_some_and(|t| is_punct(t.token(), ";")));
             continue;
@@ -312,6 +327,7 @@ pub fn split_items(tokens: &[Spanned]) -> Result<Vec<Item>, SplitError> {
             generic,
             owner: None,
             top_level: false,
+            in_extension: false,
         });
         if kind == ItemKind::Extension {
             extension_members.extend(
@@ -343,7 +359,7 @@ pub fn split_items(tokens: &[Spanned]) -> Result<Vec<Item>, SplitError> {
     for (owner, member) in extension_members {
         let generic = generic_types.contains(&owner)
             || matches!(owner.as_str(), "Array" | "Dictionary" | "Set");
-        items.push(member_item(&owner, member, generic)?);
+        items.push(member_item(&owner, member, generic)?.marked_in_extension());
     }
     let accessors = stored_accessor_items(&items)?;
     items.extend(accessors);

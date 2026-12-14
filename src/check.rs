@@ -7,7 +7,9 @@ use crate::ast::{
     FuncDecl, Pattern, Stmt, StmtKind, SwitchCase, TryKind, TuplePart, TypeCase, TypeRef, UnaryOp,
 };
 use crate::capture::EnvKind;
-use crate::init_check::{InitScope, check_enum_initialization, check_initialization};
+use crate::init_check::{
+    InitScope, assigns_whole_self, check_enum_initialization, check_initialization,
+};
 use crate::items::{operator_call_name, operator_of_call};
 use crate::sigs::{
     ANY, ARRAY, ARRAY_COUNT, ARRAY_TEXT, CHARACTERS, COMPARABLE, CONTAINS, CResult, DICT_COUNT,

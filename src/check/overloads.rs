@@ -454,7 +454,7 @@ impl<'a> FnCx<'a> {
             .sigs
             .with_outer_arguments(callee, type_args, &self.scope);
         let type_args = completed.as_deref().unwrap_or(type_args);
-        if is_type && self.sigs.has_init(callee) {
+        if is_type && self.init_replaces_memberwise(callee, args) {
             return self.init_call(line, callee, args, None, Some(type_args));
         }
         match self.sigs.struct_def(callee) {

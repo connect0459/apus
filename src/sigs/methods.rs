@@ -231,6 +231,10 @@ impl Signatures {
         self.inits.get(owner).map_or(&[], Vec::as_slice)
     }
 
+    pub fn has_init_in_body(&self, owner: &str) -> bool {
+        self.body_inits.contains(owner)
+    }
+
     pub fn has_init(&self, owner: &str) -> bool {
         !self.initializers(owner).is_empty()
     }

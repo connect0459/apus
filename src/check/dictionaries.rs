@@ -247,7 +247,14 @@ impl<'a> FnCx<'a> {
         }
     }
 
-    fn declares_init_for(&self, name: &str, args: &[Arg]) -> bool {
+    pub(super) fn init_replaces_memberwise(&self, owner: &str, args: &[Arg]) -> bool {
+        self.sigs.has_init(owner)
+            && (self.sigs.has_init_in_body(owner)
+                || self.sigs.enum_def(owner).is_some()
+                || self.declares_init_for(owner, args))
+    }
+
+    pub(super) fn declares_init_for(&self, name: &str, args: &[Arg]) -> bool {
         self.sigs.initializers(name).iter().any(|init| {
             self.sigs.func(init).is_some_and(|sig| {
                 let completed = complete_arguments(sig.params(), args);

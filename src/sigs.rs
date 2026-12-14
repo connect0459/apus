@@ -576,6 +576,7 @@ pub struct Signatures {
     protocols: HashMap<String, ProtocolSig>,
     assoc_types: Vec<(String, String)>,
     inits: HashMap<String, Vec<String>>,
+    body_inits: HashSet<String>,
     overloads: HashMap<String, Vec<String>>,
     overloaded_methods: std::collections::HashSet<String>,
     primitive_conformances: Vec<(Ty, Vec<String>, u32)>,

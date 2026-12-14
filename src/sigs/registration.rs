@@ -14,6 +14,7 @@ impl Signatures {
             protocols: standard_protocols(),
             assoc_types: Vec::new(),
             inits: HashMap::new(),
+            body_inits: HashSet::new(),
             overloads: HashMap::new(),
             overloaded_methods: std::collections::HashSet::new(),
             primitive_conformances: Vec::new(),
@@ -619,6 +620,9 @@ impl Signatures {
             self.overloaded_methods.insert(base.to_string());
         }
         if let (true, Some(owner)) = (func.is_init(), func.owner()) {
+            if !func.is_in_extension() {
+                self.body_inits.insert(owner.to_string());
+            }
             self.inits
                 .entry(owner.to_string())
                 .or_default()

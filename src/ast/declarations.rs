@@ -205,6 +205,7 @@ pub struct FuncDecl {
     deinit: bool,
     top_level: bool,
     throwing: bool,
+    in_extension: bool,
 }
 
 impl FuncDecl {
@@ -238,6 +239,7 @@ impl FuncDecl {
             overriding: false,
             init: false,
             deinit: false,
+            in_extension: false,
             top_level: false,
             throwing: false,
         }
@@ -284,6 +286,15 @@ impl FuncDecl {
     pub fn as_override(mut self) -> Self {
         self.overriding = true;
         self
+    }
+
+    pub fn in_extension(mut self) -> Self {
+        self.in_extension = true;
+        self
+    }
+
+    pub fn is_in_extension(&self) -> bool {
+        self.in_extension
     }
 
     pub fn as_init(mut self) -> Self {

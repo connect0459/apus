@@ -116,6 +116,20 @@ pub fn check_initialization(
     Ok(())
 }
 
+pub fn assigns_whole_self(body: &[Stmt]) -> bool {
+    body.iter().any(|stmt| match stmt.kind() {
+        StmtKind::Assign {
+            target, op: None, ..
+        } => matches!(target.kind(), ExprKind::Ident(n) if n == SELF),
+        StmtKind::If {
+            then_body,
+            else_body,
+            ..
+        } => assigns_whole_self(then_body) || else_body.as_deref().is_some_and(assigns_whole_self),
+        _ => false,
+    })
+}
+
 pub fn check_enum_initialization(
     body: &[Stmt],
     scope: InitScope<'_>,
