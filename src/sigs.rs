@@ -146,6 +146,7 @@ pub const RESULT: &str = "$Result";
 pub const SUCCESS_CASE: usize = 0;
 pub const FAILURE_CASE: usize = 1;
 pub const EQUATABLE: &str = "Equatable";
+pub const SEQUENCE: &str = "Sequence";
 pub const COMPARABLE: &str = "Comparable";
 pub const SELF_TYPE: &str = "Self";
 pub type CResult<T> = Result<T, CheckError>;
@@ -581,5 +582,6 @@ pub struct Signatures {
     overloaded_methods: std::collections::HashSet<String>,
     primitive_conformances: Vec<(Ty, Vec<String>, u32)>,
     conditional: Vec<Conditional>,
+    builtin_aliases: Vec<(String, String, TypeRef)>,
     instances: RefCell<Instances>,
 }

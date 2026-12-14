@@ -5,7 +5,7 @@ impl Signatures {
         self.conforms_in(ty, protocol, &[])
     }
 
-    pub(super) fn conforms_in(&self, ty: Ty, protocol: &str, caller: &[Vec<String>]) -> bool {
+    pub fn conforms_in(&self, ty: Ty, protocol: &str, caller: &[Vec<String>]) -> bool {
         if let Some(members) = composition_members(protocol) {
             return members
                 .iter()

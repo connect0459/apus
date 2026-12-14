@@ -19,6 +19,7 @@ impl Signatures {
             overloaded_methods: std::collections::HashSet::new(),
             primitive_conformances: Vec::new(),
             conditional: Vec::new(),
+            builtin_aliases: Vec::new(),
             instances: RefCell::new(Instances::default()),
         };
         let mut protocol_decls: Vec<&ProtocolDecl> = Vec::new();
@@ -316,11 +317,9 @@ impl Signatures {
         if let Some(generics) = builtin {
             let generics: Vec<String> = generics.iter().map(ToString::to_string).collect();
             validate_where(extension, &generics)?;
-            if !extension.aliases().is_empty() {
-                return Err(CheckError::at(
-                    line,
-                    format!("an extension of '{name}' cannot declare a type alias yet"),
-                ));
+            for (alias, target) in extension.aliases() {
+                self.builtin_aliases
+                    .push((name.to_string(), alias.clone(), target.clone()));
             }
             if !extension.conformances().is_empty() {
                 self.conditional.push(Conditional {

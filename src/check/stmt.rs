@@ -610,6 +610,60 @@ impl<'a> FnCx<'a> {
         })
     }
 
+    fn is_sequence(&self, ty: Ty) -> bool {
+        match ty {
+            Ty::Param(index) => self
+                .bounds
+                .get(index)
+                .is_some_and(|have| bound_includes(have, SEQUENCE)),
+            Ty::Assoc(_) => {
+                bound_includes(&self.sigs.assoc_bounds(ty), SEQUENCE)
+                    || self
+                        .extra_bounds
+                        .iter()
+                        .any(|(held, bound)| *held == ty && bound_includes(bound, SEQUENCE))
+            }
+            other => self.sigs.conforms_in(other, SEQUENCE, &self.bounds),
+        }
+    }
+
+    fn for_sequence(&mut self, line: u32, var: &str, iter: &Expr, body: &[Stmt]) -> CResult<TStmt> {
+        let at = |kind| Expr::new(line, kind);
+        let iterator = "$iterator".to_string();
+        let start = Stmt::new(
+            line,
+            StmtKind::Let {
+                name: iterator.clone(),
+                mutable: true,
+                ty: None,
+                init: Some(at(ExprKind::MemberCall {
+                    base: Box::new(iter.clone()),
+                    name: "makeIterator".to_string(),
+                    args: Vec::new(),
+                })),
+            },
+        );
+        let walk = Stmt::new(
+            line,
+            StmtKind::WhileLet {
+                name: var.to_string(),
+                mutable: false,
+                value: at(ExprKind::MemberCall {
+                    base: Box::new(at(ExprKind::Ident(iterator))),
+                    name: "next".to_string(),
+                    args: Vec::new(),
+                }),
+                body: body.to_vec(),
+            },
+        );
+        let lowered = self.block(&[start, walk])?;
+        Ok(TStmt::If {
+            cond: TExpr::Bool(true),
+            then_body: lowered,
+            else_body: Vec::new(),
+        })
+    }
+
     pub(super) fn for_stmt(
         &mut self,
         line: u32,
@@ -638,9 +692,12 @@ impl<'a> FnCx<'a> {
                 return self.for_table(line, text, key, value, var, None, body);
             }
             if text.ty() != Ty::Str {
+                if self.is_sequence(text.ty()) {
+                    return self.for_sequence(line, var, iter, body);
+                }
                 return Err(CheckError::at(
                     line,
-                    "a for loop iterates over a range, a string or an array",
+                    "a for loop iterates over a range, a string, an array or a Sequence",
                 ));
             }
             return self.for_characters(line, var, text, body);

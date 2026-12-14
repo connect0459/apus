@@ -1,6 +1,35 @@
 use super::*;
 
 impl<'a> FnCx<'a> {
+    fn append_contents(&mut self, line: u32, base: &Expr, source: &Expr) -> CResult<TStmt> {
+        let element = "$element".to_string();
+        let append = Expr::new(
+            line,
+            ExprKind::MemberCall {
+                base: Box::new(base.clone()),
+                name: "append".to_string(),
+                args: vec![Arg::new(
+                    None,
+                    Expr::new(line, ExprKind::Ident(element.clone())),
+                )],
+            },
+        );
+        let walk = Stmt::new(
+            line,
+            StmtKind::For {
+                var: element,
+                iter: source.clone(),
+                body: vec![Stmt::new(line, StmtKind::Expr(append))],
+            },
+        );
+        let lowered = self.block(&[walk])?;
+        Ok(TStmt::If {
+            cond: TExpr::Bool(true),
+            then_body: lowered,
+            else_body: Vec::new(),
+        })
+    }
+
     pub(super) fn expr_stmt(&mut self, expr: &Expr) -> CResult<TStmt> {
         if let ExprKind::MemberCall { base, name, args } = expr.kind()
             && self.is_swift_module(base)
@@ -42,6 +71,15 @@ impl<'a> FnCx<'a> {
             } => Some((base, name, args, Some(type_args.as_slice()))),
             _ => None,
         };
+        if let ExprKind::MemberCall { base, name, args } = expr.kind()
+            && name == "append"
+            && let [arg] = args.as_slice()
+            && arg.label() == Some("contentsOf")
+            && let Ok(subject) = self.value(base)
+            && self.sigs.array_element(subject.ty()).is_some()
+        {
+            return self.append_contents(expr.line(), base, arg.value());
+        }
         if let ExprKind::MemberCall { base, name, args } = expr.kind()
             && matches!(
                 name.as_str(),

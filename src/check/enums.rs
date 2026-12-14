@@ -175,20 +175,24 @@ impl<'a> FnCx<'a> {
             }
         }
         if let Some(sig) = self.sigs.func(owner) {
-            for (from, to) in sig.rewrites() {
-                let Ty::Param(index) = *from else {
-                    continue;
-                };
-                if bound.get(index).is_some_and(Option::is_none) {
-                    let args: Vec<Ty> = bound
-                        .iter()
-                        .enumerate()
-                        .map(|(i, ty)| ty.unwrap_or(Ty::Param(i)))
-                        .collect();
-                    if let Ok(resolved) = self.sigs.subst(*to, &args, &[], line)
-                        && !self.sigs.has_param(resolved)
-                    {
-                        bound[index] = Some(resolved);
+            for _ in 0..sig.rewrites().len() {
+                for (from, to) in sig.rewrites() {
+                    for (target, source) in [(from, to), (to, from)] {
+                        let Ty::Param(index) = *target else {
+                            continue;
+                        };
+                        if bound.get(index).is_some_and(Option::is_none) {
+                            let args: Vec<Ty> = bound
+                                .iter()
+                                .enumerate()
+                                .map(|(i, ty)| ty.unwrap_or(Ty::Param(i)))
+                                .collect();
+                            if let Ok(resolved) = self.sigs.subst(*source, &args, &[], line)
+                                && !self.sigs.has_param(resolved)
+                            {
+                                bound[index] = Some(resolved);
+                            }
+                        }
                     }
                 }
             }

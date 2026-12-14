@@ -92,3 +92,45 @@ fn the_library_members_reject_wrong_arguments() {
         assert!(build_error(&source).contains(message), "{body}");
     }
 }
+
+const COUNTER: &str = "struct Counter: IteratorProtocol {\n  var i: Int\n  var end: Int\n  mutating func next() -> Int? {\n    if i >= end { return nil }\n    i += 1\n    return i\n  }\n}\nstruct Upto: Sequence {\n  var end: Int\n  func makeIterator() -> Counter { return Counter(i: 0, end: end) }\n}\n";
+
+#[test]
+fn a_for_loop_walks_a_type_that_conforms_to_sequence() {
+    let source = format!(
+        "{COUNTER}func main() {{\n  for x in Upto(end: 3) {{\n    if x == 2 {{ continue }}\n    print(x)\n  }}\n}}"
+    );
+    assert_eq!(run(&source), "1\n3\n");
+}
+
+#[test]
+fn a_for_loop_walks_a_value_of_a_type_parameter_bounded_by_sequence() {
+    let source = format!(
+        "{COUNTER}func total<S: Sequence>(_ s: S) -> Int {{\n  var n = 0\n  for _ in s {{ n += 1 }}\n  return n\n}}\nfunc main() {{\n  print(total(Upto(end: 4)), total([1, 2]), total(Set([5, 6, 7])), total([\"a\": 1]))\n}}"
+    );
+    assert_eq!(run(&source), "4 2 3 1\n");
+}
+
+#[test]
+fn the_elements_of_nested_sequences_are_reached_through_associated_types() {
+    let source = "func flatten<Element, Seq: Sequence, Inner: Sequence>(_ outer: Seq) -> [Element]\n    where Seq.Iterator.Element == Inner, Inner.Iterator.Element == Element {\n  var result = [Element]()\n  for inner in outer {\n    for x in inner { result.append(x) }\n  }\n  return result\n}\nfunc main() {\n  print(flatten([[1, 2], [3]]))\n}";
+    assert_eq!(run(source), "[1, 2, 3]\n");
+}
+
+#[test]
+fn append_contents_of_adds_every_element_of_a_sequence() {
+    let source = "func main() {\n  var a = [1]\n  a.append(contentsOf: [2, 3])\n  a.append(contentsOf: 4...5)\n  print(a)\n}";
+    assert_eq!(run(source), "[1, 2, 3, 4, 5]\n");
+}
+
+#[test]
+fn lazy_reversed_walks_a_sequence_from_its_end() {
+    let source = "func main() {\n  let r = [1, 2, 3, 4].lazy.reversed()\n  print(Array(r.filter { $0 % 2 == 0 }.map { $0 / 2 }))\n}";
+    assert_eq!(run(source), "[2, 1]\n");
+}
+
+#[test]
+fn a_for_loop_over_something_that_is_not_a_sequence_is_rejected() {
+    let source = "struct S { var n: Int }\nfunc main() {\n  for x in S(n: 1) { print(x) }\n}";
+    assert!(build_error(source).contains("Sequence"));
+}

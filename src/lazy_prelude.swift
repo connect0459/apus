@@ -38,6 +38,21 @@ struct LazySequence<T> {
     })
   }
 
+  func reversed() -> LazySequence<T> {
+    let outer = self.make
+    return LazySequence<T>(make: {
+      let next = outer()
+      var items = [T]()
+      while let x = next() { items.append(x) }
+      var i = items.count
+      return { () -> T? in
+        if i <= 0 { return nil }
+        i -= 1
+        return items[i]
+      }
+    })
+  }
+
   func prefix(_ n: Int) -> LazySequence<T> {
     let outer = self.make
     return LazySequence<T>(make: {

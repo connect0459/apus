@@ -129,7 +129,19 @@ impl Signatures {
                         self.enum_defs[def].aliases(),
                     ),
                 };
-                if let Some((_, alias)) = aliases.iter().find(|(n, _)| n == name) {
+                let declared = self
+                    .builtin_aliases
+                    .iter()
+                    .filter(|(owner, _, _)| {
+                        matches!(kind, Kind::Struct) && *owner == self.struct_defs[def].name()
+                    })
+                    .map(|(_, alias_name, alias)| (alias_name, alias));
+                let found = aliases
+                    .iter()
+                    .map(|(n, alias)| (n, alias))
+                    .chain(declared)
+                    .find(|(n, _)| *n == name);
+                if let Some((_, alias)) = found {
                     let scope: Vec<(String, Ty)> =
                         generics.iter().cloned().zip(args.iter().copied()).collect();
                     return self.resolve_type(alias, &scope, 0).ok();

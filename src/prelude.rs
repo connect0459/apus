@@ -3,6 +3,7 @@ use crate::lexer::{Spanned, Token};
 const ARRAY: &str = include_str!("array_prelude.swift");
 const LAZY: &str = include_str!("lazy_prelude.swift");
 const DESCRIBABLE: &str = include_str!("describable_prelude.swift");
+const SEQUENCE: &str = include_str!("sequence_prelude.swift");
 
 const ARRAY_WORDS: [&str; 6] = [
     "prefix",
@@ -17,11 +18,13 @@ pub fn extras(tokens: &[Spanned]) -> String {
     let mut array = false;
     let mut lazy = false;
     let mut describable = false;
+    let mut sequence = false;
     for spanned in tokens {
         if let Token::Ident(word) = spanned.token() {
             array |= ARRAY_WORDS.contains(&word.as_str());
             lazy |= word == "lazy";
             describable |= word == "CustomStringConvertible";
+            sequence |= matches!(word.as_str(), "Sequence" | "IteratorProtocol");
         }
     }
     let mut text = String::new();
@@ -33,6 +36,9 @@ pub fn extras(tokens: &[Spanned]) -> String {
     }
     if describable {
         text.push_str(DESCRIBABLE);
+    }
+    if sequence {
+        text.push_str(SEQUENCE);
     }
     text
 }
@@ -63,6 +69,15 @@ mod tests {
         let text = extras_of("struct S: CustomStringConvertible { }");
         assert!(text.contains("protocol CustomStringConvertible"));
         assert!(!text.contains("LazySequence"));
+    }
+
+    #[test]
+    fn the_sequence_words_add_the_sequence_protocols() {
+        for source in ["struct S: Sequence { }", "struct S: IteratorProtocol { }"] {
+            let text = extras_of(source);
+            assert!(text.contains("protocol Sequence"));
+            assert!(text.contains("protocol IteratorProtocol"));
+        }
     }
 
     #[test]
