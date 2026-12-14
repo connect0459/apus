@@ -242,3 +242,16 @@ fn naming_a_type_with_an_argument_that_breaks_its_same_type_requirement_is_rejec
     let source = "struct Outer<T: Equatable> {\n  struct OnlyText where T == String {\n    var n: Int\n  }\n}\nfunc main() {\n  let x = Outer<Int>.OnlyText(n: 1)\n  print(x.n)\n}";
     assert!(build_error(source).contains("same type"));
 }
+
+#[test]
+fn a_string_literal_becomes_a_character_where_a_type_argument_is_character() {
+    let source = "class Box<T> {\n  var shown: String\n  init(_ x: T) { shown = \"made\" }\n}\ntypealias CharBox = Box<UnicodeScalar>\nfunc main() {\n  let a = CharBox(\"2\")\n  let b = Box<Character>(\"x\")\n  print(a.shown, b.shown)\n}";
+    assert_eq!(run(source), "made made\n");
+}
+
+#[test]
+fn a_string_literal_of_two_characters_is_not_a_character() {
+    let source =
+        "class Box<T> {\n  init(_ x: T) { }\n}\nfunc main() {\n  let a = Box<Character>(\"xy\")\n}";
+    assert!(!build_error(source).is_empty());
+}

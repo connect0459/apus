@@ -143,6 +143,14 @@ impl<'a> FnCx<'a> {
                     None => break,
                 }
             }
+            let literal_character = matches!(value, TExpr::Str(text) if text.chars().count() == 1)
+                && match pattern {
+                    Ty::Param(index) => bound.get(*index).copied().flatten() == Some(Ty::Char),
+                    other => *other == Ty::Char,
+                };
+            if !unified && literal_character {
+                continue;
+            }
             if !unified {
                 let wanted = match pattern {
                     Ty::Param(index) => bound.get(*index).copied().flatten().unwrap_or(*pattern),

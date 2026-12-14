@@ -416,6 +416,11 @@ impl<'a> FnCx<'a> {
 
     pub(super) fn coerce(&self, line: u32, expected: Ty, value: TExpr) -> CResult<TExpr> {
         let found = value.ty();
+        if expected == Ty::Char
+            && let TExpr::Str(text) = &value
+        {
+            return Self::character_literal(line, text);
+        }
         if expected != found
             && let (Some(to), Some(from)) = (
                 self.sigs.meta_target(expected),
