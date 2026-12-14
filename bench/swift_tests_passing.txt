@@ -8,6 +8,7 @@ callAsFunction_init_exec.swift
 capture_inout.swift
 capture_unowned.swift
 checked_cast_test.swift
+class_in_constrained_extension.swift
 conditional_conformances_runtime.swift
 conditional_conformances_smoke.swift
 conversions.swift
