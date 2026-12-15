@@ -42,6 +42,12 @@ impl Parser<'_> {
             if self.eat_punct("}") {
                 break;
             }
+            if self.eat_keyword("typealias") {
+                let (alias, target) = self.type_alias()?;
+                self.protocol_aliases.push((alias, target));
+                self.end_of_statement()?;
+                continue;
+            }
             if self.eat_keyword("associatedtype") {
                 let item = self.name()?;
                 if associated.contains(&item) {
@@ -109,6 +115,7 @@ impl Parser<'_> {
                 "the primary associated type '{missing}' is not declared with 'associatedtype'"
             ));
         }
+        self.protocol_aliases.clear();
         Ok(ProtocolDecl::new(line, name, requirements)
             .with_associated(associated)
             .with_associated_bounds(associated_bounds)

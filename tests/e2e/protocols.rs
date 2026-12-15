@@ -967,3 +967,15 @@ fn an_alias_may_name_another_alias_of_the_same_type() {
     let source = "protocol P {\n  associatedtype Assoc\n  associatedtype Other\n}\nstruct S: P {\n  typealias Assoc = Array<Other>\n  typealias Other = Int\n}\nfunc show<T: P>(_ t: T) { print(T.Assoc.self) }\nfunc main() {\n  show(S())\n}";
     assert_eq!(run(source), "Array<Int>\n");
 }
+
+#[test]
+fn a_typealias_in_a_protocol_names_a_type_for_its_requirements() {
+    let source = "protocol HasPair {\n  associatedtype Input\n  typealias Pair = (Input, Input)\n  typealias Maker = (Input) -> Pair\n  var make: Maker { get }\n  func twice(_ x: Input) -> Pair\n}\nstruct S: HasPair {\n  typealias Input = Int\n  var make: (Int) -> (Int, Int) { return { ($0, $0 + 1) } }\n  func twice(_ x: Int) -> (Int, Int) { return (x, x) }\n}\nfunc use<T: HasPair>(_ t: T, _ x: T.Input) -> (T.Input, T.Input) { return t.twice(x) }\nfunc main() {\n  print(use(S(), 4), S().make(1))\n}";
+    assert_eq!(run(source), "(4, 4) (1, 2)\n");
+}
+
+#[test]
+fn a_typealias_of_a_protocol_does_not_leak_into_the_next_declaration() {
+    let source = "protocol P {\n  typealias Number = Int\n  func f() -> Number\n}\nstruct Number { var n: Int }\nfunc g() -> Number { return Number(n: 1) }\nfunc main() {\n  print(g().n)\n}";
+    assert_eq!(run(source), "1\n");
+}

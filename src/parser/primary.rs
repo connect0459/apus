@@ -175,6 +175,7 @@ impl Parser<'_> {
                         no_trailing: false,
                         levels: levels_for(code),
                         function_name: self.function_name.clone(),
+                        protocol_aliases: self.protocol_aliases.clone(),
                     };
                     let value = inner.expr();
                     self.leave();

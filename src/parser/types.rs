@@ -48,6 +48,28 @@ impl Parser<'_> {
     }
 
     pub(super) fn type_ref(&mut self) -> PResult<TypeRef> {
+        let ty = self.type_ref_written()?;
+        Ok(self.with_protocol_aliases(ty))
+    }
+
+    fn with_protocol_aliases(&self, ty: TypeRef) -> TypeRef {
+        if self.protocol_aliases.is_empty() {
+            return ty;
+        }
+        if ty.args().is_empty()
+            && let Some((_, target)) = self.protocol_aliases.iter().find(|(n, _)| n == ty.name())
+        {
+            return target.clone();
+        }
+        let args = ty
+            .args()
+            .iter()
+            .map(|a| self.with_protocol_aliases(a.clone()))
+            .collect();
+        TypeRef::new(ty.name().to_string(), args)
+    }
+
+    fn type_ref_written(&mut self) -> PResult<TypeRef> {
         if self.is_keyword("any") && self.peek_at(1).is_some_and(is_name) {
             self.pos += 1;
         }
