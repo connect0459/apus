@@ -432,7 +432,15 @@ impl Signatures {
             .cloned()
             .collect();
         let mut fixed: Vec<(usize, Ty)> = Vec::new();
+        let protocol_owner = func.owner().is_some_and(|name| {
+            self.protocols.contains_key(name)
+                && !self.struct_def_ids.contains_key(name)
+                && !self.enum_def_ids.contains_key(name)
+        });
         let own_projection = |requirement: &WhereRequirement| {
+            if protocol_owner && requirement.name() != SELF_TYPE {
+                return true;
+            }
             let own = |name: &str| generics[owner_count..].iter().any(|g| g == name);
             match requirement.name().split_once('.') {
                 Some((base, _)) => own(base),
@@ -537,11 +545,44 @@ impl Signatures {
                     for name in names {
                         self.require_protocol(name, func.line())?;
                     }
-                    projected_bounds.push((target, self.expanded_bound(names)));
+                    let expanded = self.expanded_bound(names);
+                    if let Ty::Assoc(packed) = target {
+                        let (index, ids) = Ty::assoc_parts(packed);
+                        for protocol in &expanded {
+                            let Some(sig) = self.protocols.get(protocol) else {
+                                continue;
+                            };
+                            for item in sig.associated() {
+                                if let Some(id) = self.assoc_id(protocol, item) {
+                                    let mut deeper = ids.clone();
+                                    deeper.push(id);
+                                    self.push_projection(
+                                        &mut scope,
+                                        &format!("{}.{item}", requirement.name()),
+                                        Ty::Param(index),
+                                        &deeper,
+                                    );
+                                }
+                            }
+                        }
+                        let path = format!("{}.Iterator.Element", requirement.name());
+                        if expanded.iter().any(|p| p == SEQUENCE)
+                            && let Some(element) = scope
+                                .iter()
+                                .find(|(name, _)| *name == path)
+                                .map(|(_, ty)| *ty)
+                        {
+                            scope.push((format!("{}.Element", requirement.name()), element));
+                        }
+                    }
+                    projected_bounds.push((target, expanded));
                 }
                 Constraint::SameType(other) => {
                     let to = self.resolve_type(other, &scope, func.line())?;
-                    if matches!(to, Ty::Param(_)) && !requirement.name().contains('.') {
+                    if !protocol_owner
+                        && matches!(to, Ty::Param(_))
+                        && !requirement.name().contains('.')
+                    {
                         return Err(CheckError::at(
                             func.line(),
                             "a same-type requirement between two type parameters of the declaration itself is not supported yet",

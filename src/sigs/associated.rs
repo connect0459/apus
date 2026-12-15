@@ -158,8 +158,18 @@ impl Signatures {
                     .chain(declared)
                     .find(|(n, _)| *n == name);
                 if let Some((_, alias)) = found {
-                    let scope: Vec<(String, Ty)> =
+                    let mut scope: Vec<(String, Ty)> =
                         generics.iter().cloned().zip(args.iter().copied()).collect();
+                    for _ in 0..aliases.len() {
+                        for (sibling, target) in aliases {
+                            if sibling != name
+                                && !scope.iter().any(|(known, _)| known == sibling)
+                                && let Ok(ty) = self.resolve_type(target, &scope, 0)
+                            {
+                                scope.push((sibling.clone(), ty));
+                            }
+                        }
+                    }
                     return self.resolve_type(alias, &scope, 0).ok();
                 }
                 if let Some(index) = generics.iter().position(|g| g == name) {

@@ -216,6 +216,16 @@ impl Signatures {
                 }
             }
         }
+        let required: Vec<String> = found
+            .iter()
+            .filter(|c| !c.member.contains('['))
+            .map(|c| c.member.clone())
+            .collect();
+        found.retain(|c| {
+            c.member
+                .split_once('[')
+                .is_none_or(|(plain, _)| !required.iter().any(|r| r == plain))
+        });
         found
     }
 
@@ -296,11 +306,55 @@ impl Signatures {
         };
         protocols.into_iter().find_map(|protocol| {
             let qualified = format!("{protocol}.{name}");
-            self.funcs
+            if self
+                .funcs
                 .get(&qualified)
                 .is_some_and(FuncSig::has_receiver)
-                .then_some(qualified)
+            {
+                return Some(qualified);
+            }
+            self.conditional_default(ty, &format!("{qualified}["), caller)
         })
+    }
+
+    fn conditional_default(&self, ty: Ty, prefix: &str, caller: &[Vec<String>]) -> Option<String> {
+        let mut names: Vec<&String> = self
+            .funcs
+            .keys()
+            .filter(|key| key.starts_with(prefix))
+            .collect();
+        names.sort();
+        let known = !ty.is_param_like();
+        let weight = |sig: &FuncSig| {
+            sig.fixed().len() * 2
+                + sig.bounds().iter().map(Vec::len).sum::<usize>()
+                + sig.rewrites().len() * 2
+                + sig.projected_bounds().len()
+        };
+        let mut best: Option<(usize, &String)> = None;
+        for name in names {
+            let sig = &self.funcs[name];
+            if !sig.has_receiver() {
+                continue;
+            }
+            if known {
+                let args = [ty];
+                if self
+                    .unsatisfied_bound(sig.bounds(), &args, caller, &[])
+                    .is_some()
+                    || self
+                        .unsatisfied_projection(sig, &args, caller, &[])
+                        .is_some()
+                {
+                    continue;
+                }
+            }
+            let score = weight(sig);
+            if best.is_none_or(|(top, _)| score > top) {
+                best = Some((score, name));
+            }
+        }
+        best.map(|(_, name)| name.clone())
     }
 
     pub fn resolve_method(&self, ty: Ty, name: &str) -> Option<String> {

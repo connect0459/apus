@@ -945,3 +945,25 @@ fn hashable_is_not_used_as_a_protocol_value() {
     let source = "func main() {\n  let x: Hashable = 1\n}";
     assert!(!build_error(source).is_empty());
 }
+
+const REFINED: &str = "protocol RefinedProtocol {\n  associatedtype Assoc = Self\n  associatedtype Bssoc: RefinedProtocol\n  func overload()\n}\nextension RefinedProtocol {\n  func callOverload() {\n    overload()\n  }\n  func overload() where Assoc == Bssoc {\n    print(\"one\")\n  }\n  func overload() where Assoc == Self {\n    print(\"two\")\n  }\n  func overload() where Assoc: Sequence, Bssoc == Assoc.Element {\n    print(\"three\")\n  }\n}\nstruct A1: RefinedProtocol {\n  typealias Assoc = A2\n  typealias Bssoc = A2\n}\nstruct A2: RefinedProtocol {\n  typealias Bssoc = A1\n}\nstruct A3: RefinedProtocol {\n  typealias Assoc = Array<Bssoc>\n  typealias Bssoc = A3\n}\nfunc through<T: RefinedProtocol>(arg: T) { arg.callOverload() }\n";
+
+#[test]
+fn a_default_of_a_protocol_extension_is_chosen_by_the_associated_types_of_the_conformer() {
+    let source = format!("{REFINED}through(arg: A1())\nthrough(arg: A2())\nthrough(arg: A3())");
+    assert_eq!(run(&source), "one\ntwo\nthree\n");
+}
+
+#[test]
+fn a_conformer_that_meets_none_of_the_conditional_defaults_does_not_conform() {
+    let source = format!(
+        "{REFINED}struct A4: RefinedProtocol {{\n  typealias Assoc = Int\n  typealias Bssoc = A3\n}}\nfunc main() {{ }}"
+    );
+    assert!(build_error(&source).contains("A4"));
+}
+
+#[test]
+fn an_alias_may_name_another_alias_of_the_same_type() {
+    let source = "protocol P {\n  associatedtype Assoc\n  associatedtype Other\n}\nstruct S: P {\n  typealias Assoc = Array<Other>\n  typealias Other = Int\n}\nfunc show<T: P>(_ t: T) { print(T.Assoc.self) }\nfunc main() {\n  show(S())\n}";
+    assert_eq!(run(source), "Array<Int>\n");
+}
