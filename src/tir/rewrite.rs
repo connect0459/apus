@@ -62,7 +62,7 @@ impl TFunc {
         let mut keep_ty = |t: Ty| Ok::<Ty, std::convert::Infallible>(t);
         let mut keep_call = |c: String, a: Vec<Ty>| Ok::<_, std::convert::Infallible>((c, a));
         let mut keep_witness =
-            |_: &str, _: &str, _: Ty| Ok::<_, std::convert::Infallible>(Witnessed::Keep);
+            |_: &str, _: &str, _: Ty, _: &[Ty]| Ok::<_, std::convert::Infallible>(Witnessed::Keep);
         let mut keep_dispatch = |_: &str, _: &str| Ok::<_, std::convert::Infallible>(None);
         let mut keep_describe = |_: Ty| Ok::<_, std::convert::Infallible>(None);
         let mut rewriter = Rewriter {
@@ -177,43 +177,51 @@ impl<E> Rewriter<'_, E> {
         protocol: &str,
         method: &str,
         self_ty: Ty,
+        method_args: &[Ty],
         args: &[TExpr],
         ret: Ty,
     ) -> Result<TExpr, E> {
         let self_ty = (self.ty)(self_ty)?;
         let ret = (self.ty)(ret)?;
+        let method_args = method_args
+            .iter()
+            .map(|ty| (self.ty)(*ty))
+            .collect::<Result<Vec<Ty>, E>>()?;
         let mut args = self.exprs(args)?;
-        Ok(match (self.witness)(protocol, method, self_ty)? {
-            Witnessed::Keep => TExpr::Witness {
-                protocol: protocol.to_string(),
-                method: method.to_string(),
-                self_ty,
-                args,
-                ret,
-            },
-            Witnessed::Call { callee, type_args } => {
-                let (callee, type_args) = (self.call)(callee, type_args)?;
-                TExpr::Call {
-                    callee,
-                    type_args,
+        Ok(
+            match (self.witness)(protocol, method, self_ty, &method_args)? {
+                Witnessed::Keep => TExpr::Witness {
+                    protocol: protocol.to_string(),
+                    method: method.to_string(),
+                    self_ty,
+                    method_args,
                     args,
                     ret,
+                },
+                Witnessed::Call { callee, type_args } => {
+                    let (callee, type_args) = (self.call)(callee, type_args)?;
+                    TExpr::Call {
+                        callee,
+                        type_args,
+                        args,
+                        ret,
+                    }
                 }
-            }
-            Witnessed::Operator(op) => {
-                let rhs = args.pop();
-                let lhs = args.pop();
-                match (lhs, rhs) {
-                    (Some(lhs), Some(rhs)) => TExpr::Binary {
-                        op,
-                        lhs: Box::new(lhs),
-                        rhs: Box::new(rhs),
-                    },
-                    _ => TExpr::Bool(false),
+                Witnessed::Operator(op) => {
+                    let rhs = args.pop();
+                    let lhs = args.pop();
+                    match (lhs, rhs) {
+                        (Some(lhs), Some(rhs)) => TExpr::Binary {
+                            op,
+                            lhs: Box::new(lhs),
+                            rhs: Box::new(rhs),
+                        },
+                        _ => TExpr::Bool(false),
+                    }
                 }
-            }
-            Witnessed::Slot(slot) => TExpr::VCall { slot, args, ret },
-        })
+                Witnessed::Slot(slot) => TExpr::VCall { slot, args, ret },
+            },
+        )
     }
 
     #[inline(never)]
@@ -367,9 +375,10 @@ impl<E> Rewriter<'_, E> {
                 protocol,
                 method,
                 self_ty,
+                method_args,
                 args,
                 ret,
-            } => self.witness_expr(protocol, method, *self_ty, args, *ret)?,
+            } => self.witness_expr(protocol, method, *self_ty, method_args, args, *ret)?,
             TExpr::Dispatch {
                 protocol,
                 method,

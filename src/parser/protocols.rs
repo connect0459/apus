@@ -258,6 +258,7 @@ impl Parser<'_> {
         } else {
             name
         };
+        let (generics, bounds) = self.generic_params()?;
         self.expect_punct("(")?;
         let mut params = Vec::new();
         while !self.is_punct(")") {
@@ -275,6 +276,8 @@ impl Parser<'_> {
         if self.is_punct("{") {
             return self.fail("a protocol requirement cannot have a body");
         }
-        Ok(FuncDecl::new(line, name, params, ret, Vec::new()))
+        Ok(FuncDecl::new(line, name, params, ret, Vec::new())
+            .with_generics(generics)
+            .with_bounds(bounds))
     }
 }

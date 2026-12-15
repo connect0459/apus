@@ -83,6 +83,29 @@ impl<'a> FnCx<'a> {
                 ),
             ));
         }
+        let (values, method_args, ret) =
+            self.requirement_arguments(line, name, requirement, ty, args)?;
+        let mut checked = vec![receiver];
+        checked.extend(values);
+        Ok(TExpr::Witness {
+            protocol: protocol.name().to_string(),
+            method: name.to_string(),
+            self_ty: ty,
+            method_args,
+            args: checked,
+            ret,
+        })
+    }
+
+    pub(super) fn requirement_arguments(
+        &mut self,
+        line: u32,
+        name: &str,
+        requirement: &Requirement,
+        ty: Ty,
+        args: &[Arg],
+    ) -> CResult<(Vec<TExpr>, Vec<Ty>, Ty)> {
+        let sigs = self.sigs;
         let params = requirement.params();
         if args.len() != params.len() {
             return Err(CheckError::at(
@@ -94,24 +117,63 @@ impl<'a> FnCx<'a> {
                 ),
             ));
         }
-        let mut checked = vec![receiver];
+        let mut values = Vec::with_capacity(args.len());
+        if requirement.generics().is_empty() {
+            for (arg, param) in args.iter().zip(params) {
+                self.expect_label(line, arg, param.label())?;
+                let wanted =
+                    sigs.subst_with(param.ty(), &[ty], &self.scope, &self.rewrites, line)?;
+                if !sigs.has_param(wanted) {
+                    self.expected = Some(wanted);
+                }
+                let value = self.value(arg.value())?;
+                values.push(self.coerce(line, wanted, value)?);
+            }
+            let ret =
+                sigs.subst_with(requirement.ret(), &[ty], &self.scope, &self.rewrites, line)?;
+            return Ok((values, Vec::new(), ret));
+        }
+        let mut checked = Vec::with_capacity(args.len());
         for (arg, param) in args.iter().zip(params) {
             self.expect_label(line, arg, param.label())?;
-            let wanted = sigs.subst_with(param.ty(), &[ty], &self.scope, &self.rewrites, line)?;
-            if !sigs.has_param(wanted) {
-                self.expected = Some(wanted);
+            if !sigs.has_param(param.ty()) {
+                self.expected = Some(param.ty());
             }
-            let value = self.value(arg.value())?;
-            checked.push(self.coerce(line, wanted, value)?);
+            checked.push(self.value(arg.value())?);
         }
-        let ret = sigs.subst_with(requirement.ret(), &[ty], &self.scope, &self.rewrites, line)?;
-        Ok(TExpr::Witness {
-            protocol: protocol.name().to_string(),
-            method: name.to_string(),
-            self_ty: ty,
-            args: checked,
-            ret,
-        })
+        let mut names = vec![SELF_TYPE.to_string()];
+        names.extend(requirement.generics().iter().cloned());
+        let mut bound = vec![None; names.len()];
+        bound[0] = Some(ty);
+        let patterns: Vec<Ty> = params.iter().map(ParamSig::ty).collect();
+        let type_args = self.infer_from(bound, line, name, &names, &patterns, &checked, None)?;
+        if let Some((held, protocol)) = sigs.unsatisfied_bound(
+            requirement.bounds(),
+            &type_args,
+            &self.bounds,
+            &self.extra_bounds,
+        ) {
+            return Err(CheckError::at(
+                line,
+                format!(
+                    "type '{}' does not conform to the protocol '{protocol}' required by '{name}'",
+                    self.name_of(held)
+                ),
+            ));
+        }
+        for (value, param) in checked.into_iter().zip(params) {
+            let wanted =
+                sigs.subst_with(param.ty(), &type_args, &self.scope, &self.rewrites, line)?;
+            values.push(self.coerce(line, wanted, value)?);
+        }
+        let ret = sigs.subst_with(
+            requirement.ret(),
+            &type_args,
+            &self.scope,
+            &self.rewrites,
+            line,
+        )?;
+        Ok((values, type_args[1..].to_vec(), ret))
     }
 
     pub(super) fn param_init(&mut self, line: u32, ty: Ty, args: &[Arg]) -> CResult<TExpr> {
@@ -146,6 +208,7 @@ impl<'a> FnCx<'a> {
             protocol: protocol.name().to_string(),
             method: requirement.name().to_string(),
             self_ty: ty,
+            method_args: Vec::new(),
             args: checked,
             ret: ty,
         })
@@ -187,6 +250,7 @@ impl<'a> FnCx<'a> {
             protocol: protocol.to_string(),
             method: method.to_string(),
             self_ty: ty,
+            method_args: Vec::new(),
             args: vec![lhs, rhs],
             ret: Ty::Bool,
         };

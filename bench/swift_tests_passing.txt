@@ -35,6 +35,7 @@ protocols.swift
 selector_arguments.swift
 simple.swift
 slices.swift
+subscripting.swift
 super_constructor.swift
 ternary_expr.swift
 where_clause_contextually_generic_decl.swift

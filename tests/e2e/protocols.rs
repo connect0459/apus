@@ -1009,3 +1009,43 @@ fn a_get_only_static_subscript_requirement_cannot_be_assigned() {
     let source = "protocol PS {\n  static subscript(_ i: Int) -> Int { get }\n}\nstruct QS: PS {\n  static subscript(_ i: Int) -> Int { return i }\n}\nfunc use<T: PS>(_ t: T.Type) { t[0] = 1 }\nfunc main() { }";
     assert!(build_error(source).contains("get-only"));
 }
+
+const MAPPER: &str = "protocol Show { func show() -> String }\nstruct Id: Show {\n  var n: Int\n  func show() -> String { return \"id\\(n)\" }\n}\nprotocol Mapper {\n  func apply<U: Show>(_ u: U) -> String\n  func pair<A, B>(_ a: A, _ b: B) -> A\n  static func make<U: Show>(_ u: U) -> Int\n}\nstruct M: Mapper {\n  func apply<U: Show>(_ u: U) -> String { return \"M:\" + u.show() }\n  func pair<A, B>(_ a: A, _ b: B) -> A { return a }\n  static func make<U: Show>(_ u: U) -> Int { return u.show().count }\n}\nstruct N: Mapper {\n  func apply<V: Show>(_ u: V) -> String { return \"N:\" + u.show() }\n  func pair<X, Y>(_ a: X, _ b: Y) -> X { return a }\n  static func make<U: Show>(_ u: U) -> Int { return 100 }\n}\n";
+
+#[test]
+fn a_requirement_with_type_parameters_is_called_through_a_type_parameter() {
+    let source = format!(
+        "{MAPPER}func run<T: Mapper>(_ t: T, _ ty: T.Type) -> String {{\n  return t.apply(Id(n: 3)) + String(t.pair(7, \"x\")) + String(T.make(Id(n: 55)))\n}}\nfunc main() {{\n  print(run(M(), M.self), run(N(), N.self))\n}}"
+    );
+    assert_eq!(run(&source), "M:id374 N:id37100\n");
+}
+
+#[test]
+fn a_generic_subscript_requirement_is_read_and_assigned_through_a_type_parameter() {
+    let source = "protocol Show { func show() -> String }\nstruct Idx: Show { func show() -> String { return \"idx\" } }\nprotocol P {\n  subscript<T: Show>(_: T) -> Int { get set }\n}\nstruct Q: P {\n  var n = 0\n  subscript<T: Show>(_ i: T) -> Int {\n    get { print(i.show()); return n }\n    set { n = newValue }\n  }\n}\nfunc bump<T: P>(_ t: inout T) {\n  t[Idx()] += 5\n}\nfunc main() {\n  var q = Q()\n  bump(&q)\n  print(q.n)\n}";
+    assert_eq!(run(source), "idx\n5\n");
+}
+
+#[test]
+fn a_conformer_may_need_less_of_a_type_parameter_than_the_requirement_gives() {
+    let source = "protocol Show { func show() -> String }\nprotocol Named: Show { }\nstruct Id: Named { func show() -> String { return \"id\" } }\nprotocol P {\n  func f<U: Named>(_ u: U) -> String\n}\nstruct S: P {\n  func f<U: Show>(_ u: U) -> String { return u.show() }\n}\nfunc use<T: P>(_ t: T) -> String { return t.f(Id()) }\nfunc main() {\n  print(use(S()))\n}";
+    assert_eq!(run(source), "id\n");
+}
+
+#[test]
+fn a_conformer_that_needs_more_of_a_type_parameter_than_the_requirement_gives_does_not_conform() {
+    let source = "protocol Show { func show() -> String }\nprotocol P {\n  func f<U>(_ u: U) -> Int\n}\nstruct S: P {\n  func f<U: Show>(_ u: U) -> Int { return 1 }\n}\nfunc main() { }";
+    assert!(build_error(source).contains("needs more"));
+}
+
+#[test]
+fn a_requirement_with_type_parameters_rejects_an_argument_that_breaks_its_bound() {
+    let source = "protocol Show { func show() -> String }\nprotocol P {\n  func f<U: Show>(_ u: U) -> Int\n}\nstruct S: P {\n  func f<U: Show>(_ u: U) -> Int { return 1 }\n}\nfunc use<T: P>(_ t: T) -> Int { return t.f(5) }\nfunc main() { }";
+    assert!(build_error(source).contains("does not conform"));
+}
+
+#[test]
+fn a_protocol_with_a_generic_requirement_cannot_be_used_as_a_value() {
+    let source = "protocol P {\n  func f<U>(_ u: U) -> Int\n}\nstruct S: P {\n  func f<U>(_ u: U) -> Int { return 1 }\n}\nfunc main() {\n  let p: P = S()\n}";
+    assert!(!build_error(source).is_empty());
+}

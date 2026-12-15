@@ -303,6 +303,7 @@ pub enum TExpr {
         protocol: String,
         method: String,
         self_ty: Ty,
+        method_args: Vec<Ty>,
         args: Vec<TExpr>,
         ret: Ty,
     },
@@ -387,7 +388,7 @@ impl TExpr {
 
 type TyMap<'a, E> = &'a mut dyn FnMut(Ty) -> Result<Ty, E>;
 type CallMap<'a, E> = &'a mut dyn FnMut(String, Vec<Ty>) -> Result<(String, Vec<Ty>), E>;
-type WitnessMap<'a, E> = &'a mut dyn FnMut(&str, &str, Ty) -> Result<Witnessed, E>;
+type WitnessMap<'a, E> = &'a mut dyn FnMut(&str, &str, Ty, &[Ty]) -> Result<Witnessed, E>;
 type DispatchMap<'a, E> = &'a mut dyn FnMut(&str, &str) -> Result<Option<Dispatched>, E>;
 type DescribeMap<'a, E> = &'a mut dyn FnMut(Ty) -> Result<Option<Box<Descriptor>>, E>;
 

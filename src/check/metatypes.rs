@@ -72,6 +72,7 @@ impl<'a> FnCx<'a> {
                 protocol: owner.clone(),
                 method: requirement.name().to_string(),
                 self_ty: ty,
+                method_args: Vec::new(),
                 args: locals.clone(),
                 ret: ty,
             };

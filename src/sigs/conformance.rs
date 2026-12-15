@@ -417,6 +417,35 @@ impl Signatures {
         self.equality_leaves(line, ty).map(|_| ())
     }
 
+    fn requirement_args(
+        &self,
+        ty: Ty,
+        owner_generics: usize,
+        requirement: &Requirement,
+    ) -> Vec<Ty> {
+        let mut args = vec![ty];
+        args.extend((0..requirement.generics().len()).map(|i| Ty::Param(owner_generics + i)));
+        args
+    }
+
+    fn bounds_allow(
+        &self,
+        method: &FuncSig,
+        owner_generics: usize,
+        requirement: &Requirement,
+    ) -> bool {
+        (0..requirement.generics().len()).all(|i| {
+            let given = requirement
+                .bounds()
+                .get(i + 1)
+                .map_or(&[][..], Vec::as_slice);
+            method
+                .bounds()
+                .get(owner_generics + i)
+                .is_none_or(|have| have.iter().all(|protocol| bound_includes(given, protocol)))
+        })
+    }
+
     pub(super) fn check_requirements(
         &self,
         ty: Ty,
@@ -496,17 +525,26 @@ impl Signatures {
                     .get(&qualified)
                     .filter(|sig| !sig.has_receiver())
                     .ok_or_else(|| mismatch("the static member is missing"))?;
+                let args = self.requirement_args(ty, owner_generics, requirement);
+                if method.generics().len() != owner_generics + requirement.generics().len() {
+                    return Err(mismatch("the type parameters differ"));
+                }
+                if !self.bounds_allow(method, owner_generics, requirement) {
+                    return Err(mismatch(
+                        "a type parameter needs more than the requirement gives",
+                    ));
+                }
                 if method.params().len() != requirement.params().len() {
                     return Err(mismatch("the number of parameters differs"));
                 }
                 for (have, want) in method.params().iter().zip(requirement.params()) {
-                    let wanted = self.subst(want.ty(), &[ty], &[], line)?;
+                    let wanted = self.subst(want.ty(), &args, &[], line)?;
                     if have.label() != want.label() || have.ty() != wanted {
                         return Err(mismatch("a parameter label or type differs"));
                     }
                 }
                 if !requirement.name().starts_with("$sset_")
-                    && method.ret() != self.subst(requirement.ret(), &[ty], &[], line)?
+                    && method.ret() != self.subst(requirement.ret(), &args, &[], line)?
                 {
                     return Err(mismatch("the result type differs"));
                 }
@@ -539,20 +577,30 @@ impl Signatures {
                 .funcs
                 .get(&qualified)
                 .ok_or_else(|| mismatch("the method is missing"))?;
-            if method.generics().len() != owner_generics {
-                return Err(mismatch("a generic method cannot satisfy a requirement"));
+            let args = self.requirement_args(ty, owner_generics, requirement);
+            if method.generics().len() != owner_generics + requirement.generics().len() {
+                return Err(mismatch(if requirement.generics().is_empty() {
+                    "a generic method cannot satisfy a requirement without type parameters"
+                } else {
+                    "the type parameters differ"
+                }));
+            }
+            if !self.bounds_allow(method, owner_generics, requirement) {
+                return Err(mismatch(
+                    "a type parameter needs more than the requirement gives",
+                ));
             }
             let given = &method.params()[1..];
             if given.len() != requirement.params().len() {
                 return Err(mismatch("the number of parameters differs"));
             }
             for (have, want) in given.iter().zip(requirement.params()) {
-                let wanted = self.subst(want.ty(), &[ty], &[], line)?;
+                let wanted = self.subst(want.ty(), &args, &[], line)?;
                 if have.label() != want.label() || have.ty() != wanted {
                     return Err(mismatch("a parameter label or type differs"));
                 }
             }
-            if method.ret() != self.subst(requirement.ret(), &[ty], &[], line)? {
+            if method.ret() != self.subst(requirement.ret(), &args, &[], line)? {
                 return Err(mismatch("the result type differs"));
             }
             if method.is_mutating() && !requirement.is_mutating() {

@@ -31,6 +31,25 @@ fn resolve_witness(
     protocol: &str,
     method: &str,
     self_ty: Ty,
+    method_args: &[Ty],
+) -> Result<Witnessed, String> {
+    match resolve_witness_of(sigs, protocol, method, self_ty)? {
+        Witnessed::Call {
+            callee,
+            mut type_args,
+        } => {
+            type_args.extend_from_slice(method_args);
+            Ok(Witnessed::Call { callee, type_args })
+        }
+        other => Ok(other),
+    }
+}
+
+fn resolve_witness_of(
+    sigs: &Signatures,
+    protocol: &str,
+    method: &str,
+    self_ty: Ty,
 ) -> Result<Witnessed, String> {
     let name = sigs.type_name(self_ty);
     let missing = || format!("type '{name}' does not conform to the protocol '{protocol}'");
@@ -174,8 +193,8 @@ impl<'a> Instantiator<'a> {
                 note_dependency(&direct, id);
                 Ok((me.funcs[id].name().to_string(), Vec::new()))
             };
-            let mut witness = |protocol: &str, method: &str, self_ty: Ty| {
-                resolve_witness(sigs, protocol, method, self_ty)
+            let mut witness = |protocol: &str, method: &str, self_ty: Ty, method_args: &[Ty]| {
+                resolve_witness(sigs, protocol, method, self_ty, method_args)
             };
             let mut dispatch = |protocol: &str, method: &str| {
                 me.borrow_mut()
@@ -535,7 +554,7 @@ impl<'a> Instantiator<'a> {
                 .map_err(|e| e.message().to_string())
         };
         let mut keep = |c: String, a: Vec<Ty>| Ok::<_, String>((c, a));
-        let mut keep_witness = |_: &str, _: &str, _: Ty| Ok::<_, String>(Witnessed::Keep);
+        let mut keep_witness = |_: &str, _: &str, _: Ty, _: &[Ty]| Ok::<_, String>(Witnessed::Keep);
         let mut keep_dispatch = |_: &str, _: &str| Ok::<_, String>(None);
         let mut keep_describe = |_: Ty| Ok::<_, String>(None);
         let substituted = generic.rewrite(

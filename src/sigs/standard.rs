@@ -158,6 +158,8 @@ pub(super) fn operator_requirement(name: &str) -> Requirement {
         params: vec![operand.clone(), operand],
         ret: Ty::Bool,
         mutating: false,
+        generics: Vec::new(),
+        bounds: Vec::new(),
     }
 }
 

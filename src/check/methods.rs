@@ -467,32 +467,13 @@ impl<'a> FnCx<'a> {
                         ),
                     )
                 })?;
-        let params = requirement.params();
-        if args.len() != params.len() {
-            return Err(CheckError::at(
-                line,
-                format!(
-                    "'{requirement_name}' takes {} argument(s), but {} were given",
-                    params.len(),
-                    args.len()
-                ),
-            ));
-        }
-        let mut checked = Vec::with_capacity(args.len());
-        for (arg, param) in args.iter().zip(params) {
-            self.expect_label(line, arg, param.label())?;
-            let wanted = sigs.subst_with(param.ty(), &[ty], &self.scope, &self.rewrites, line)?;
-            if !sigs.has_param(wanted) {
-                self.expected = Some(wanted);
-            }
-            let value = self.value(arg.value())?;
-            checked.push(self.coerce(line, wanted, value)?);
-        }
-        let ret = sigs.subst_with(requirement.ret(), &[ty], &self.scope, &self.rewrites, line)?;
+        let (checked, method_args, ret) =
+            self.requirement_arguments(line, requirement_name, requirement, ty, args)?;
         Ok(TExpr::Witness {
             protocol: protocol.name().to_string(),
             method: requirement_name.to_string(),
             self_ty: ty,
+            method_args,
             args: checked,
             ret,
         })

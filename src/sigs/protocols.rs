@@ -316,11 +316,28 @@ impl Signatures {
                     format!("duplicate requirement '{}'", requirement.name()),
                 ));
             }
-            if !requirement.generics().is_empty() {
+            if requirement.is_init() && !requirement.generics().is_empty() {
                 return Err(CheckError::at(
                     requirement.line(),
-                    "a protocol requirement cannot declare type parameters yet",
+                    "an initializer requirement cannot declare type parameters yet",
                 ));
+            }
+            let mut scope = scope.clone();
+            for (index, name) in requirement.generics().iter().enumerate() {
+                if scope.iter().any(|(known, _)| known == name) {
+                    return Err(CheckError::at(
+                        requirement.line(),
+                        format!("'{name}' is already a type of the protocol"),
+                    ));
+                }
+                scope.push((name.clone(), Ty::Param(index + 1)));
+            }
+            let mut method_bounds: Vec<Vec<String>> = vec![Vec::new()];
+            for index in 0..requirement.generics().len() {
+                for name in requirement.bound(index) {
+                    self.require_bound(name, requirement.line())?;
+                }
+                method_bounds.push(self.expanded_bound(requirement.bound(index)));
             }
             let mut params = Vec::new();
             for param in requirement.params() {
@@ -366,6 +383,12 @@ impl Signatures {
                 params,
                 ret,
                 mutating: requirement.is_mutating(),
+                generics: requirement.generics().to_vec(),
+                bounds: if requirement.generics().is_empty() {
+                    Vec::new()
+                } else {
+                    method_bounds
+                },
             });
         }
         self.protocols.insert(

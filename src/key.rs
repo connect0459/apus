@@ -466,6 +466,7 @@ impl Encoder<'_> {
                 protocol,
                 method,
                 self_ty,
+                method_args,
                 args,
                 ret,
             } => {
@@ -473,6 +474,10 @@ impl Encoder<'_> {
                 self.str(protocol);
                 self.str(method);
                 self.ty(*self_ty);
+                self.usize(method_args.len());
+                for ty in method_args {
+                    self.ty(*ty);
+                }
                 self.ty(*ret);
                 self.usize(args.len());
                 for arg in args {

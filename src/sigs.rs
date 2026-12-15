@@ -158,6 +158,8 @@ pub struct Requirement {
     params: Vec<ParamSig>,
     ret: Ty,
     mutating: bool,
+    generics: Vec<String>,
+    bounds: Vec<Vec<String>>,
 }
 
 impl Requirement {
@@ -175,6 +177,14 @@ impl Requirement {
 
     pub fn is_mutating(&self) -> bool {
         self.mutating
+    }
+
+    pub fn generics(&self) -> &[String] {
+        &self.generics
+    }
+
+    pub fn bounds(&self) -> &[Vec<String>] {
+        &self.bounds
     }
 }
 
