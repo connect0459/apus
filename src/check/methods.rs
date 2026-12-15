@@ -36,6 +36,14 @@ impl<'a> FnCx<'a> {
                 written.as_deref().or(explicit),
             );
         }
+        if let Some(ty) = self.param_static_target(line, base)
+            && self
+                .sigs
+                .find_requirement(&self.bound_of(ty), &format!("$sfn_{name}"))
+                .is_some()
+        {
+            return self.static_witness_call(line, ty, &format!("$sfn_{name}"), args);
+        }
         let sigs = self.sigs;
         let picked;
         let name = if sigs.is_overloaded_method(name) {
@@ -420,6 +428,74 @@ impl<'a> FnCx<'a> {
             return None;
         }
         self.sigs.qualify(name, &self.scope)
+    }
+
+    pub(super) fn param_static_target(&self, line: u32, base: &Expr) -> Option<Ty> {
+        if let Some(path) = self.type_path(base)
+            && let Some((_, ty)) = self.scope.iter().find(|(name, _)| *name == path)
+            && ty.is_param_like()
+        {
+            return Some(*ty);
+        }
+        if let ExprKind::Ident(name) = base.kind()
+            && let Ok(binding) = self.lookup(name, line)
+            && let Some(target) = self.sigs.meta_target(binding.ty)
+            && target.is_param_like()
+        {
+            return Some(target);
+        }
+        None
+    }
+
+    pub(super) fn static_witness_call(
+        &mut self,
+        line: u32,
+        ty: Ty,
+        requirement_name: &str,
+        args: &[Arg],
+    ) -> CResult<TExpr> {
+        let sigs = self.sigs;
+        let bound = self.bound_of(ty);
+        let (protocol, requirement) =
+            sigs.find_requirement(&bound, requirement_name)
+                .ok_or_else(|| {
+                    CheckError::at(
+                        line,
+                        format!(
+                            "'{requirement_name}' is not a requirement of {}",
+                            self.name_of(ty)
+                        ),
+                    )
+                })?;
+        let params = requirement.params();
+        if args.len() != params.len() {
+            return Err(CheckError::at(
+                line,
+                format!(
+                    "'{requirement_name}' takes {} argument(s), but {} were given",
+                    params.len(),
+                    args.len()
+                ),
+            ));
+        }
+        let mut checked = Vec::with_capacity(args.len());
+        for (arg, param) in args.iter().zip(params) {
+            self.expect_label(line, arg, param.label())?;
+            let wanted = sigs.subst_with(param.ty(), &[ty], &self.scope, &self.rewrites, line)?;
+            if !sigs.has_param(wanted) {
+                self.expected = Some(wanted);
+            }
+            let value = self.value(arg.value())?;
+            checked.push(self.coerce(line, wanted, value)?);
+        }
+        let ret = sigs.subst_with(requirement.ret(), &[ty], &self.scope, &self.rewrites, line)?;
+        Ok(TExpr::Witness {
+            protocol: protocol.name().to_string(),
+            method: requirement_name.to_string(),
+            self_ty: ty,
+            args: checked,
+            ret,
+        })
     }
 
     pub(super) fn type_path(&self, expr: &Expr) -> Option<String> {

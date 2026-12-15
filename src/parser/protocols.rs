@@ -71,13 +71,19 @@ impl Parser<'_> {
                 continue;
             }
             let requirement_line = self.line();
+            let is_static = self.eat_keyword("static");
+            if is_static && self.eat_keyword("subscript") {
+                requirements.extend(self.subscript_requirement(requirement_line, true)?);
+                self.end_of_statement()?;
+                continue;
+            }
             if self.eat_keyword("var") {
                 requirements.extend(self.property_requirement(requirement_line)?);
                 self.end_of_statement()?;
                 continue;
             }
             if self.eat_keyword("subscript") {
-                requirements.extend(self.subscript_requirement(requirement_line)?);
+                requirements.extend(self.subscript_requirement(requirement_line, false)?);
                 self.end_of_statement()?;
                 continue;
             }
@@ -88,7 +94,7 @@ impl Parser<'_> {
             }
             let mutating = self.eat_keyword("mutating");
             self.expect_keyword("func")?;
-            let requirement = self.requirement(requirement_line)?;
+            let requirement = self.requirement(requirement_line, is_static)?;
             requirements.push(if mutating {
                 requirement.as_mutating()
             } else {
@@ -162,7 +168,16 @@ impl Parser<'_> {
         Ok(found)
     }
 
-    pub(super) fn subscript_requirement(&mut self, line: u32) -> PResult<Vec<FuncDecl>> {
+    pub(super) fn subscript_requirement(
+        &mut self,
+        line: u32,
+        is_static: bool,
+    ) -> PResult<Vec<FuncDecl>> {
+        let (getter, setter) = if is_static {
+            ("$sget_subscript", "$sset_subscript")
+        } else {
+            ("$get_subscript", "$set_subscript")
+        };
         let (generics, bounds) = self.generic_params()?;
         self.expect_punct("(")?;
         let mut params = Vec::new();
@@ -199,7 +214,7 @@ impl Parser<'_> {
         let mut found = vec![
             FuncDecl::new(
                 line,
-                "$get_subscript".to_string(),
+                getter.to_string(),
                 params.clone(),
                 Some(ty.clone()),
                 Vec::new(),
@@ -210,7 +225,7 @@ impl Parser<'_> {
         if writable {
             params.push(Param::new(None, "newValue".to_string(), ty));
             found.push(
-                FuncDecl::new(line, "$set_subscript".to_string(), params, None, Vec::new())
+                FuncDecl::new(line, setter.to_string(), params, None, Vec::new())
                     .with_generics(generics)
                     .with_bounds(bounds)
                     .as_mutating(),
@@ -236,8 +251,13 @@ impl Parser<'_> {
         Ok(FuncDecl::new(line, name, params, None, Vec::new()).as_init())
     }
 
-    pub(super) fn requirement(&mut self, line: u32) -> PResult<FuncDecl> {
+    pub(super) fn requirement(&mut self, line: u32, is_static: bool) -> PResult<FuncDecl> {
         let name = self.name()?;
+        let name = if is_static {
+            format!("$sfn_{name}")
+        } else {
+            name
+        };
         self.expect_punct("(")?;
         let mut params = Vec::new();
         while !self.is_punct(")") {

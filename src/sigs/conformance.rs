@@ -486,6 +486,32 @@ impl Signatures {
                 }
                 continue;
             }
+            if ["$sfn_", "$sget_", "$sset_"]
+                .iter()
+                .any(|prefix| requirement.name().starts_with(prefix))
+            {
+                let qualified = format!("{name}.{}", requirement.name());
+                let method = self
+                    .funcs
+                    .get(&qualified)
+                    .filter(|sig| !sig.has_receiver())
+                    .ok_or_else(|| mismatch("the static member is missing"))?;
+                if method.params().len() != requirement.params().len() {
+                    return Err(mismatch("the number of parameters differs"));
+                }
+                for (have, want) in method.params().iter().zip(requirement.params()) {
+                    let wanted = self.subst(want.ty(), &[ty], &[], line)?;
+                    if have.label() != want.label() || have.ty() != wanted {
+                        return Err(mismatch("a parameter label or type differs"));
+                    }
+                }
+                if !requirement.name().starts_with("$sset_")
+                    && method.ret() != self.subst(requirement.ret(), &[ty], &[], line)?
+                {
+                    return Err(mismatch("the result type differs"));
+                }
+                continue;
+            }
             let own = self.resolve_method(ty, requirement.name());
             if own.is_none()
                 && let Some((_, field)) = self.stored_property(ty, requirement.name())

@@ -59,6 +59,22 @@ fn resolve_witness(
             };
             Ok(Witnessed::Operator(op))
         }
+        _ if method.starts_with("$sfn_")
+            || method.starts_with("$sget_")
+            || method.starts_with("$sset_") =>
+        {
+            let owner = sigs
+                .owner_name(self_ty)
+                .ok_or_else(|| format!("type '{name}' has no static method '{method}'"))?;
+            let callee = format!("{owner}.{method}");
+            if sigs.func(&callee).is_none() {
+                return Err(format!("type '{name}' has no static method '{method}'"));
+            }
+            Ok(Witnessed::Call {
+                callee,
+                type_args: sigs.type_arguments(self_ty),
+            })
+        }
         _ if method.starts_with("init(") => {
             let initializer = sigs
                 .protocol_requirement(protocol, method)

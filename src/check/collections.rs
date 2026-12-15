@@ -290,6 +290,38 @@ impl<'a> FnCx<'a> {
         let ExprKind::Index { base, index } = target.kind() else {
             return Ok(None);
         };
+        if let Some(ty) = self.param_static_target(line, base)
+            && self
+                .sigs
+                .find_requirement(&self.bound_of(ty), "$sget_subscript")
+                .is_some()
+        {
+            if self
+                .sigs
+                .find_requirement(&self.bound_of(ty), "$sset_subscript")
+                .is_none()
+            {
+                return Err(CheckError::at(
+                    line,
+                    "cannot assign through a static subscript: it is get-only",
+                ));
+            }
+            let new_value = match op {
+                None => value.clone(),
+                Some(op) => Expr::new(
+                    line,
+                    ExprKind::Binary {
+                        op,
+                        lhs: Box::new(target.clone()),
+                        rhs: Box::new(value.clone()),
+                    },
+                ),
+            };
+            let mut args = Self::subscript_arguments(index);
+            args.push(Arg::new(None, new_value));
+            let call = self.static_witness_call(line, ty, "$sset_subscript", &args)?;
+            return Ok(Some(TStmt::Eval(call)));
+        }
         if let Some(getter) = self.static_getter(base, "subscript") {
             let setter = getter.replace(".$sget_", ".$sset_");
             if self.sigs.func(&setter).is_none() {
@@ -354,6 +386,15 @@ impl<'a> FnCx<'a> {
     }
 
     pub(super) fn subscript(&mut self, line: u32, base: &Expr, index: &Expr) -> CResult<TExpr> {
+        if let Some(ty) = self.param_static_target(line, base)
+            && self
+                .sigs
+                .find_requirement(&self.bound_of(ty), "$sget_subscript")
+                .is_some()
+        {
+            let args = Self::subscript_arguments(index);
+            return self.static_witness_call(line, ty, "$sget_subscript", &args);
+        }
         if let Some(getter) = self.static_getter(base, "subscript") {
             let args = Self::subscript_arguments(index);
             return self.call(line, &getter, &args, None);

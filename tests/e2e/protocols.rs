@@ -979,3 +979,33 @@ fn a_typealias_of_a_protocol_does_not_leak_into_the_next_declaration() {
     let source = "protocol P {\n  typealias Number = Int\n  func f() -> Number\n}\nstruct Number { var n: Int }\nfunc g() -> Number { return Number(n: 1) }\nfunc main() {\n  print(g().n)\n}";
     assert_eq!(run(source), "1\n");
 }
+
+#[test]
+fn a_static_requirement_is_called_on_a_type_parameter_and_on_its_metatype_value() {
+    let source = "protocol M {\n  static func make() -> Self\n  static func twice(_ x: Int) -> Int\n  var n: Int { get }\n}\nstruct A: M {\n  var n: Int\n  static func make() -> A { return A(n: 4) }\n  static func twice(_ x: Int) -> Int { return x * 2 }\n}\nstruct B: M {\n  var n: Int\n  static func make() -> B { return B(n: 9) }\n  static func twice(_ x: Int) -> Int { return x + x + 1 }\n}\nfunc build<T: M>(_ t: T.Type) -> Int { return T.make().n + T.twice(10) }\nfunc viaValue<T: M>(_ t: T.Type) -> Int { return t.twice(1) }\nfunc main() {\n  print(build(A.self), build(B.self), viaValue(B.self))\n}";
+    assert_eq!(run(source), "24 30 3\n");
+}
+
+#[test]
+fn a_static_subscript_requirement_is_read_and_assigned_through_a_type_parameter() {
+    let source = "protocol PS {\n  static subscript(_ i: Int) -> Int { get set }\n}\nstruct QS: PS {\n  static var store = 5\n  static subscript(_ i: Int) -> Int {\n    get { return QS.store + i }\n    set { QS.store = newValue }\n  }\n}\nfunc use<T: PS>(_ t: T.Type) -> Int {\n  t[1] += 10\n  return t[0] + T[2]\n}\nfunc main() {\n  print(use(QS.self))\n}";
+    assert_eq!(run(source), "34\n");
+}
+
+#[test]
+fn a_type_without_the_static_member_of_a_requirement_does_not_conform() {
+    let source = "protocol M {\n  static func make() -> Int\n}\nstruct A: M {\n  func make() -> Int { return 1 }\n}\nfunc main() { }";
+    assert!(build_error(source).contains("static member is missing"));
+}
+
+#[test]
+fn a_static_requirement_with_another_result_type_does_not_conform() {
+    let source = "protocol M {\n  static func make() -> Int\n}\nstruct A: M {\n  static func make() -> String { return \"\" }\n}\nfunc main() { }";
+    assert!(build_error(source).contains("result type"));
+}
+
+#[test]
+fn a_get_only_static_subscript_requirement_cannot_be_assigned() {
+    let source = "protocol PS {\n  static subscript(_ i: Int) -> Int { get }\n}\nstruct QS: PS {\n  static subscript(_ i: Int) -> Int { return i }\n}\nfunc use<T: PS>(_ t: T.Type) { t[0] = 1 }\nfunc main() { }";
+    assert!(build_error(source).contains("get-only"));
+}
