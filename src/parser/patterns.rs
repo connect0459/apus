@@ -200,7 +200,18 @@ impl Parser<'_> {
             } else {
                 None
             };
-            let mut patterns = vec![self.pattern(shared)?];
+            let first = match (shared, self.peek_name()) {
+                (Some(mutable), Some(_)) if matches!(self.peek_at(1), Some(Token::Punct(p)) if p == "?") =>
+                {
+                    let name = self.name()?;
+                    self.expect_punct("?")?;
+                    Pattern::new(None, "some".to_string(), Some(vec![Some(name)]))
+                        .with_labels(vec![None])
+                        .with_mutable(vec![mutable])
+                }
+                _ => self.pattern(shared)?,
+            };
+            let mut patterns = vec![first];
             while self.eat_punct(",") {
                 patterns.push(self.pattern(None)?);
             }

@@ -441,3 +441,24 @@ fn a_payload_pattern_may_bind_a_variable_that_the_body_changes() {
     let source = "func bump(_ x: Int?) -> Int {\n  switch x {\n  case .some(var v):\n    v += 10\n    return v\n  case .none:\n    return -1\n  }\n}\nfunc main() {\n  print(bump(5))\n  print(bump(nil))\n}";
     assert_eq!(run(source), "15\n-1\n");
 }
+
+#[test]
+fn a_for_loop_with_a_case_pattern_walks_the_elements_that_match() {
+    let source = "enum Shape { case circle(Int), square(Int), none }\nfunc main() {\n  let arr: [Int?] = [1, nil, 2, nil, 3, 4]\n  for case let i? in arr { print(i) }\n  for case let i? in arr where i != 3 { print(\"w\", i) }\n  let shapes = [Shape.circle(1), .square(2), .none, .circle(3)]\n  for case .circle(let r) in shapes { print(\"circle\", r) }\n}";
+    assert_eq!(
+        run(source),
+        "1\n2\n3\n4\nw 1\nw 2\nw 4\ncircle 1\ncircle 3\n"
+    );
+}
+
+#[test]
+fn break_and_continue_work_inside_a_for_loop_with_a_case_pattern() {
+    let source = "func main() {\n  let arr: [Int?] = [1, nil, 2, nil, 3, 4]\n  for case let i? in arr {\n    if i == 2 { continue }\n    if i == 4 { break }\n    print(i)\n  }\n}";
+    assert_eq!(run(source), "1\n3\n");
+}
+
+#[test]
+fn a_question_mark_pattern_binds_the_payload_of_an_optional() {
+    let source = "func main() {\n  let o: Int? = 5\n  let n: Int? = nil\n  if case let i? = o { print(i) }\n  if case var j? = o { j += 1; print(j) }\n  if case let k? = n { print(k) } else { print(\"nil\") }\n}";
+    assert_eq!(run(source), "5\n6\nnil\n");
+}

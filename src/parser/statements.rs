@@ -198,7 +198,27 @@ impl Parser<'_> {
                 }
             }
         } else if self.eat_keyword("for") {
-            if self.eat_punct("(") {
+            if self.eat_keyword("case") {
+                let label = self.case_label()?;
+                self.expect_keyword("in")?;
+                let iter = self.header_expr()?;
+                let body = self.filtered_block(line)?;
+                let element = "$case".to_string();
+                let matched = Stmt::new(
+                    line,
+                    StmtKind::IfCase {
+                        label,
+                        subject: Expr::new(line, ExprKind::Ident(element.clone())),
+                        then_body: body,
+                        else_body: None,
+                    },
+                );
+                StmtKind::For {
+                    var: element,
+                    iter,
+                    body: vec![matched],
+                }
+            } else if self.eat_punct("(") {
                 let key = self.name()?;
                 self.expect_punct(",")?;
                 let value = self.name()?;
