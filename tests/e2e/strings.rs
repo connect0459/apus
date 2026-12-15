@@ -520,3 +520,15 @@ fn an_index_is_not_an_integer() {
     let message = build_error("func main() {\n  let s = \"ab\"\n  print(s.index(1))\n}");
     assert!(message.contains("index"), "{message}");
 }
+
+#[test]
+fn a_unicode_scalar_from_an_integer_is_an_optional_that_is_nil_outside_the_scalar_values() {
+    let source = "func main() {\n  print(UnicodeScalar(65)!, UnicodeScalar(0o104)!, UnicodeScalar(9731)!)\n  print(UnicodeScalar(-1) == nil, UnicodeScalar(0xD800) == nil, UnicodeScalar(0x110000) == nil, UnicodeScalar(0x10FFFF) == nil)\n  if let s = UnicodeScalar(66) { print(s) }\n}";
+    assert_eq!(run(source), "A D \u{2603}\ntrue true true false\nB\n");
+}
+
+#[test]
+fn a_unicode_scalar_from_a_character_or_a_literal_is_that_character() {
+    let source = "func main() {\n  let c: Character = \"x\"\n  print(UnicodeScalar(c), UnicodeScalar(\"y\"))\n}";
+    assert_eq!(run(source), "x y\n");
+}

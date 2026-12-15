@@ -172,6 +172,65 @@ impl<'a> FnCx<'a> {
         }
     }
 
+    pub(super) fn unicode_scalar_conversion(&mut self, line: u32, args: &[Arg]) -> CResult<TExpr> {
+        let usage = "UnicodeScalar takes exactly one unlabeled argument";
+        let [arg] = args else {
+            return Err(CheckError::at(line, usage));
+        };
+        if arg.label().is_some() {
+            return Err(CheckError::at(line, usage));
+        }
+        self.expected = Some(Ty::Int);
+        let value = self.value(arg.value())?;
+        if value.ty() != Ty::Int {
+            return self.character_conversion(line, args);
+        }
+        let optional = self.sigs.optional_of(Ty::Char)?;
+        let held = self.temp(Ty::Int);
+        let local = || Box::new(TExpr::Local(held, Ty::Int));
+        let compare = |op: BinOp, bound: i64| TExpr::Binary {
+            op,
+            lhs: local(),
+            rhs: Box::new(TExpr::Int(bound)),
+        };
+        let and = |lhs: TExpr, rhs: TExpr| TExpr::Binary {
+            op: BinOp::And,
+            lhs: Box::new(lhs),
+            rhs: Box::new(rhs),
+        };
+        let first = TExpr::Binary {
+            op: BinOp::Ge,
+            lhs: Box::new(TExpr::Bind {
+                local: held,
+                init: Box::new(value),
+            }),
+            rhs: Box::new(TExpr::Int(0)),
+        };
+        let surrogate = and(compare(BinOp::Ge, 0xD800), compare(BinOp::Le, 0xDFFF));
+        let valid = and(
+            and(first, compare(BinOp::Le, 0x10FFFF)),
+            TExpr::Unary {
+                op: UnaryOp::Not,
+                expr: Box::new(surrogate),
+            },
+        );
+        Ok(TExpr::Select {
+            cond: Box::new(valid),
+            then: Box::new(TExpr::StructInit {
+                ty: optional,
+                args: vec![
+                    TExpr::Int(SOME_CASE as i64),
+                    TExpr::StrOp {
+                        op: StrOp::CharFromInt,
+                        args: vec![TExpr::Local(held, Ty::Int)],
+                    },
+                ],
+            }),
+            otherwise: Box::new(self.none_of(optional)),
+            ty: optional,
+        })
+    }
+
     pub(super) fn character_property(
         &mut self,
         line: u32,

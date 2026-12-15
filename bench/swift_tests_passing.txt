@@ -33,6 +33,7 @@ object.swift
 optional_lvalues.swift
 protocols.swift
 selector_arguments.swift
+simple.swift
 slices.swift
 super_constructor.swift
 ternary_expr.swift

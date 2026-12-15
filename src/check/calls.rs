@@ -400,6 +400,9 @@ impl<'a> FnCx<'a> {
         if callee == "Character" {
             return self.character_conversion(line, args);
         }
+        if callee == "UnicodeScalar" {
+            return self.unicode_scalar_conversion(line, args);
+        }
         let sigs = self.sigs;
         let type_callee = self.qualified_type(callee);
         let callee = type_callee.as_deref().unwrap_or(callee);
