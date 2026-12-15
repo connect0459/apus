@@ -486,6 +486,35 @@ pub fn disambiguate_overloads(decls: Vec<Decl>) -> Vec<Decl> {
             _ => {}
         }
     }
+    let mut same_shape: std::collections::HashMap<(String, String), usize> =
+        std::collections::HashMap::new();
+    for decl in &decls {
+        if let Decl::Func(func) = decl
+            && func.member_overloadable()
+            && func.member_base().is_some()
+        {
+            *same_shape
+                .entry((func.name().to_string(), param_shape(&func.params)))
+                .or_default() += 1;
+        }
+    }
+    let duplicated = |func: &FuncDecl| {
+        same_shape
+            .get(&(func.name().to_string(), param_shape(&func.params)))
+            .is_some_and(|count| *count > 1)
+    };
+    for decl in &decls {
+        if let Decl::Func(func) = decl
+            && func.member_overloadable()
+            && duplicated(func)
+            && let Some(base) = func.member_base()
+        {
+            shapes
+                .entry((func.owner().unwrap_or_default().to_string(), base))
+                .or_default()
+                .insert("$context".to_string());
+        }
+    }
     let overloaded: std::collections::HashSet<String> = shapes
         .into_iter()
         .filter(|(_, set)| set.len() > 1)
@@ -501,7 +530,11 @@ pub fn disambiguate_overloads(decls: Vec<Decl>) -> Vec<Decl> {
                 if func.member_overloadable()
                     && func.member_base().is_some_and(|b| overloaded.contains(&b)) =>
             {
-                Decl::Func(func.named_by_shape())
+                if duplicated(&func) {
+                    Decl::Func(func.named_by_shape().named_by_context())
+                } else {
+                    Decl::Func(func.named_by_shape())
+                }
             }
             Decl::Protocol(protocol) => {
                 let requirements = protocol

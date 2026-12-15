@@ -255,3 +255,21 @@ fn a_string_literal_of_two_characters_is_not_a_character() {
         "class Box<T> {\n  init(_ x: T) { }\n}\nfunc main() {\n  let a = Box<Character>(\"xy\")\n}";
     assert!(!build_error(source).is_empty());
 }
+
+#[test]
+fn methods_that_differ_only_by_their_where_clauses_coexist() {
+    let source = "struct Box<T> {\n  var v: Int\n  func tag() -> String { return \"plain\" }\n  func tag() -> String where T: Equatable { return \"equatable\" }\n  func tag() -> String where T == Int { return \"int\" }\n  func add(_ x: Int) -> Int { return x }\n  func add(_ x: Int) -> Int where T == String { return x + 100 }\n  func add(_ x: String) -> Int { return 7 }\n}\nstruct Plain { }\nfunc main() {\n  print(Box<Int>(v: 1).tag(), Box<String>(v: 1).tag(), Box<Plain>(v: 1).tag())\n  print(Box<Int>(v: 1).add(1), Box<String>(v: 1).add(1), Box<String>(v: 1).add(\"s\"))\n}";
+    assert_eq!(run(source), "int equatable plain\n1 101 7\n");
+}
+
+#[test]
+fn methods_of_constrained_extensions_with_one_name_are_chosen_by_the_type_arguments() {
+    let source = "struct Box<T> {\n  var v: Int\n}\nextension Box where T == Bool {\n  func extra() -> String { return \"bool\" }\n}\nextension Box {\n  func extra() -> String { return \"other\" }\n}\nfunc main() {\n  print(Box<Bool>(v: 1).extra(), Box<Int>(v: 1).extra())\n}";
+    assert_eq!(run(source), "bool other\n");
+}
+
+#[test]
+fn a_method_declared_twice_with_the_same_where_clause_is_still_a_duplicate() {
+    let source = "struct Box<T> {\n  func f() where T == Int { }\n  func f() where T == Int { }\n}\nfunc main() { }";
+    assert!(build_error(source).contains("duplicate"));
+}

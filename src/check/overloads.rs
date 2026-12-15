@@ -91,36 +91,42 @@ impl<'a> FnCx<'a> {
         explicit: Option<&[TypeRef]>,
     ) -> CResult<Vec<&'n String>> {
         let sigs = self.sigs;
-        let same_shape = |a: &FuncSig, b: &FuncSig| {
-            a.params().len() == b.params().len()
-                && a.params()
-                    .iter()
-                    .zip(b.params())
-                    .all(|(x, y)| x.ty() == y.ty() && x.label() == y.label())
-        };
-        let mut shared = false;
-        for (i, first) in candidates.iter().enumerate() {
-            for second in &candidates[i + 1..] {
-                if let (Some(a), Some(b)) = (sigs.func(first), sigs.func(second)) {
-                    shared |= same_shape(a, b);
-                }
-            }
-        }
-        if !shared {
-            return Ok(candidates);
-        }
-        let owned = sigs.owner_generics(owner);
         let args: Option<Vec<Ty>> = match (explicit, expected) {
-            (Some(given), _) => Some(self.explicit_args(line, owner, owned, given)?),
+            (Some(given), _) => {
+                Some(self.explicit_args(line, owner, sigs.owner_generics(owner), given)?)
+            }
             (None, Some(ty)) if sigs.owner_name(ty).as_deref() == Some(owner) => {
                 Some(sigs.type_arguments(ty))
             }
             _ => None,
         };
+        let items: Vec<(&'n String, &FuncSig)> = candidates
+            .iter()
+            .filter_map(|name| sigs.func(name).map(|sig| (*name, sig)))
+            .collect();
+        Ok(self.narrow_same_shape(line, items, args.as_deref()))
+    }
+
+    fn narrow_same_shape<K: Copy>(
+        &self,
+        line: u32,
+        items: Vec<(K, &FuncSig)>,
+        args: Option<&[Ty]>,
+    ) -> Vec<K> {
+        let sigs = self.sigs;
+        let same_shape = |a: &FuncSig, b: &FuncSig| {
+            let skip = usize::from(a.has_receiver());
+            a.params().len() == b.params().len()
+                && a.params()
+                    .iter()
+                    .zip(b.params())
+                    .skip(skip)
+                    .all(|(x, y)| x.ty() == y.ty() && x.label() == y.label())
+        };
         let specificity = |sig: &FuncSig| {
             sig.fixed().len() * 2 + sig.bounds().iter().map(Vec::len).sum::<usize>()
         };
-        let applies = |sig: &FuncSig| match &args {
+        let applies = |sig: &FuncSig| match args {
             None => true,
             Some(args) => {
                 sig.fixed().iter().all(|(index, ty)| {
@@ -131,30 +137,27 @@ impl<'a> FnCx<'a> {
                     .is_none()
             }
         };
-        let mut kept: Vec<&String> = Vec::new();
-        for &name in &candidates {
-            let Some(sig) = sigs.func(name) else {
-                continue;
-            };
-            let rivals: Vec<&FuncSig> = candidates
+        let mut kept = Vec::new();
+        for (key, sig) in &items {
+            let rivals: Vec<&FuncSig> = items
                 .iter()
-                .filter_map(|other| sigs.func(other))
+                .map(|(_, other)| *other)
                 .filter(|other| same_shape(sig, other))
                 .collect();
             if rivals.len() < 2 {
-                kept.push(name);
+                kept.push(*key);
                 continue;
             }
-            let usable: Vec<&&FuncSig> = rivals.iter().filter(|r| applies(r)).collect();
-            let best = match &args {
+            let usable: Vec<&FuncSig> = rivals.into_iter().filter(|r| applies(r)).collect();
+            let best = match args {
                 Some(_) => usable.iter().map(|r| specificity(r)).max(),
                 None => usable.iter().map(|r| specificity(r)).min(),
             };
             if applies(sig) && Some(specificity(sig)) == best {
-                kept.push(name);
+                kept.push(*key);
             }
         }
-        Ok(kept)
+        kept
     }
 
     pub(super) fn choose_initializer(
@@ -225,6 +228,30 @@ impl<'a> FnCx<'a> {
         })
     }
 
+    fn narrow_methods<'c>(&self, line: u32, ty: Ty, cands: &[Cand<'c>]) -> Vec<Cand<'c>> {
+        let sigs = self.sigs;
+        if matches!(ty, Ty::Param(_) | Ty::Assoc(_)) || sigs.existential_protocol(ty).is_some() {
+            return cands.to_vec();
+        }
+        let args = sigs.type_arguments(ty);
+        let items: Vec<(usize, &FuncSig)> = cands
+            .iter()
+            .enumerate()
+            .filter_map(|(index, cand)| {
+                let owner = sigs.owner_name(ty)?;
+                sigs.func(&format!("{owner}.{}", cand.name))
+                    .map(|sig| (index, sig))
+            })
+            .collect();
+        if items.len() != cands.len() {
+            return cands.to_vec();
+        }
+        self.narrow_same_shape(line, items, Some(&args))
+            .into_iter()
+            .map(|index| cands[index])
+            .collect()
+    }
+
     pub(super) fn method_member(
         &mut self,
         line: u32,
@@ -266,11 +293,13 @@ impl<'a> FnCx<'a> {
             ([], _) => Err(self.no_overload_among(line, base, &found)),
             ([only], _) => Ok(Some(only.name.to_string())),
             (_, []) => Err(self.no_overload_among(line, base, &found)),
-            (_, several) => match self.best_candidate(several, args)? {
-                Choice::Chosen(name, _) => Ok(Some(name)),
-                Choice::Tied => Err(CheckError::at(line, format!("ambiguous use of '{base}'"))),
-                Choice::Nothing => Err(self.no_overload_among(line, base, &found)),
-            },
+            (_, several) => {
+                match self.best_candidate(&self.narrow_methods(line, ty, several), args)? {
+                    Choice::Chosen(name, _) => Ok(Some(name)),
+                    Choice::Tied => Err(CheckError::at(line, format!("ambiguous use of '{base}'"))),
+                    Choice::Nothing => Err(self.no_overload_among(line, base, &found)),
+                }
+            }
         }
     }
 

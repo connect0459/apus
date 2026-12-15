@@ -269,6 +269,7 @@ fn argument_count_error(line: u32, callee: &str, wanted: usize, args: &[Arg]) ->
     )
 }
 
+#[derive(Clone, Copy)]
 struct Cand<'a> {
     name: &'a str,
     params: &'a [ParamSig],
