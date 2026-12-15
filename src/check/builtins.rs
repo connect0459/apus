@@ -162,6 +162,11 @@ impl<'a> FnCx<'a> {
             return Ok(TStmt::Eval(self.unwrap_thrown(expr.line(), call)?));
         }
         let ExprKind::Call { callee, args } = expr.kind() else {
+            if matches!(expr.kind(), ExprKind::Tuple(items, _) if items.is_empty())
+                || matches!(expr.kind(), ExprKind::Apply { .. })
+            {
+                return Ok(TStmt::Eval(self.expr(expr)?));
+            }
             return Err(CheckError::at(
                 expr.line(),
                 "the value of this expression is unused",

@@ -204,7 +204,33 @@ impl<'a> FnCx<'a> {
             {
                 self.expected = Some(*first);
             }
-            checked.push(self.value(arg.value())?);
+            let implicit_arity = match arg.value().kind() {
+                ExprKind::Closure(closure) if closure.params().is_none() => {
+                    let arities: Vec<usize> = candidates
+                        .iter()
+                        .filter_map(|cand| cand.params.get(position))
+                        .filter_map(|param| sigs.func_parts(param.ty()))
+                        .map(|(params, _)| params.len())
+                        .collect();
+                    arities
+                        .first()
+                        .copied()
+                        .filter(|n| *n > 0 && arities.iter().all(|a| a == n))
+                }
+                _ => None,
+            };
+            match (arg.value().kind(), implicit_arity) {
+                (ExprKind::Closure(closure), Some(n)) => {
+                    let value = self.closure_value(
+                        arg.value().line(),
+                        closure,
+                        Some(vec![Ty::Void; n]),
+                        None,
+                    )?;
+                    checked.push(value);
+                }
+                _ => checked.push(self.value(arg.value())?),
+            }
         }
         let mut best: Option<(usize, &str)> = None;
         let mut tied = false;
@@ -422,6 +448,12 @@ impl<'a> FnCx<'a> {
                 } else {
                     2
                 };
+                if sigs
+                    .func_parts(param.ty())
+                    .is_some_and(|(_, ret)| !sigs.has_param(ret))
+                {
+                    score += 1;
+                }
             } else if !self.convertible(param.ty(), found) {
                 return None;
             }

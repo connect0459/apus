@@ -832,3 +832,45 @@ fn a_struct_initializer_may_declare_a_closure() {
         "2 4\n"
     );
 }
+
+#[test]
+fn an_overload_with_a_result_of_void_is_preferred_for_a_closure_that_returns_nothing() {
+    let source = "func map<T>(_ fn: (T) -> ()) { print(\"void\") }\nfunc map<T, U>(_ fn: (T) -> U) { print(\"value\") }\nfunc main() {\n  map({ (x: Int) -> Int in x })\n  map({ (x: Int) in print(x) })\n  map({ (x: Int) -> () in })\n  map({ () })\n}";
+    assert_eq!(run(source), "value\nvoid\nvoid\nvoid\n");
+}
+
+#[test]
+fn a_closure_that_names_no_parameter_ignores_the_ones_it_is_given() {
+    let source = "func run<T>(_ fn: (T) -> ()) { print(\"ran\") }\nfunc main() {\n  run({ () })\n}";
+    assert_eq!(run(source), "ran\n");
+}
+
+#[test]
+fn a_closure_literal_may_be_called_where_it_is_written() {
+    let source = "func main() {\n  ({ print(\"a\") })()\n  let r = ({ () -> Int in return 5 })()\n  ({ (x: Int) in print(x + r) })(3)\n}";
+    assert_eq!(run(source), "a\n8\n");
+}
+
+#[test]
+fn a_closure_with_several_statements_and_no_result_returns_void() {
+    let source = "func main() {\n  let f = {\n    let a = 1\n    print(a)\n  }\n  f()\n}";
+    assert_eq!(run(source), "1\n");
+}
+
+#[test]
+fn a_closure_with_several_statements_that_returns_a_value_needs_its_type() {
+    let source = "func main() {\n  let f = {\n    let a = 1\n    return a\n  }\n}";
+    assert!(build_error(source).contains("cannot infer the result"));
+}
+
+#[test]
+fn a_closure_may_ignore_several_parameters_with_underscores() {
+    let source = "func main() {\n  let f: (Int, Int, Int) -> Int = { _, _, _ in 21 }\n  print(f(1, 2, 3))\n}";
+    assert_eq!(run(source), "21\n");
+}
+
+#[test]
+fn a_function_value_prints_as_function_inside_an_array() {
+    let source = "func main() {\n  let f: (Int) -> Int = { $0 }\n  print(\"fs: \\([f, f])\")\n}";
+    assert_eq!(run(source), "fs: [(Function), (Function)]\n");
+}

@@ -277,6 +277,10 @@ impl<'a> FnCx<'a> {
                 value: Box::new(TExpr::Str("()".to_string())),
                 after: vec![TStmt::Eval(value)],
             }),
+            other if self.sigs.func_parts(other).is_some() => Ok(TExpr::Then {
+                value: Box::new(TExpr::Str("(Function)".to_string())),
+                after: vec![TStmt::Eval(value)],
+            }),
             Ty::Enum(_) if !self.is_describable(value.ty()) => Ok(self.enum_name(value)),
             other if self.sigs.meta_target(other).is_some() => Ok(self.meta_text(value)),
             other if self.sigs.tuple_elements(other).is_some() => self.tuple_text(line, value),

@@ -10,6 +10,7 @@ capture_inout.swift
 capture_unowned.swift
 checked_cast_test.swift
 class_in_constrained_extension.swift
+closures.swift
 conditional_conformances_runtime.swift
 conditional_conformances_smoke.swift
 constructor.swift

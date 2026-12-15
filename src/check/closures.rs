@@ -362,7 +362,12 @@ impl<'a> FnCx<'a> {
                                 )
                             })?,
                     };
-                    parameters.push((param.name().to_string(), ty));
+                    let name = if param.name() == "_" {
+                        format!("$unused{index}")
+                    } else {
+                        param.name().to_string()
+                    };
+                    parameters.push((name, ty));
                 }
             }
             None => {
@@ -397,19 +402,26 @@ impl<'a> FnCx<'a> {
             },
             _ => None,
         };
+        let inferred_void = annotated.is_none() && single.is_none() && !statements.is_empty();
+        let annotated = if inferred_void {
+            Some(Ty::Void)
+        } else {
+            annotated
+        };
         let ret = annotated.unwrap_or(Ty::Void);
-        if annotated.is_none() && single.is_none() && !statements.is_empty() {
-            return Err(CheckError::at(
-                line,
-                "cannot infer the result of this closure: write '-> Type' after its parameters",
-            ));
-        }
         let listed = self.capture_list(line, closure)?;
-        self.lift(line, &names, &parameters, ret, None, &listed, move |cx| {
+        let lifted = self.lift(line, &names, &parameters, ret, None, &listed, move |cx| {
             let mut body: Vec<TStmt> = Vec::new();
             if annotated.is_none() {
                 if let Some(expr) = single {
-                    let value = cx.expr(expr)?;
+                    let value = match cx.expr(expr) {
+                        Ok(value) => value,
+                        Err(error) if error.message().contains("does not produce a value") => {
+                            body.push(cx.expr_stmt(expr)?);
+                            return Ok(body);
+                        }
+                        Err(error) => return Err(error),
+                    };
                     if value.ty() == Ty::Void {
                         body.push(TStmt::Eval(value));
                     } else {
@@ -441,6 +453,16 @@ impl<'a> FnCx<'a> {
                 }
             }
             Ok(body)
+        });
+        lifted.map_err(|error| {
+            if inferred_void && error.message().contains("does not return a value") {
+                CheckError::at(
+                    line,
+                    "cannot infer the result of this closure: write '-> Type' after its parameters",
+                )
+            } else {
+                error
+            }
         })
     }
 

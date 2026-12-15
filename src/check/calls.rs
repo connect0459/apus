@@ -660,11 +660,13 @@ impl<'a> FnCx<'a> {
                 let Some((pattern_params, pattern_ret)) = sigs.func_parts(pattern) else {
                     continue;
                 };
+                let implicit = closure.params().is_none();
                 let known: Option<Vec<Ty>> = pattern_params
                     .iter()
                     .map(|p| {
                         sigs.subst_known(*p, &bound)
                             .map(|ty| Signatures::rewritten(ty, &self.rewrites))
+                            .or_else(|| implicit.then_some(Ty::Void))
                     })
                     .collect();
                 let ret = sigs
