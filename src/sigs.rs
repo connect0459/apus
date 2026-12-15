@@ -235,6 +235,10 @@ impl ProtocolSig {
     }
 }
 
+pub(crate) fn is_basic(ty: Ty) -> bool {
+    matches!(ty, Ty::Int | Ty::Bool | Ty::Str | Ty::Char)
+}
+
 fn basic_type(name: &str) -> Option<Ty> {
     match name {
         "Int" => Some(Ty::Int),
@@ -293,6 +297,11 @@ impl ParamSig {
 
     pub fn is_autoclosure(&self) -> bool {
         self.autoclosure
+    }
+
+    pub fn as_inout(mut self) -> Self {
+        self.inout = true;
+        self
     }
 
     pub fn is_variadic(&self) -> bool {

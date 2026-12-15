@@ -12,7 +12,8 @@ pub(super) fn init_prelude(
     let whole_value = cx.sigs.is_enum_ty(ty)
         || (matches!(ty, Ty::Struct(_)) && assigns_whole_self(body))
         || cx.sigs.array_element(ty).is_some()
-        || cx.sigs.table_parts(ty).is_some();
+        || cx.sigs.table_parts(ty).is_some()
+        || crate::sigs::is_basic(ty);
     let init = if whole_value {
         let scope = InitScope::new(&[], &methods, &params);
         check_enum_initialization(body, scope, func.line())

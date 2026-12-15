@@ -60,10 +60,6 @@ fn extensions_are_checked() {
             "stored propert",
         ),
         (
-            "extension Int {\n  mutating func up() { }\n}\nfunc main() {\n}",
-            "mutating",
-        ),
-        (
             "extension Optional {\n  func f() { }\n}\nfunc main() {\n}",
             "cannot be extended",
         ),
@@ -379,4 +375,22 @@ fn a_generic_struct_keeps_its_memberwise_initializer_next_to_an_extension_initia
         ),
         "0\ns\n"
     );
+}
+
+#[test]
+fn a_mutating_method_of_a_basic_type_changes_the_variable_it_is_called_on() {
+    let source = "extension Int {\n  mutating func bump() { self += 1 }\n  mutating func twice(by n: Int) { self += n; self += n }\n}\nextension Bool {\n  mutating func flip() { self = !self }\n}\nextension String {\n  mutating func shout() { self = self + \"!\" }\n}\nstruct H { var count = 0 }\nfunc main() {\n  var n = 1\n  n.bump()\n  n.twice(by: 5)\n  var b = false\n  b.flip()\n  var s = \"hi\"\n  s.shout()\n  var h = H()\n  h.count.bump()\n  print(n, b, s, h.count)\n}";
+    assert_eq!(run(source), "12 true hi! 1\n");
+}
+
+#[test]
+fn a_mutating_method_of_a_basic_type_cannot_be_called_on_a_constant() {
+    let source = "extension Int {\n  mutating func bump() { self += 1 }\n}\nfunc main() {\n  let n = 1\n  n.bump()\n}";
+    assert!(build_error(source).contains("constant"));
+}
+
+#[test]
+fn an_initializer_of_a_basic_type_assigns_self_and_satisfies_a_protocol() {
+    let source = "protocol Initializable {\n  init()\n}\nextension Bool: Initializable {\n  init() { self = true }\n}\nextension Int {\n  init(twice n: Int) { self = n * 2 }\n}\nfunc make<T: Initializable>(_ t: T.Type) -> T { return T() }\nfunc main() {\n  print(Bool(), make(Bool.self), Int(twice: 4))\n}";
+    assert_eq!(run(source), "true true 8\n");
 }

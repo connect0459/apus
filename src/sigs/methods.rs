@@ -507,10 +507,10 @@ impl Signatures {
     pub(super) fn member_owner(&self, func: &FuncDecl, owner: &str) -> CResult<(Ty, Vec<String>)> {
         let line = func.line();
         if let Some(ty) = basic_type(owner) {
-            if func.is_mutating() || func.is_init() || func.is_deinit() || func.is_override() {
+            if func.is_deinit() || func.is_override() {
                 return Err(CheckError::at(
                     line,
-                    format!("a method of '{owner}' cannot be mutating, an initializer or a deinit"),
+                    format!("a method of '{owner}' cannot be a deinit or an override"),
                 ));
             }
             return Ok((ty, Vec::new()));

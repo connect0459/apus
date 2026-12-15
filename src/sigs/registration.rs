@@ -604,7 +604,14 @@ impl Signatures {
             other => other,
         });
         let mut params: Vec<ParamSig> = receiver_param
-            .map(|ty| ParamSig::new(None, ty))
+            .map(|ty| {
+                let receiver = ParamSig::new(None, ty);
+                if func.is_mutating() && is_basic(ty) {
+                    receiver.as_inout()
+                } else {
+                    receiver
+                }
+            })
             .into_iter()
             .collect();
         for p in func.params() {

@@ -389,6 +389,11 @@ impl<'a> FnCx<'a> {
             let template = Rc::clone(template);
             return self.template_call(line, template, args, expected, explicit);
         }
+        if matches!(callee, "Int" | "Bool" | "String" | "Character")
+            && self.declares_init_for(callee, args)
+        {
+            return self.init_call(line, callee, args, expected, explicit);
+        }
         if callee == "String" {
             return self.string_conversion(line, args);
         }

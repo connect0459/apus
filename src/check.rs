@@ -136,7 +136,10 @@ pub fn check_func(func: &FuncDecl, sigs: &Signatures) -> CResult<TFunc> {
                 cell_enum = Some((cell, enum_ty));
             }
             None => {
-                cx.declare(func.line(), "self", self_sig.ty(), sig.is_mutating())?;
+                let local = cx.declare(func.line(), "self", self_sig.ty(), sig.is_mutating())?;
+                if self_sig.is_inout() {
+                    cx.inout_params.push(local);
+                }
             }
         }
     }

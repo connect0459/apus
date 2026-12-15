@@ -188,6 +188,10 @@ impl<'a> FnCx<'a> {
             .map(|_| sig.params()[0].ty());
         let receiver = match cell {
             Some(cell_ty) => self.enum_cell_receiver(line, base, receiver, cell_ty)?,
+            None if sig.is_mutating() && crate::sigs::is_basic(lookup_ty) => {
+                let target = Expr::new(line, ExprKind::InOut(Box::new(base.clone())));
+                self.inout_argument(line, &target)?
+            }
             None => receiver,
         };
         let params = &sig.params()[1..];
