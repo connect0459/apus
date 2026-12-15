@@ -249,3 +249,24 @@ fn an_overload_with_a_concrete_parameter_beats_a_generic_one() {
         "int\ngeneric\n"
     );
 }
+
+#[test]
+fn a_function_named_subscript_in_backticks_lives_next_to_a_subscript() {
+    let source = "struct S {\n  subscript() -> String { return \"instance subscript\" }\n  func `subscript`() -> String { return \"instance func\" }\n  static subscript() -> String { return \"static subscript\" }\n  static func `subscript`() -> String { return \"static func\" }\n}\nfunc main() {\n  print(S()[], S().subscript(), S[], S.subscript())\n}";
+    assert_eq!(
+        run(source),
+        "instance subscript instance func static subscript static func\n"
+    );
+}
+
+#[test]
+fn a_name_in_backticks_is_the_same_name_without_them() {
+    let source = "let `value` = 5\nfunc `twice`(_ x: Int) -> Int { return x * 2 }\nprint(value, twice(`value`))";
+    assert_eq!(run(source), "5 10\n");
+}
+
+#[test]
+fn a_generic_subscript_requirement_is_rejected_with_a_message_about_type_parameters() {
+    let source = "protocol P {\n  subscript<T: Equatable>(_: T) -> Int { get }\n}\nfunc main() { }";
+    assert!(build_error(source).contains("type parameters"));
+}

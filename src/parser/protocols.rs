@@ -163,6 +163,7 @@ impl Parser<'_> {
     }
 
     pub(super) fn subscript_requirement(&mut self, line: u32) -> PResult<Vec<FuncDecl>> {
+        let (generics, bounds) = self.generic_params()?;
         self.expect_punct("(")?;
         let mut params = Vec::new();
         while !self.is_punct(")") {
@@ -195,17 +196,23 @@ impl Parser<'_> {
         if !readable {
             return self.fail("a subscript requirement needs 'get'");
         }
-        let mut found = vec![FuncDecl::new(
-            line,
-            "$get_subscript".to_string(),
-            params.clone(),
-            Some(ty.clone()),
-            Vec::new(),
-        )];
+        let mut found = vec![
+            FuncDecl::new(
+                line,
+                "$get_subscript".to_string(),
+                params.clone(),
+                Some(ty.clone()),
+                Vec::new(),
+            )
+            .with_generics(generics.clone())
+            .with_bounds(bounds.clone()),
+        ];
         if writable {
             params.push(Param::new(None, "newValue".to_string(), ty));
             found.push(
                 FuncDecl::new(line, "$set_subscript".to_string(), params, None, Vec::new())
+                    .with_generics(generics)
+                    .with_bounds(bounds)
                     .as_mutating(),
             );
         }

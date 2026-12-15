@@ -560,6 +560,19 @@ fn lex_from(
                 token: Token::Int(value),
                 line,
             });
+        } else if c == '`'
+            && let Some(len) = chars[i + 1..].iter().position(|ch| *ch == '`')
+            && len > 0
+            && chars[i + 1..i + 1 + len]
+                .iter()
+                .all(|ch| ch.is_alphanumeric() || *ch == '_')
+        {
+            let text: String = chars[i + 1..i + 1 + len].iter().collect();
+            i += len + 2;
+            out.push(Spanned {
+                token: Token::Ident(text),
+                line,
+            });
         } else if c.is_alphabetic() || c == '_' || c == '@' || c == '#' {
             let start = i;
             i += 1;
