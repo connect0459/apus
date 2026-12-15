@@ -26,6 +26,7 @@ fn optional_body(body: Option<&[Stmt]>, found: &mut Vec<String>) {
 
 fn statement(stmt: &Stmt, found: &mut Vec<String>) {
     match stmt.kind() {
+        StmtKind::Unowned(declaration) => statement(declaration, found),
         StmtKind::Let { init, .. } => {
             if let Some(init) = init {
                 expression(init, found);

@@ -23,6 +23,7 @@ impl<'a> FnCx<'a> {
             owner: self.owner.clone(),
             counter: Rc::clone(&self.counter),
             captured: Vec::new(),
+            unowned: Vec::new(),
             environment: Vec::new(),
             labels: HashMap::new(),
             hoisted: Vec::new(),
@@ -154,6 +155,12 @@ impl<'a> FnCx<'a> {
                 }
                 continue;
             }
+            if self.unowned.contains(&outer.local) {
+                return Err(CheckError::at(
+                    line,
+                    format!("the 'unowned' variable '{candidate}' cannot be captured by a closure"),
+                ));
+            }
             let inherited = self
                 .environment
                 .iter()
@@ -189,6 +196,7 @@ impl<'a> FnCx<'a> {
         let lowered = crate::capture::lower(
             &typed,
             &cx.captured,
+            &cx.unowned,
             &cx.environment,
             &cx.globals,
             &[],

@@ -389,6 +389,7 @@ impl Scan<'_> {
 
     fn stmt_uses_self(&mut self, stmt: &Stmt) -> bool {
         match stmt.kind() {
+            StmtKind::Unowned(declaration) => self.stmt_uses_self(declaration),
             StmtKind::Let { name, init, .. } => {
                 let used = init.as_ref().is_some_and(|e| self.expr_uses_self(e));
                 self.declare(name);
@@ -759,6 +760,7 @@ fn returns(stmt: &Stmt) -> bool {
             any_returns(body) || catches.iter().any(|c| any_returns(c.body()))
         }
         StmtKind::Defer(body) => any_returns(body),
+        StmtKind::Unowned(declaration) => returns(declaration),
         StmtKind::Throw(_) | StmtKind::LocalFunc(_) | StmtKind::LetTuple { .. } => false,
         StmtKind::Let { .. }
         | StmtKind::Assign { .. }

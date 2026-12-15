@@ -22,6 +22,7 @@ pub(super) fn synthetic_cx<'a>(sigs: &'a Signatures, name: &str, ret: Ty) -> FnC
         owner: name.to_string(),
         counter: Rc::new(Cell::new(0)),
         captured: Vec::new(),
+        unowned: Vec::new(),
         environment: Vec::new(),
         labels: HashMap::new(),
         hoisted: Vec::new(),

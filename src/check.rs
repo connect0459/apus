@@ -108,6 +108,7 @@ pub fn check_func(func: &FuncDecl, sigs: &Signatures) -> CResult<TFunc> {
         owner: func.name().to_string(),
         counter: Rc::new(Cell::new(0)),
         captured: Vec::new(),
+        unowned: Vec::new(),
         environment: Vec::new(),
         labels: HashMap::new(),
         hoisted: Vec::new(),
@@ -239,6 +240,7 @@ pub fn check_func(func: &FuncDecl, sigs: &Signatures) -> CResult<TFunc> {
     Ok(crate::capture::lower(
         &typed,
         &cx.captured,
+        &cx.unowned,
         &[],
         &cx.globals,
         &cx.inout_params,
@@ -451,6 +453,7 @@ struct FnCx<'a> {
     owner: String,
     counter: Rc<Cell<usize>>,
     captured: Vec<LocalId>,
+    unowned: Vec<LocalId>,
     environment: Vec<(LocalId, usize, EnvKind)>,
     labels: HashMap<LocalId, Vec<Option<String>>>,
     hoisted: Vec<LocalId>,

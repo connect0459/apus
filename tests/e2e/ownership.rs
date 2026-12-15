@@ -448,3 +448,61 @@ fn replacing_a_nested_struct_releases_the_instance_it_held() {
     );
     assert_eq!(run(&source), "-1\n10\n-2\n");
 }
+
+#[test]
+fn an_unowned_local_reads_the_instance_it_refers_to() {
+    let source =
+        tracked("func main() {\n  let a = Tracked(id: 1)\n  unowned let b = a\n  print(b.id)\n}");
+    assert_eq!(run(&source), "1\n-1\n");
+}
+
+#[test]
+fn an_unowned_local_does_not_keep_the_instance_alive() {
+    let source = tracked(
+        "func main() {\n  var a = Tracked(id: 1)\n  unowned let b = a\n  a = Tracked(id: 2)\n  print(10)\n}",
+    );
+    assert_eq!(run(&source), "-1\n10\n-2\n");
+}
+
+#[test]
+fn reading_an_unowned_local_after_its_instance_is_gone_traps() {
+    let source = tracked(
+        "func main() {\n  var a = Tracked(id: 1)\n  unowned let b = a\n  a = Tracked(id: 2)\n  print(b.id)\n}",
+    );
+    run_expecting_a_crash(&source);
+}
+
+#[test]
+fn an_unowned_variable_may_be_assigned_another_instance() {
+    let source = tracked(
+        "func main() {\n  let a = Tracked(id: 1)\n  let b = Tracked(id: 2)\n  unowned var c = a\n  print(c.id)\n  c = b\n  print(c.id)\n}",
+    );
+    assert_eq!(run(&source), "1\n2\n-2\n-1\n");
+}
+
+#[test]
+fn an_unowned_unsafe_local_is_accepted() {
+    let source = tracked(
+        "func main() {\n  let a = Tracked(id: 1)\n  unowned(unsafe) let b = a\n  print(b.id)\n}",
+    );
+    assert_eq!(run(&source), "1\n-1\n");
+}
+
+#[test]
+fn an_unowned_local_must_hold_a_class_instance() {
+    assert!(build_error("func main() {\n  unowned let n = 5\n  print(n)\n}").contains("unowned"));
+}
+
+#[test]
+fn an_unowned_local_needs_an_initial_value() {
+    let source = tracked("func main() {\n  unowned var b: Tracked\n}");
+    assert!(build_error(&source).contains("unowned"));
+}
+
+#[test]
+fn a_closure_cannot_capture_an_unowned_local() {
+    let source = tracked(
+        "func main() {\n  let a = Tracked(id: 1)\n  unowned let b = a\n  let f = { b.id }\n  print(f())\n}",
+    );
+    assert!(build_error(&source).contains("unowned"));
+}

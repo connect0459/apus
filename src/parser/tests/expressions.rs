@@ -666,3 +666,15 @@ fn comparisons_are_not_mistaken_for_type_arguments() {
     let e = expr("a < b && c > (d)");
     assert!(matches!(e.kind(), ExprKind::Binary { .. }));
 }
+
+#[test]
+fn an_unowned_modifier_wraps_a_local_declaration() {
+    for source in [
+        "unowned let a = b",
+        "unowned var a = b",
+        "unowned(unsafe) let a = b",
+    ] {
+        let stmts = body(source);
+        assert!(matches!(stmts[0].kind(), StmtKind::Unowned(_)), "{source}");
+    }
+}

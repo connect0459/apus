@@ -109,6 +109,7 @@ pub enum StmtKind {
         body: Vec<Stmt>,
     },
     LocalFunc(Box<FuncDecl>),
+    Unowned(Box<Stmt>),
     LetTuple {
         names: Vec<Option<String>>,
         mutable: bool,

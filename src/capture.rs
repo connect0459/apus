@@ -153,12 +153,17 @@ impl LocalHook for Lowering<'_> {
 pub fn lower(
     func: &TFunc,
     celled: &[LocalId],
+    unowned: &[LocalId],
     environment: &[(LocalId, usize, EnvKind)],
     globals: &[(LocalId, String)],
     inout_params: &[LocalId],
     sigs: &Signatures,
 ) -> TFunc {
-    if celled.is_empty() && environment.is_empty() && globals.is_empty() && inout_params.is_empty()
+    if celled.is_empty()
+        && unowned.is_empty()
+        && environment.is_empty()
+        && globals.is_empty()
+        && inout_params.is_empty()
     {
         return func.clone();
     }
@@ -168,6 +173,19 @@ pub fn lower(
     for local in inout_params {
         let value = locals[local.index()];
         let cell = sigs.cell_of(value);
+        locals[local.index()] = cell;
+        cells.insert(
+            *local,
+            Cell {
+                holder: *local,
+                value,
+                cell,
+            },
+        );
+    }
+    for local in unowned {
+        let value = locals[local.index()];
+        let cell = sigs.unowned_cell_of(value);
         locals[local.index()] = cell;
         cells.insert(
             *local,

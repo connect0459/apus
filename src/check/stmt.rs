@@ -450,9 +450,35 @@ impl<'a> FnCx<'a> {
         Ok(())
     }
 
+    fn unowned_local(&mut self, line: u32, declaration: &Stmt) -> CResult<TStmt> {
+        let StmtKind::Let { name, init, .. } = declaration.kind() else {
+            return Err(CheckError::at(line, "'unowned' applies to a variable"));
+        };
+        if init.is_none() {
+            return Err(CheckError::at(
+                line,
+                format!("the 'unowned' variable '{name}' must be initialized where it is declared"),
+            ));
+        }
+        let checked = self.stmt(declaration)?;
+        let held = self.lookup(name, line)?;
+        if !matches!(held.ty, Ty::Class(_)) {
+            return Err(CheckError::at(
+                line,
+                format!(
+                    "'unowned' needs a class type, but '{name}' is {}",
+                    self.name_of(held.ty)
+                ),
+            ));
+        }
+        self.unowned.push(held.local);
+        Ok(checked)
+    }
+
     pub(super) fn stmt(&mut self, stmt: &Stmt) -> CResult<TStmt> {
         let line = stmt.line();
         match stmt.kind() {
+            StmtKind::Unowned(declaration) => self.unowned_local(line, declaration),
             StmtKind::Let {
                 name,
                 mutable,

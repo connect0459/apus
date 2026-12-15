@@ -143,6 +143,8 @@ impl Parser<'_> {
             StmtKind::LocalFunc(Box::new(self.func_decl(line)?))
         } else if self.is_keyword("var") || self.is_keyword("let") {
             self.let_kind()?
+        } else if self.starts_unowned_declaration() {
+            self.unowned_kind(line)?
         } else if self.eat_keyword("if") {
             self.if_kind()?
         } else if self.eat_keyword("switch") {
@@ -300,6 +302,30 @@ impl Parser<'_> {
                 stmt: Box::new(stmt),
             },
         ))
+    }
+
+    fn starts_unowned_declaration(&self) -> bool {
+        self.is_keyword("unowned")
+            && match self.tokens.get(self.pos + 1).map(|t| t.token()) {
+                Some(Token::Ident(s)) => s == "var" || s == "let",
+                Some(Token::Punct(s)) => s == "(",
+                _ => false,
+            }
+    }
+
+    fn unowned_kind(&mut self, line: u32) -> PResult<StmtKind> {
+        self.pos += 1;
+        if self.eat_punct("(") {
+            if !(self.eat_keyword("unsafe") || self.eat_keyword("safe")) {
+                return self.fail("expected 'safe' or 'unsafe' after 'unowned('");
+            }
+            self.expect_punct(")")?;
+        }
+        if !(self.is_keyword("var") || self.is_keyword("let")) {
+            return self.fail("expected 'var' or 'let' after 'unowned'");
+        }
+        let declaration = self.let_kind()?;
+        Ok(StmtKind::Unowned(Box::new(Stmt::new(line, declaration))))
     }
 
     pub(super) fn let_kind(&mut self) -> PResult<StmtKind> {
