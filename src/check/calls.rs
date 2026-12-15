@@ -610,6 +610,13 @@ impl<'a> FnCx<'a> {
                 ));
             }
             let closure_param = sigs.func_parts(param.ty()).is_some() && sigs.has_param(param.ty());
+            let member_param = sigs.has_param(param.ty())
+                && matches!(arg.value().kind(), ExprKind::ImplicitMember { .. });
+            if member_param {
+                deferred.push(index);
+                checked.push(None);
+                continue;
+            }
             if closure_param && matches!(arg.value().kind(), ExprKind::Closure(_)) {
                 deferred.push(index);
                 checked.push(None);
@@ -632,6 +639,15 @@ impl<'a> FnCx<'a> {
                 }
             }
             for index in deferred {
+                if matches!(args[index].value().kind(), ExprKind::ImplicitMember { .. }) {
+                    let wanted = sigs
+                        .subst_known(params[index].ty(), &bound)
+                        .map(|ty| Signatures::rewritten(ty, &self.rewrites));
+                    self.expected = wanted;
+                    let value = self.value(args[index].value())?;
+                    checked[offset + index] = Some(value);
+                    continue;
+                }
                 let ExprKind::Closure(closure) = args[index].value().kind() else {
                     continue;
                 };

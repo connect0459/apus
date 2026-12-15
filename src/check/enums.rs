@@ -233,6 +233,9 @@ impl<'a> FnCx<'a> {
                 format!("'.{name}' needs a type from its context"),
             ));
         };
+        if context == Ty::Int && name == "zero" && args.is_none() {
+            return Ok(TExpr::Int(0));
+        }
         let inner = sigs.unwrapped(context);
         if name == "init" {
             let target = inner.unwrap_or(context);

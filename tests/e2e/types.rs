@@ -83,3 +83,21 @@ fn a_type_alias_may_follow_statements_of_the_program() {
     let source = "struct B<T> {\n  var v: T\n}\nlet first = B(v: 1)\nprint(first.v)\ntypealias BInt = B<Int>\nlet second = BInt(v: 2)\nprint(second.v)";
     assert_eq!(run(source), "1\n2\n");
 }
+
+#[test]
+fn zero_is_an_implicit_member_of_int() {
+    let source = "func f(_ a: Int) -> Int { return a + 1 }\nfunc main() {\n  let x: Int = .zero\n  print(x, f(.zero))\n}";
+    assert_eq!(run(source), "0 1\n");
+}
+
+#[test]
+fn an_implicit_member_takes_the_type_a_generic_parameter_has_for_the_receiver() {
+    let source = "struct B<T> {\n  func same(lhs: T, rhs: T) -> Bool { return true }\n}\nfunc main() {\n  print(B<Int>().same(lhs: .zero, rhs: .zero))\n}";
+    assert_eq!(run(source), "true\n");
+}
+
+#[test]
+fn zero_is_not_a_member_of_a_type_that_does_not_declare_it() {
+    let source = "func f(_ a: String) { }\nfunc main() {\n  f(.zero)\n}";
+    assert!(!build_error(source).is_empty());
+}
