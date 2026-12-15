@@ -7,12 +7,12 @@ use crate::check::{
     EntryOp, HofOp, Listing, SetOp, array_text_function, boxed_requirement, characters_function,
     contains_function, entry_function, env_drop_function, equality_function, hash_function,
     higher_order_function, joined_function, pairs_function, property_function, range_function,
-    repeating_function, set_from_array_function, set_function, split_function,
+    repeating_function, set_from_array_function, set_function, show_function, split_function,
     table_listing_function, table_text_function,
 };
 use crate::sigs::{
     ARRAY_TEXT, CHARACTERS, COMPARABLE, CONTAINS, Conformer, EQUAL, EQUATABLE, HASH, JOINED, RANGE,
-    REPEATING, SPLIT, Signatures, TABLE_TEXT, TO_SET,
+    REPEATING, SHOW, SHOW_ELEMENT, SPLIT, Signatures, TABLE_TEXT, TO_SET,
 };
 use crate::tir::{CONFORMS_METHOD, CONFORMS_NONCLASS, Descriptor, Dispatched, TFunc, Witnessed};
 use crate::types::Ty;
@@ -333,6 +333,11 @@ impl<'a> Instantiator<'a> {
     ) -> Result<String, String> {
         let sigs = self.sigs;
         match conformer {
+            Conformer::Class(ty) if method == SHOW || method == SHOW_ELEMENT => {
+                let id = self.instance_for(method, &[ty])?;
+                note_dependency(direct, id);
+                Ok(self.funcs[id].name().to_string())
+            }
             Conformer::Class(ty) => {
                 let arguments = sigs.type_arguments(ty);
                 match sigs.resolve_method(ty, method) {
@@ -412,6 +417,7 @@ impl<'a> Instantiator<'a> {
             ));
         }
         let (qualified, type_args) = match sigs.resolve_method(value, method) {
+            _ if method == SHOW || method == SHOW_ELEMENT => (method.to_string(), vec![value]),
             Some(own) => (own, sigs.type_arguments(value)),
             None if sigs.stored_property(value, method).is_some() => {
                 (method.to_string(), vec![value])
@@ -516,6 +522,13 @@ impl<'a> Instantiator<'a> {
                 args.first()
                     .map(|ty| array_text_function(sigs, *ty, mangled.clone()))
                     .ok_or_else(|| "internal error: no type for array text".to_string())?
+                    .map_err(|e| e.message().to_string())?,
+            )
+        } else if callee == SHOW || callee == SHOW_ELEMENT {
+            Rc::new(
+                args.first()
+                    .map(|ty| show_function(sigs, *ty, mangled.clone(), callee == SHOW_ELEMENT))
+                    .ok_or_else(|| "internal error: no type for show".to_string())?
                     .map_err(|e| e.message().to_string())?,
             )
         } else if callee == TABLE_TEXT {

@@ -88,11 +88,13 @@ impl<'a> FnCx<'a> {
             }
             values.push(value);
         }
-        let ty = self.sigs.tuple_of_labeled(
-            values.iter().map(TExpr::ty).collect(),
-            &final_labels,
-            line,
-        )?;
+        let element_types = match &hint {
+            Some(wanted) => wanted.clone(),
+            None => values.iter().map(TExpr::ty).collect(),
+        };
+        let ty = self
+            .sigs
+            .tuple_of_labeled(element_types, &final_labels, line)?;
         Ok(TExpr::StructInit { ty, args: values })
     }
 

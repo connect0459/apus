@@ -20,6 +20,7 @@ dependent_reabstraction.swift
 destructors.swift
 extended_existential_copying.swift
 field_offset_generic.swift
+functions.swift
 generalized_accessors.swift
 generic_implicit_closure.swift
 generic_tuple.swift

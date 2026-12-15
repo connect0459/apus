@@ -346,6 +346,7 @@ impl<'a> FnCx<'a> {
             other if self.sigs.array_element(other).is_some() => Ok(self.array_text(value)),
             other if self.sigs.table_parts(other).is_some() => Ok(self.table_text(value)),
             other if self.is_describable(other) => self.description_of(line, value),
+            other if self.shows_dynamically(other) => Ok(self.dynamic_text(value, SHOW)),
             other if self.sigs.unwrapped(other).is_some() => self.optional_text(line, value),
             other if other.is_class() && self.sigs.is_declared_struct(other) => {
                 Ok(self.class_text(value))
@@ -361,8 +362,28 @@ impl<'a> FnCx<'a> {
         }
     }
 
+    pub(super) fn shows_dynamically(&self, ty: Ty) -> bool {
+        self.sigs
+            .existential_protocol(ty)
+            .is_some_and(|protocol| protocol != ANY && protocol != ANY_OBJECT)
+    }
+
+    fn dynamic_text(&self, value: TExpr, method: &str) -> TExpr {
+        let protocol = self
+            .sigs
+            .existential_protocol(value.ty())
+            .unwrap_or_default();
+        TExpr::Dispatch {
+            protocol,
+            method: method.to_string(),
+            args: vec![value],
+            ret: Ty::Str,
+        }
+    }
+
     pub(super) fn shows_by_default(&self, ty: Ty) -> bool {
-        self.sigs.unwrapped(ty).is_some()
+        self.shows_dynamically(ty)
+            || self.sigs.unwrapped(ty).is_some()
             || self.sigs.table_parts(ty).is_some()
             || self.sigs.is_declared_struct(ty)
     }
@@ -478,6 +499,9 @@ impl<'a> FnCx<'a> {
         match value.ty() {
             Ty::Str => Ok(quote(value)),
             Ty::Char => Ok(quote(text_op(StrOp::FromChar, vec![value]))),
+            other if self.shows_dynamically(other) && !self.is_describable(other) => {
+                Ok(self.dynamic_text(value, SHOW_ELEMENT))
+            }
             _ => self.text_of(line, value),
         }
     }
@@ -549,6 +573,7 @@ impl<'a> FnCx<'a> {
                 }
                 other if self.sigs.array_element(other).is_some() => self.array_text(field),
                 other if self.is_describable(other) => self.description_of(line, field)?,
+                other if self.shows_dynamically(other) => self.element_text(line, field)?,
                 other if self.shows_by_default(other) => self.text_of(line, field)?,
                 other => {
                     return Err(CheckError::at(

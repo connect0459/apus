@@ -274,6 +274,24 @@ pub fn array_text_function(sigs: &Signatures, ty: Ty, name: String) -> CResult<T
     Ok(TFunc::new(name, 1, Ty::Str, cx.locals, body))
 }
 
+pub fn show_function(sigs: &Signatures, ty: Ty, name: String, quoted: bool) -> CResult<TFunc> {
+    let mut cx = synthetic_cx(sigs, &name, Ty::Str);
+    let value = cx.declare(0, "value", ty, false)?;
+    let held = TExpr::Local(value, ty);
+    let text = if quoted {
+        cx.element_text(0, held)?
+    } else {
+        cx.text_of(0, held)?
+    };
+    Ok(TFunc::new(
+        name,
+        1,
+        Ty::Str,
+        cx.locals,
+        vec![TStmt::Return(Some(text))],
+    ))
+}
+
 pub fn contains_function(sigs: &Signatures, ty: Ty, name: String) -> CResult<TFunc> {
     let elem = sigs
         .array_element(ty)
@@ -347,6 +365,7 @@ pub fn boxed_requirement(
             sig.params().iter().skip(1).map(ParamSig::ty).collect(),
             sig.ret(),
         ),
+        None if qualified == SHOW || qualified == SHOW_ELEMENT => (Vec::new(), Ty::Str),
         None => {
             let (_, field) = sigs
                 .stored_property(value, qualified)

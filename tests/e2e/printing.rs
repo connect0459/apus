@@ -176,3 +176,33 @@ fn printing_a_temporary_dictionary_of_instances_releases_them() {
         "1\ngone\nafter\n"
     );
 }
+
+const NUMBERS: &str = "protocol Number {}\nextension Int: Number {}\nstruct Pair: Number { var a: Int\n  var b: String }\nclass Box: Number { var v = 5 }\nenum Mode: Number { case on\n  case off }\nextension String: Number {}\n";
+
+#[test]
+fn a_protocol_value_prints_the_value_it_holds() {
+    let source = format!(
+        "{NUMBERS}let a: Number = 42\nlet b: Number = Pair(a: 1, b: \"x\")\nlet c: Number = Mode.off\nlet d: Number = \"text\"\nprint(a)\nprint(b)\nprint(c)\nprint(d)\nprint(\"v=\\(a)\")"
+    );
+    assert_eq!(run(&source), "42\nPair(a: 1, b: \"x\")\noff\ntext\nv=42\n");
+}
+
+#[test]
+fn a_class_held_as_a_protocol_value_prints_like_the_class() {
+    let source = format!("{NUMBERS}let a: Number = Box()\nprint(a)");
+    assert_eq!(run(&source), "main.Box\n");
+}
+
+#[test]
+fn a_tuple_prints_the_protocol_values_it_holds() {
+    let source = format!(
+        "{NUMBERS}func make() -> (String, Number, Number) {{\n  return (\"1\", 42, \"s\")\n}}\nprint(make())"
+    );
+    assert_eq!(run(&source), "(\"1\", 42, \"s\")\n");
+}
+
+#[test]
+fn an_array_prints_the_protocol_values_it_holds() {
+    let source = format!("{NUMBERS}let xs: [Number] = [1, \"a\", Mode.on]\nprint(xs)");
+    assert_eq!(run(&source), "[1, \"a\", on]\n");
+}
