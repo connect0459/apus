@@ -313,14 +313,19 @@ impl Parser<'_> {
             }
     }
 
-    fn unowned_kind(&mut self, line: u32) -> PResult<StmtKind> {
-        self.pos += 1;
+    pub(super) fn unowned_safety(&mut self) -> PResult<()> {
         if self.eat_punct("(") {
             if !(self.eat_keyword("unsafe") || self.eat_keyword("safe")) {
                 return self.fail("expected 'safe' or 'unsafe' after 'unowned('");
             }
             self.expect_punct(")")?;
         }
+        Ok(())
+    }
+
+    fn unowned_kind(&mut self, line: u32) -> PResult<StmtKind> {
+        self.pos += 1;
+        self.unowned_safety()?;
         if !(self.is_keyword("var") || self.is_keyword("let")) {
             return self.fail("expected 'var' or 'let' after 'unowned'");
         }

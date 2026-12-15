@@ -140,7 +140,8 @@ impl Emitter<'_, '_> {
             }
             TStmt::ReleaseUnowned(expr) => {
                 let value = self.value(expr)?;
-                self.release_unowned(value)?;
+                let target = self.unowned_target(value, expr.ty());
+                self.release_unowned(target)?;
                 Ok(false)
             }
             TStmt::SetGlobal { name, value } => {

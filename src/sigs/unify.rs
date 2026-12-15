@@ -230,27 +230,46 @@ impl Signatures {
             .iter()
             .map(|s| {
                 let mut slots = Vec::new();
+                let mut unowned = Vec::new();
                 let mut starts = Vec::new();
                 for field in &s.fields {
                     starts.push(slots.len());
-                    Self::flatten(&instances, field.ty, &mut slots);
+                    Self::flatten(
+                        &instances,
+                        field.ty,
+                        field.unowned,
+                        &mut slots,
+                        &mut unowned,
+                    );
                 }
-                TStruct::new(s.name.clone(), slots, starts)
+                TStruct::new(s.name.clone(), slots, starts, unowned)
             })
             .collect()
     }
 
-    pub(super) fn flatten(instances: &Instances, ty: Ty, slots: &mut Vec<Ty>) {
+    pub(super) fn flatten(
+        instances: &Instances,
+        ty: Ty,
+        unowned: bool,
+        slots: &mut Vec<Ty>,
+        flags: &mut Vec<bool>,
+    ) {
         match ty {
             Ty::Struct(id) => match instances.structs.get(id.index()) {
                 Some(sig) => {
                     for field in &sig.fields {
-                        Self::flatten(instances, field.ty, slots);
+                        Self::flatten(instances, field.ty, unowned || field.unowned, slots, flags);
                     }
                 }
-                None => slots.push(ty),
+                None => {
+                    slots.push(ty);
+                    flags.push(false);
+                }
             },
-            other => slots.push(other),
+            other => {
+                slots.push(other);
+                flags.push(unowned && matches!(other, Ty::Class(_)));
+            }
         }
     }
 }

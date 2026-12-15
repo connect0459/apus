@@ -37,15 +37,21 @@ pub struct TStruct {
     name: String,
     fields: Vec<Ty>,
     starts: Vec<usize>,
+    unowned: Vec<bool>,
 }
 
 impl TStruct {
-    pub fn new(name: String, fields: Vec<Ty>, starts: Vec<usize>) -> Self {
+    pub fn new(name: String, fields: Vec<Ty>, starts: Vec<usize>, unowned: Vec<bool>) -> Self {
         Self {
             name,
             fields,
             starts,
+            unowned,
         }
+    }
+
+    pub fn is_unowned_slot(&self, slot: usize) -> bool {
+        self.unowned.get(slot).copied().unwrap_or(false)
     }
 
     pub fn starts(&self) -> &[usize] {

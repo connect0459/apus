@@ -331,15 +331,13 @@ impl Parser<'_> {
             let mut weak = false;
             loop {
                 if self.eat_keyword("unowned") {
+                    self.unowned_safety()?;
                     unowned = true;
                 } else if self.eat_keyword("weak") {
                     weak = true;
                 } else {
                     break;
                 }
-            }
-            if unowned && !class {
-                return self.fail("'unowned' applies only to a member of a class");
             }
             if weak && !class {
                 return self.fail("'weak' applies only to a member of a class");

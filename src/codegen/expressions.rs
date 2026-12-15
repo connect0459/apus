@@ -307,7 +307,8 @@ impl Emitter<'_, '_> {
             }
             TExpr::RetainUnowned(inner) => {
                 let value = self.value(inner)?;
-                self.retain_unowned(value)?;
+                let target = self.unowned_target(value, inner.ty());
+                self.retain_unowned(target)?;
                 value
             }
             TExpr::RetainWeak(inner) => {
@@ -357,7 +358,8 @@ impl Emitter<'_, '_> {
             }
             TExpr::LoadUnowned(inner) => {
                 let value = self.value(inner)?;
-                self.load_unowned(value)?;
+                let target = self.unowned_target(value, inner.ty());
+                self.load_unowned(target)?;
                 value
             }
             TExpr::Bind { local, init } => {

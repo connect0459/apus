@@ -365,7 +365,7 @@ impl<'a> FnCx<'a> {
     pub(super) fn shows_dynamically(&self, ty: Ty) -> bool {
         self.sigs
             .existential_protocol(ty)
-            .is_some_and(|protocol| protocol != ANY && protocol != ANY_OBJECT)
+            .is_some_and(|protocol| protocol != ANY)
     }
 
     fn dynamic_text(&self, value: TExpr, method: &str) -> TExpr {

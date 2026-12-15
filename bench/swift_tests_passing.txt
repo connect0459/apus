@@ -33,6 +33,7 @@ nested_generics.swift
 object.swift
 optional_lvalues.swift
 protocols.swift
+rdar108705703.swift
 selector_arguments.swift
 simple.swift
 slices.swift

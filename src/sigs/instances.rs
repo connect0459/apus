@@ -143,7 +143,11 @@ impl Signatures {
                     ));
                 }
             }
-            if field.is_unowned() && !ty.is_class() && !matches!(ty, Ty::Param(_) | Ty::Assoc(_)) {
+            let holds_class = |ty: Ty| ty.is_class() || matches!(ty, Ty::Param(_) | Ty::Assoc(_));
+            if field.is_unowned()
+                && !holds_class(ty)
+                && !self.unwrapped(ty).is_some_and(holds_class)
+            {
                 return Err(CheckError::at(
                     at,
                     format!(

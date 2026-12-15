@@ -660,6 +660,19 @@ impl<'a> FnCx<'a> {
                 rhs: Box::new(TExpr::Int(0)),
             });
         }
+        if name == "startIndex" && self.sigs.array_element(base.ty()).is_some() {
+            return Ok(TExpr::Then {
+                value: Box::new(TExpr::Int(0)),
+                after: vec![TStmt::Eval(base)],
+            });
+        }
+        if name == "endIndex" && self.sigs.array_element(base.ty()).is_some() {
+            return Ok(TExpr::Field {
+                base: Box::new(base),
+                index: ARRAY_COUNT,
+                ty: Ty::Int,
+            });
+        }
         let (index, field) = self.member_of(line, base.ty(), name)?;
         let ty = field.ty();
         Ok(TExpr::Field {

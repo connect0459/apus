@@ -346,12 +346,6 @@ fn an_unowned_member_is_released_by_an_initializer_that_sets_it() {
 }
 
 #[test]
-fn unowned_is_rejected_on_a_struct_member() {
-    let source = "class P { var x: Int }\nstruct S {\n  unowned var p: P\n}\nfunc main() { }";
-    assert!(build_error(source).contains("unowned"));
-}
-
-#[test]
 fn unowned_is_rejected_on_a_member_that_is_not_a_class() {
     let source = "class C {\n  unowned var n: Int\n}\nfunc main() { }";
     assert!(build_error(source).contains("unowned"));
@@ -505,4 +499,90 @@ fn a_closure_cannot_capture_an_unowned_local() {
         "func main() {\n  let a = Tracked(id: 1)\n  unowned let b = a\n  let f = { b.id }\n  print(f())\n}",
     );
     assert!(build_error(&source).contains("unowned"));
+}
+
+const UNOWNED_HOLDER: &str = "struct Holder {\n  unowned var item: Tracked\n}\nstruct Maybe {\n  unowned var item: Tracked? = nil\n}\n";
+
+fn with_holders(body: &str) -> String {
+    format!("{TRACKED}{UNOWNED_HOLDER}{body}")
+}
+
+#[test]
+fn an_unowned_member_of_a_struct_reads_the_instance_it_refers_to() {
+    let source = with_holders(
+        "func main() {\n  let a = Tracked(id: 1)\n  var h = Holder(item: a)\n  print(h.item.id)\n  let b = Tracked(id: 2)\n  h.item = b\n  print(h.item.id)\n}",
+    );
+    assert_eq!(run(&source), "1\n2\n-2\n-1\n");
+}
+
+#[test]
+fn a_copy_of_a_struct_with_an_unowned_member_does_not_keep_the_instance_alive() {
+    let source = with_holders(
+        "func main() {\n  var a = Tracked(id: 1)\n  let h = Holder(item: a)\n  let copy = h\n  a = Tracked(id: 2)\n  print(10)\n}",
+    );
+    assert_eq!(run(&source), "-1\n10\n-2\n");
+}
+
+#[test]
+fn reading_an_unowned_member_of_a_struct_after_its_instance_is_gone_traps() {
+    let source = with_holders(
+        "func main() {\n  var a = Tracked(id: 1)\n  let h = Holder(item: a)\n  a = Tracked(id: 2)\n  print(h.item.id)\n}",
+    );
+    run_expecting_a_crash(&source);
+}
+
+#[test]
+fn a_struct_with_an_unowned_member_inside_an_instance_is_released_with_it() {
+    let source = with_holders(
+        "class Box {\n  var h: Holder\n}\nfunc main() {\n  var a = Tracked(id: 1)\n  let box = Box(h: Holder(item: a))\n  a = Tracked(id: 2)\n  print(10)\n}",
+    );
+    assert_eq!(run(&source), "-1\n10\n-2\n");
+}
+
+#[test]
+fn an_array_of_structs_with_unowned_members_does_not_keep_the_instances_alive() {
+    let source = with_holders(
+        "func main() {\n  var a = Tracked(id: 1)\n  var list = [Holder(item: a)]\n  list.append(Holder(item: a))\n  a = Tracked(id: 2)\n  print(list.count)\n}",
+    );
+    assert_eq!(run(&source), "-1\n2\n-2\n");
+}
+
+#[test]
+fn an_optional_unowned_member_starts_as_nil_and_holds_an_instance_weakly() {
+    let source = with_holders(
+        "func main() {\n  var a = Tracked(id: 1)\n  var m = Maybe()\n  print(m.item == nil)\n  m.item = a\n  print(m.item!.id)\n  a = Tracked(id: 2)\n  print(10)\n  m.item = nil\n  print(m.item == nil)\n}",
+    );
+    assert_eq!(run(&source), "true\n1\n-1\n10\ntrue\n-2\n");
+}
+
+#[test]
+fn reading_an_optional_unowned_member_after_its_instance_is_gone_traps() {
+    let source = with_holders(
+        "func main() {\n  var a = Tracked(id: 1)\n  let m = Maybe(item: a)\n  a = Tracked(id: 2)\n  print(m.item == nil)\n}",
+    );
+    run_expecting_a_crash(&source);
+}
+
+#[test]
+fn an_optional_unowned_member_may_hold_any_object() {
+    let source = "struct Context {\n  unowned(unsafe) var x: AnyObject? = nil\n}\nfunc test(x: Context) -> Context? {\n  return x\n}\nfunc main() {\n  if test(x: Context()) == nil {\n    print(\"bug\")\n  } else {\n    print(\"works\")\n  }\n  var g: [Context] = [Context()]\n  print(g.endIndex)\n  let last = g.removeLast()\n  print(last.x == nil)\n}";
+    assert_eq!(run(source), "works\n1\ntrue\n");
+}
+
+#[test]
+fn an_optional_unowned_member_of_a_class_holds_an_instance_without_retaining_it() {
+    let source = with_holders(
+        "class Link {\n  unowned var item: Tracked?\n}\nfunc main() {\n  var a = Tracked(id: 1)\n  let link = Link(item: a)\n  print(link.item!.id)\n  a = Tracked(id: 2)\n  print(10)\n}",
+    );
+    assert_eq!(run(&source), "1\n-1\n10\n-2\n");
+}
+
+#[test]
+fn an_unowned_member_must_hold_a_class_type() {
+    assert!(
+        build_error("struct S {\n  unowned var n: Int\n}\nfunc main() { }").contains("unowned")
+    );
+    assert!(
+        build_error("struct S {\n  unowned var n: Int?\n}\nfunc main() { }").contains("unowned")
+    );
 }

@@ -1,13 +1,20 @@
 use super::*;
 
 impl Emitter<'_, '_> {
-    pub(super) fn counted_slots(&self, ty: Ty) -> GResult<Vec<(usize, Ty)>> {
+    pub(super) fn counted_slots(&self, ty: Ty) -> GResult<Vec<(usize, Ty, bool)>> {
+        let layout = match ty {
+            Ty::Struct(id) | Ty::Class(id) => self.structs.get(id.index()),
+            _ => None,
+        };
         Ok(self
             .struct_fields(ty)?
             .iter()
             .enumerate()
             .filter(|(_, f)| matches!(f, Ty::Class(_) | Ty::Str | Ty::Func(_)))
-            .map(|(index, f)| (index, *f))
+            .map(|(index, f)| {
+                let unowned = layout.is_some_and(|l| l.is_unowned_slot(index));
+                (index, *f, unowned)
+            })
             .collect())
     }
 
@@ -31,6 +38,17 @@ impl Emitter<'_, '_> {
         sig.params.push(AbiParam::new(types::I64));
         let free = self.import_func("free", sig, false);
         self.builder.ins().call(free, &[value]);
+    }
+
+    pub(super) fn unowned_target(&mut self, value: Value, ty: Ty) -> Value {
+        if ty.is_struct() {
+            let flags = MemFlagsData::trusted();
+            self.builder
+                .ins()
+                .load(types::I64, flags, value, field_offset(1))
+        } else {
+            value
+        }
     }
 
     pub(super) fn retain_unowned(&mut self, value: Value) -> GResult<()> {
@@ -88,8 +106,12 @@ impl Emitter<'_, '_> {
             Ty::Class(_) | Ty::Func(_) => self.retain_reference(value),
             Ty::Str => self.retain_string(value),
             Ty::Struct(_) => {
-                for (field, slot_ty) in self.load_counted_slots(value, ty)? {
-                    self.retain(field, slot_ty)?;
+                for (field, slot_ty, unowned) in self.load_counted_slots(value, ty)? {
+                    if unowned {
+                        self.retain_unowned(field)?;
+                    } else {
+                        self.retain(field, slot_ty)?;
+                    }
                 }
                 Ok(())
             }
@@ -106,8 +128,12 @@ impl Emitter<'_, '_> {
                     return Ok(());
                 }
                 self.guarded(value, |this| {
-                    for (field, slot_ty) in this.load_counted_slots(value, ty)? {
-                        this.release(field, slot_ty)?;
+                    for (field, slot_ty, unowned) in this.load_counted_slots(value, ty)? {
+                        if unowned {
+                            this.release_unowned(field)?;
+                        } else {
+                            this.release(field, slot_ty)?;
+                        }
                     }
                     Ok(())
                 })
@@ -116,17 +142,21 @@ impl Emitter<'_, '_> {
         }
     }
 
-    pub(super) fn load_counted_slots(&mut self, value: Value, ty: Ty) -> GResult<Vec<(Value, Ty)>> {
+    pub(super) fn load_counted_slots(
+        &mut self,
+        value: Value,
+        ty: Ty,
+    ) -> GResult<Vec<(Value, Ty, bool)>> {
         let flags = MemFlagsData::trusted();
         Ok(self
             .counted_slots(ty)?
             .into_iter()
-            .map(|(slot, slot_ty)| {
+            .map(|(slot, slot_ty, unowned)| {
                 let loaded = self
                     .builder
                     .ins()
                     .load(types::I64, flags, value, field_offset(slot));
-                (loaded, slot_ty)
+                (loaded, slot_ty, unowned)
             })
             .collect())
     }

@@ -662,3 +662,13 @@ fn a_variadic_parameter_prints_as_an_array() {
         "[\"a\", \"b\"]\n[]\n"
     );
 }
+
+#[test]
+fn an_array_reports_its_start_and_end_index() {
+    assert_eq!(
+        run(
+            "func main() {\n  var a = [5, 6, 7]\n  print(a.startIndex)\n  print(a.endIndex)\n  a.removeLast()\n  print(a.endIndex)\n}"
+        ),
+        "0\n3\n2\n"
+    );
+}

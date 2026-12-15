@@ -872,10 +872,20 @@ impl Pass<'_> {
                 args: self.borrowed_all(args),
                 ret: *ret,
             },
-            TExpr::StructInit { ty, args } => TExpr::StructInit {
-                ty: *ty,
-                args: self.owned_all(args),
-            },
+            TExpr::StructInit { ty, args } => {
+                let args = args
+                    .iter()
+                    .enumerate()
+                    .map(|(index, arg)| {
+                        if self.is_unowned_field(*ty, index) && !matches!(arg, TExpr::Moved(_)) {
+                            TExpr::RetainUnowned(Box::new(self.borrowed(arg)))
+                        } else {
+                            self.owned_value(arg)
+                        }
+                    })
+                    .collect();
+                TExpr::StructInit { ty: *ty, args }
+            }
             TExpr::New { ty, args } => {
                 let mut args: Vec<TExpr> = args
                     .iter()

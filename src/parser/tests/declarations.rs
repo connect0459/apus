@@ -121,8 +121,10 @@ fn weak_and_unowned_cannot_be_combined() {
 }
 
 #[test]
-fn unowned_is_rejected_in_a_struct() {
-    assert!(try_parse("struct S { unowned var p: P }").is_err());
+fn unowned_is_accepted_in_a_struct_with_or_without_a_safety_marker() {
+    assert!(try_parse("struct S { unowned var p: P }").is_ok());
+    assert!(try_parse("struct S { unowned(unsafe) var p: P? }").is_ok());
+    assert!(try_parse("struct S { unowned(maybe) var p: P }").is_err());
 }
 
 #[test]

@@ -306,6 +306,14 @@ impl<'a> Instantiator<'a> {
         let conformers = sigs
             .existential_conformers(protocol)
             .map_err(|e| e.message().to_string())?;
+        if conformers.is_empty() && (method == SHOW || method == SHOW_ELEMENT) {
+            let id = self.instance_for(method, &[Ty::Int])?;
+            note_dependency(direct, id);
+            return Ok(Dispatched::Chain(vec![(
+                -1,
+                self.funcs[id].name().to_string(),
+            )]));
+        }
         if conformers.is_empty() {
             return Err(format!("no type conforms to the protocol '{protocol}'"));
         }

@@ -206,3 +206,21 @@ fn an_array_prints_the_protocol_values_it_holds() {
     let source = format!("{NUMBERS}let xs: [Number] = [1, \"a\", Mode.on]\nprint(xs)");
     assert_eq!(run(&source), "[1, \"a\", on]\n");
 }
+
+#[test]
+fn an_any_object_value_prints_the_class_it_holds() {
+    assert_eq!(
+        run(
+            "class A {}\nclass B {}\nlet o: AnyObject = B()\nlet p: AnyObject? = A()\nprint(o)\nprint(p)\nprint([o])"
+        ),
+        "main.B\nOptional(main.A)\n[main.B]\n"
+    );
+}
+
+#[test]
+fn a_protocol_value_prints_when_no_type_conforms_to_the_protocol() {
+    assert_eq!(
+        run("struct Context {\n  var x: AnyObject? = nil\n}\nprint(Context())"),
+        "Context(x: nil)\n"
+    );
+}
