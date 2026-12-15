@@ -335,6 +335,21 @@ impl FuncDecl {
             .map(str::to_string)
     }
 
+    pub(super) fn named_by_context(mut self) -> Self {
+        let shown: Vec<String> = self
+            .context
+            .iter()
+            .map(|requirement| match requirement.constraint() {
+                Constraint::Conforms(names) => {
+                    format!("{}:{}", requirement.name(), names.join("&"))
+                }
+                Constraint::SameType(ty) => format!("{}=={ty}", requirement.name()),
+            })
+            .collect();
+        self.name = format!("{}[{}]", self.name, shown.join(","));
+        self
+    }
+
     pub(super) fn named_by_shape(mut self) -> Self {
         self.name = format!("{}{}", self.name, param_shape(&self.params));
         self
@@ -423,6 +438,25 @@ pub fn param_shape(params: &[Param]) -> String {
 }
 
 pub fn disambiguate_overloads(decls: Vec<Decl>) -> Vec<Decl> {
+    let mut initializers: std::collections::HashMap<String, usize> =
+        std::collections::HashMap::new();
+    for decl in &decls {
+        if let Decl::Func(func) = decl
+            && func.init
+            && func.owner.is_some()
+        {
+            *initializers.entry(func.name().to_string()).or_default() += 1;
+        }
+    }
+    let decls: Vec<Decl> = decls
+        .into_iter()
+        .map(|decl| match decl {
+            Decl::Func(func) if func.init && initializers.get(func.name()) > Some(&1) => {
+                Decl::Func(func.named_by_context())
+            }
+            other => other,
+        })
+        .collect();
     let mut functions: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
     let mut shapes: std::collections::HashMap<(String, String), std::collections::HashSet<String>> =
         std::collections::HashMap::new();

@@ -29,6 +29,7 @@ impl<'a> FnCx<'a> {
                 })
                 .collect()
         };
+        let candidates = self.narrow_by_context(line, owner, candidates, expected, explicit)?;
         let exact: Vec<&String> = candidates
             .iter()
             .copied()
@@ -79,6 +80,81 @@ impl<'a> FnCx<'a> {
                 choices.join(", ")
             ),
         )
+    }
+
+    fn narrow_by_context<'n>(
+        &self,
+        line: u32,
+        owner: &str,
+        candidates: Vec<&'n String>,
+        expected: Option<Ty>,
+        explicit: Option<&[TypeRef]>,
+    ) -> CResult<Vec<&'n String>> {
+        let sigs = self.sigs;
+        let same_shape = |a: &FuncSig, b: &FuncSig| {
+            a.params().len() == b.params().len()
+                && a.params()
+                    .iter()
+                    .zip(b.params())
+                    .all(|(x, y)| x.ty() == y.ty() && x.label() == y.label())
+        };
+        let mut shared = false;
+        for (i, first) in candidates.iter().enumerate() {
+            for second in &candidates[i + 1..] {
+                if let (Some(a), Some(b)) = (sigs.func(first), sigs.func(second)) {
+                    shared |= same_shape(a, b);
+                }
+            }
+        }
+        if !shared {
+            return Ok(candidates);
+        }
+        let owned = sigs.owner_generics(owner);
+        let args: Option<Vec<Ty>> = match (explicit, expected) {
+            (Some(given), _) => Some(self.explicit_args(line, owner, owned, given)?),
+            (None, Some(ty)) if sigs.owner_name(ty).as_deref() == Some(owner) => {
+                Some(sigs.type_arguments(ty))
+            }
+            _ => None,
+        };
+        let specificity = |sig: &FuncSig| {
+            sig.fixed().len() * 2 + sig.bounds().iter().map(Vec::len).sum::<usize>()
+        };
+        let applies = |sig: &FuncSig| match &args {
+            None => true,
+            Some(args) => {
+                sig.fixed().iter().all(|(index, ty)| {
+                    sigs.subst(*ty, args, &[], line)
+                        .is_ok_and(|wanted| args.get(*index) == Some(&wanted))
+                }) && sigs
+                    .unsatisfied_bound(sig.bounds(), args, &self.bounds, &self.extra_bounds)
+                    .is_none()
+            }
+        };
+        let mut kept: Vec<&String> = Vec::new();
+        for &name in &candidates {
+            let Some(sig) = sigs.func(name) else {
+                continue;
+            };
+            let rivals: Vec<&FuncSig> = candidates
+                .iter()
+                .filter_map(|other| sigs.func(other))
+                .filter(|other| same_shape(sig, other))
+                .collect();
+            if rivals.len() < 2 {
+                kept.push(name);
+                continue;
+            }
+            let usable: Vec<&&FuncSig> = rivals.iter().filter(|r| applies(r)).collect();
+            let best = match &args {
+                Some(_) => usable.iter().map(|r| specificity(r)).max(),
+                None => usable.iter().map(|r| specificity(r)).min(),
+            };
+            if applies(sig) && Some(specificity(sig)) == best {
+                kept.push(name);
+            }
+        }
+        Ok(kept)
     }
 
     pub(super) fn choose_initializer(

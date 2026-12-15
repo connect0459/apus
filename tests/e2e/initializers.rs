@@ -247,3 +247,21 @@ fn an_initializer_that_does_not_delegate_still_initializes_every_member() {
     let source = "struct P {\n  var x: Int\n  var y: Int\n  init(x: Int, y: Int) {\n    self.x = x\n    self.y = y\n  }\n  init(x: Int) {\n    self.x = x\n  }\n}\nfunc main() { }";
     assert!(build_error(source).contains("'y'"));
 }
+
+#[test]
+fn initializers_that_differ_only_by_their_where_clauses_coexist() {
+    let source = "struct Box<T> {\n  var v: Int\n  init(_ x: Int) { v = x }\n  init(_ x: Int) where T: Equatable { v = x + 10 }\n  init(_ x: Int) where T == Int { v = x + 100 }\n}\nstruct Plain { }\nfunc main() {\n  let a = Box<Int>(1)\n  let b = Box<String>(1)\n  let c = Box<Plain>(1)\n  print(a.v, b.v, c.v)\n}";
+    assert_eq!(run(source), "101 11 1\n");
+}
+
+#[test]
+fn the_constrained_initializer_of_a_nested_type_is_chosen_when_its_requirement_holds() {
+    let source = "struct Foo<T: Equatable> {\n  struct Inner<U: Hashable> {\n    init() { print(\"plain\") }\n    init() where U == T { print(\"same\") }\n  }\n}\nfunc main() {\n  _ = Foo<Int>.Inner<Bool>()\n  _ = Foo<Bool>.Inner<Bool>()\n}";
+    assert_eq!(run(source), "plain\nsame\n");
+}
+
+#[test]
+fn an_initializer_declared_twice_with_the_same_where_clause_is_still_a_duplicate() {
+    let source = "struct Box<T> {\n  init(_ x: Int) where T == Int { }\n  init(_ x: Int) where T == Int { }\n}\nfunc main() { }";
+    assert!(build_error(source).contains("duplicate"));
+}
