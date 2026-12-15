@@ -152,7 +152,7 @@
     - [ ] the survey of 2026-12-14 (37 of 62 pass; 24 build errors and 1 crash), first error of each test, to pick from:
       - `#function` (`defer`, and behind it `where_clause_contextually_generic_decl`), `Hashable` (the same test), `UnicodeScalar(...)` as a function (`simple`), `Numeric` (`issue-85020`), `ManagedBufferPointer` (`generic_ref_counts`)
       - overloads: `foo1(_:T)` declared twice with different bounds (`generics`), `foo` ambiguous between variadic forms (`multiple_varargs`)
-      - declarations: a method of `Bool` that mutates (`closures`: `extension Bool { mutating func ... }`), `unowned` on a struct member or a local (`rdar108705703`), `x` assigned although it is a constant (`properties`), a member of a class missing (`lifetime_nonmutating_address_only`)
+      - declarations: a method of `Bool` that mutates (`closures`: `extension Bool { mutating func ... }`), `unowned` on a struct member, which may be optional (`rdar108705703`; locals are done, see the unowned local decision), `x` assigned although it is a constant (`properties`), a member of a class missing (`lifetime_nonmutating_address_only`)
       - syntax: `expected ','` (`nested_optional_multi_payload_enum_extra_inhabitant`), `expected an expression` (`opt_unowned`, `external_key_path_ref`), `expected 'func'` (`function_metatypes`), `expected a name` (`statements`), `expected '(' after the name of an operator function` (`subscripting`), `expected a newline or ';'` (`optional`)
       - types: a custom operator on tuples (`tuples`), `Error` as a type that conforms to `Error` (`error_self_conformance`), `AnyObject` from a generic heap buffer (`rdar15674812`), a generic class with an empty field (`generic_class_empty_field`)
       - out of reach for now: `@_silgen_name` (`rdar149782365`), key paths, and the stack overflow of `deinit_recursive_no_overflow`, which needs deinit to free a long chain without recursion
@@ -1784,3 +1784,13 @@ After M12b, 57 of the 62 applicable tests fail to build. The line of the first e
 **Decision.** The first. The checker emits `TExpr::Dispatch` with the pseudo requirements `$show` (as `print` shows a value) and `$showElement` (as a tuple or an array shows an element, so a `String` is quoted). `mono` answers them with the chain it uses for a requirement: each conformer calls `$show<T>`, a synthesized function whose body is the ordinary text of `T`, and a boxed conformer goes through a thunk that reads `value`. A tuple literal also takes the element types of the expected tuple type, so `("1", 42)` converts to `(String, Number)`.
 
 **Consequences.** `Any` and `AnyObject` are still not printed, because a generic type can be stored in `Any` and the chain cannot list its instances (the last case would print it wrongly). A protocol that refines `CustomStringConvertible` keeps using `description`. Adding a conformer changes the key of every function that prints a value of that protocol. `functions` passes, so the harness is at 43 of 62.
+
+### An unowned local variable is a local held in an unowned cell (2026-12-15)
+
+**Problem.** `unowned let b = a` and `unowned var b = a` inside a function were rejected, although an `unowned` member and an `unowned` capture already exist.
+
+**Options.** A flag on every local in the typed IR, with the reference counting pass handling it; keep the declaration as the ordinary one and lower the local into the existing `$UnownedCell<T>` (one member declared `unowned`), the way a captured variable becomes a cell.
+
+**Decision.** The second. The parser wraps the declaration in `StmtKind::Unowned` (`unowned` and `unowned(unsafe)` are accepted, and `unowned(unsafe)` behaves as `unowned`); the checker checks the inner declaration, requires an initial value and a class type, and records the local. `capture::lower` turns a recorded local into an `$UnownedCell`, so a read is a read of the unowned member and an assignment is an assignment of it, and the reference counting needs no change.
+
+**Consequences.** An unowned local does not retain, traps when read after its instance is gone, and is released with the other locals. A closure cannot capture it (an error; the capture list `[unowned b]` is the way to capture weakly). `weak` locals, an optional `unowned` and `unowned` on a member of a struct are still rejected, so `rdar108705703` (`unowned(unsafe) var x: AnyObject?` in a struct) still fails and the harness stays at 43 of 62.
