@@ -17,6 +17,11 @@ class FileCheckTests(unittest.TestCase):
     def test_a_check_matches_a_later_line(self):
         self.assertTrue(self.check("// CHECK: 3", "1\n2\n3\n"))
 
+    def test_a_directive_may_follow_code_on_the_same_line(self):
+        source = 'print("a")  // CHECK-NEXT: a\n            // CHECK-NEXT: b'
+        self.assertTrue(self.check(source, "x\na\nb\n"))
+        self.assertFalse(self.check(source, "a\nx\nb\n"))
+
     def test_checks_must_match_in_order(self):
         self.assertFalse(self.check("// CHECK: 3\n// CHECK: 1", "1\n2\n3\n"))
 

@@ -32,6 +32,7 @@ issue-53332.swift
 nested_generics.swift
 object.swift
 optional_lvalues.swift
+properties.swift
 protocols.swift
 rdar108705703.swift
 selector_arguments.swift

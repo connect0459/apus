@@ -127,7 +127,7 @@ def requirement_reason(text):
 
 def check_directives(text):
     out = []
-    for m in re.finditer(r"^\s*//\s*(CHECK(?:-[A-Z]+(?:-\d+)?)?):\s?(.*)$", text, re.M):
+    for m in re.finditer(r"^.*?//\s*(CHECK(?:-[A-Z]+(?:-\d+)?)?):\s?(.*)$", text, re.M):
         out.append((m.group(1), m.group(2).strip()))
     return out
 
