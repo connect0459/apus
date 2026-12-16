@@ -279,6 +279,7 @@ struct Cand<'a> {
     name: &'a str,
     params: &'a [ParamSig],
     generics: usize,
+    bounds: &'a [Vec<String>],
 }
 
 fn cands_of<'a>(sigs: &'a Signatures, names: &[&'a String]) -> Vec<Cand<'a>> {
@@ -290,6 +291,7 @@ fn cands_of<'a>(sigs: &'a Signatures, names: &[&'a String]) -> Vec<Cand<'a>> {
                 name,
                 params: sig.params(),
                 generics: sig.generics().len(),
+                bounds: sig.bounds(),
             })
         })
         .collect()

@@ -303,3 +303,29 @@ fn a_local_function_that_calls_itself_may_change_an_inout_parameter() {
         "5\n"
     );
 }
+
+#[test]
+fn functions_that_differ_only_by_their_bounds_are_chosen_by_the_most_refined_bound_that_holds() {
+    assert_eq!(
+        run(
+            "protocol P1 {\n}\nprotocol P2: P1 {\n}\nprotocol P3: P2 {\n}\nstruct S1: P1 {\n}\nstruct S2: P2 {\n}\nstruct S3: P3 {\n}\nfunc pick<T: P1>(_ x: T) -> String { return \"P1\" }\nfunc pick<T: P2>(_ x: T) -> String { return \"P2\" }\nfunc pick<T: P3>(_ x: T) -> String { return \"P3\" }\nfunc skip<T: P1>(_ x: T) -> String { return \"P1\" }\nfunc skip<T: P3>(_ x: T) -> String { return \"P3\" }\nfunc both<T: P3, U: P1>(_ x: T, _ y: U) -> String { return \"P3 P1\" }\nfunc both<T: P3, U: P3>(_ x: T, _ y: U) -> String { return \"P3 P3\" }\nprint(pick(S1()), pick(S2()), pick(S3()))\nprint(skip(S1()), skip(S2()), skip(S3()))\nprint(both(S3(), S1()), both(S3(), S2()), both(S3(), S3()))"
+        ),
+        "P1 P2 P3\nP1 P1 P3\nP3 P1 P3 P1 P3 P3\n"
+    );
+}
+
+#[test]
+fn a_call_that_no_bound_of_an_overload_accepts_is_rejected() {
+    let source = "protocol P1 {\n}\nprotocol P2: P1 {\n}\nstruct S1: P1 {\n}\nfunc pick<T: P2>(_ x: T) -> String { return \"P2\" }\nfunc pick<T: P1 & P2>(_ x: T) -> String { return \"both\" }\nfunc main() {\n  print(pick(S1()))\n}";
+    assert!(build_error(source).contains("no overload"));
+}
+
+#[test]
+fn overloads_that_take_variadic_or_array_parameters_are_chosen_by_how_the_arguments_are_written() {
+    assert_eq!(
+        run(
+            "func foo(a: Int..., b: Int, c: Int..., d: Int) { print(\"one\") }\nfunc foo(a: [Int], b: Int, c: [Int], d: Int) { print(\"two\") }\nfunc foo(a: Int..., b: Int, c: [Int], d: Int) { print(\"three\") }\nfoo(a: 1, 2, 3, b: 4, c: 5, 6, 7, d: 8)\nfoo(a: [1, 2, 3], b: 4, c: [5, 6, 7], d: 8)\nfoo(a: 1, 2, 3, b: 4, c: [5, 6, 7], d: 8)"
+        ),
+        "one\ntwo\nthree\n"
+    );
+}

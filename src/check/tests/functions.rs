@@ -157,9 +157,14 @@ fn an_overloaded_call_that_fits_several_candidates_equally_is_ambiguous() {
 }
 
 #[test]
-fn an_overloaded_call_that_leaves_out_defaulted_arguments_of_several_candidates_is_rejected() {
+fn an_overloaded_call_that_leaves_out_defaulted_arguments_picks_the_candidate_that_fits_the_types()
+{
+    check_all(
+        "func f(_ a: Int, b: Int = 1) { }\nfunc f(_ a: String, b: Int = 1) { }\nfunc main() {\n  f(1)\n  f(\"s\")\n}",
+    )
+    .unwrap();
     let (_, message) = rejected_at(
-        "func f(_ a: Int, b: Int = 1) { }\nfunc f(_ a: String, b: Int = 1) { }\nfunc main() {\n  f(1)\n}",
+        "func f(_ a: Int, b: Int = 1) { }\nfunc f(_ a: String, b: Int = 1) { }\nfunc main() {\n  f(true)\n}",
     );
     assert!(message.contains("no overload of 'f'"), "{message}");
 }

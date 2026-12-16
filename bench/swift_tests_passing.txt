@@ -31,6 +31,7 @@ interpolation.swift
 issue-53000.swift
 issue-53332.swift
 issue-85020.swift
+multiple_varargs.swift
 nested_generics.swift
 object.swift
 optional_lvalues.swift

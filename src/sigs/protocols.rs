@@ -144,6 +144,10 @@ impl Signatures {
         Ok(())
     }
 
+    pub fn bound_depth(&self, bound: &[String]) -> usize {
+        self.protocol_closure(bound).len()
+    }
+
     pub fn protocol_closure<'s>(&'s self, names: &'s [String]) -> Vec<&'s str> {
         let mut found: Vec<&str> = Vec::new();
         let mut stack: Vec<&str> = names.iter().rev().map(String::as_str).collect();

@@ -350,6 +350,17 @@ impl FuncDecl {
         self
     }
 
+    pub(super) fn named_by_bounds(mut self) -> Self {
+        let shown: Vec<String> = self
+            .generics
+            .iter()
+            .enumerate()
+            .map(|(index, name)| format!("{name}:{}", self.bound(index).join("&")))
+            .collect();
+        self.name = format!("{}[{}]", self.name, shown.join(","));
+        self
+    }
+
     pub(super) fn named_by_shape(mut self) -> Self {
         self.name = format!("{}{}", self.name, param_shape(&self.params));
         self
@@ -498,6 +509,17 @@ pub fn disambiguate_overloads(decls: Vec<Decl>) -> Vec<Decl> {
                 .or_default() += 1;
         }
     }
+    let mut top_level_shapes: std::collections::HashMap<(String, String), usize> =
+        std::collections::HashMap::new();
+    for decl in &decls {
+        if let Decl::Func(func) = decl
+            && func.overloadable()
+        {
+            *top_level_shapes
+                .entry((func.name().to_string(), param_shape(&func.params)))
+                .or_default() += 1;
+        }
+    }
     let duplicated = |func: &FuncDecl| {
         same_shape
             .get(&(func.name().to_string(), param_shape(&func.params)))
@@ -524,7 +546,14 @@ pub fn disambiguate_overloads(decls: Vec<Decl>) -> Vec<Decl> {
         .into_iter()
         .map(|decl| match decl {
             Decl::Func(func) if func.overloadable() && functions[func.name()] > 1 => {
-                Decl::Func(func.named_by_shape())
+                if top_level_shapes
+                    .get(&(func.name().to_string(), param_shape(&func.params)))
+                    .is_some_and(|count| *count > 1)
+                {
+                    Decl::Func(func.named_by_shape().named_by_bounds())
+                } else {
+                    Decl::Func(func.named_by_shape())
+                }
             }
             Decl::Func(func)
                 if func.member_overloadable()

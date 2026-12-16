@@ -1,5 +1,7 @@
 use super::*;
 
+const BOUND_WEIGHT: usize = 64;
+
 impl<'a> FnCx<'a> {
     pub(super) fn init_call(
         &mut self,
@@ -176,6 +178,7 @@ impl<'a> FnCx<'a> {
                     name,
                     params: sig.params(),
                     generics: sig.generics().len(),
+                    bounds: sig.bounds(),
                 })
             })
             .collect();
@@ -235,7 +238,12 @@ impl<'a> FnCx<'a> {
         let mut best: Option<(usize, &str)> = None;
         let mut tied = false;
         for cand in candidates {
-            let Some(score) = self.candidate_score(cand.params, cand.generics, &checked) else {
+            let Some(values) = self.aligned_values(cand.params, args, &checked) else {
+                continue;
+            };
+            let Some(score) =
+                self.candidate_score(cand.params, cand.generics, cand.bounds, &values)
+            else {
                 continue;
             };
             match best {
@@ -303,6 +311,7 @@ impl<'a> FnCx<'a> {
                 name: cand.member(),
                 params: cand.params(),
                 generics: cand.generics(),
+                bounds: &[],
             })
             .collect();
         let exact: Vec<Cand> = by_labels
@@ -312,6 +321,7 @@ impl<'a> FnCx<'a> {
                 name: cand.name,
                 params: cand.params,
                 generics: cand.generics,
+                bounds: cand.bounds,
             })
             .collect();
         match (by_labels.as_slice(), exact.as_slice()) {
@@ -391,14 +401,25 @@ impl<'a> FnCx<'a> {
                     self.check_arguments(line, only, sig, args)?,
                 )
             }
-            (_, []) => return Err(self.no_overload(line, base)),
-            (_, several) => match self.best_candidate(&cands_of(sigs, several), args)? {
-                Choice::Chosen(name, checked) => (name, checked),
-                Choice::Tied => {
-                    return Err(CheckError::at(line, format!("ambiguous use of '{base}'")));
+            (several, []) | (_, several) => {
+                match self.best_candidate(&cands_of(sigs, several), args)? {
+                    Choice::Chosen(name, checked) => {
+                        let chosen = sigs.func(&name).ok_or_else(|| {
+                            CheckError::at(line, "internal error: unknown overload")
+                        })?;
+                        if chosen.params().len() == args.len() {
+                            (name, checked)
+                        } else {
+                            let rechecked = self.check_arguments(line, &name, chosen, args)?;
+                            (name, rechecked)
+                        }
+                    }
+                    Choice::Tied => {
+                        return Err(CheckError::at(line, format!("ambiguous use of '{base}'")));
+                    }
+                    Choice::Nothing => return Err(self.no_overload(line, base)),
                 }
-                Choice::Nothing => return Err(self.no_overload(line, base)),
-            },
+            }
         };
         let sig = sigs
             .func(&name)
@@ -426,10 +447,57 @@ impl<'a> FnCx<'a> {
         )
     }
 
+    fn aligned_values(
+        &self,
+        params: &[ParamSig],
+        args: &[Arg],
+        checked: &[TExpr],
+    ) -> Option<Vec<TExpr>> {
+        let sigs = self.sigs;
+        let completed = complete_arguments(params, args);
+        if completed.len() != params.len() || !matches!(completed, std::borrow::Cow::Owned(_)) {
+            return Some(checked.to_vec());
+        }
+        let found = |expr: &Expr| {
+            args.iter()
+                .position(|arg| arg.value() == expr)
+                .and_then(|index| checked.get(index))
+        };
+        let mut values = Vec::with_capacity(params.len());
+        for (param, packed) in params.iter().zip(completed.iter()) {
+            if !param.is_variadic() {
+                values.push(match found(packed.value()) {
+                    Some(value) => value.clone(),
+                    None => TExpr::Zero(param.ty()),
+                });
+                continue;
+            }
+            let ExprKind::ArrayLiteral(written) = packed.value().kind() else {
+                return None;
+            };
+            let element = sigs.array_element(param.ty());
+            if let [only] = written.as_slice()
+                && found(only).is_some_and(|value| value.ty() == param.ty())
+            {
+                return None;
+            }
+            let mismatch = written
+                .iter()
+                .filter_map(&found)
+                .find(|value| Some(value.ty()) != element);
+            values.push(match mismatch {
+                Some(value) => value.clone(),
+                None => TExpr::Zero(param.ty()),
+            });
+        }
+        Some(values)
+    }
+
     pub(super) fn candidate_score(
         &self,
         params: &[ParamSig],
         generics: usize,
+        bounds: &[Vec<String>],
         values: &[TExpr],
     ) -> Option<usize> {
         let sigs = self.sigs;
@@ -460,7 +528,30 @@ impl<'a> FnCx<'a> {
                 score += 1;
             }
         }
-        Some(score)
+        if bounds.iter().all(Vec::is_empty) {
+            return Some(score * BOUND_WEIGHT);
+        }
+        let held: Vec<Vec<String>> = bounds
+            .iter()
+            .enumerate()
+            .map(
+                |(index, required)| match bound.get(index).copied().flatten() {
+                    Some(_) => required.clone(),
+                    None => Vec::new(),
+                },
+            )
+            .collect();
+        let types: Vec<Ty> = (0..bounds.len())
+            .map(|index| bound.get(index).copied().flatten().unwrap_or(Ty::Void))
+            .collect();
+        if sigs
+            .unsatisfied_bound(&held, &types, &self.bounds, &self.extra_bounds)
+            .is_some()
+        {
+            return None;
+        }
+        let depth: usize = held.iter().map(|bound| sigs.bound_depth(bound)).sum();
+        Some(score * BOUND_WEIGHT + depth.min(BOUND_WEIGHT - 1))
     }
 
     pub(super) fn expect_label(&self, line: u32, arg: &Arg, label: Option<&str>) -> CResult<()> {
