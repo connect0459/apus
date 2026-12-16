@@ -69,6 +69,20 @@ impl<'a> FnCx<'a> {
             .ok_or_else(|| CheckError::at(line, format!("cannot find '{name}' in scope")))
     }
 
+    pub(super) fn lookup_unshadowed(&self, name: &str, line: u32) -> CResult<Binding> {
+        let binding = self.lookup(name, line)?;
+        let is_global = self.scopes[1..]
+            .iter()
+            .all(|scope| !scope.contains_key(name));
+        if is_global && self.implicit_member(line, name).is_some() {
+            return Err(CheckError::at(
+                line,
+                format!("cannot find '{name}' in scope"),
+            ));
+        }
+        Ok(binding)
+    }
+
     pub(super) fn declare_global(&mut self, name: &str, ty: Ty, mutable: bool) -> CResult<LocalId> {
         let local = LocalId::new(self.locals.len());
         self.locals.push(ty);

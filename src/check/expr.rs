@@ -153,7 +153,7 @@ impl<'a> FnCx<'a> {
                 "a string literal cannot contain a NUL character",
             )),
             ExprKind::Str(text) => Ok(TExpr::Str(text.clone())),
-            ExprKind::Ident(name) => match self.lookup(name, line) {
+            ExprKind::Ident(name) => match self.lookup_unshadowed(name, line) {
                 Ok(binding) => Ok(TExpr::Local(binding.local, binding.ty)),
                 Err(error) => match self.implicit_member(line, name) {
                     None if let Some(read) = self.implicit_computed_read(line, name)? => Ok(read),

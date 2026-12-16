@@ -173,7 +173,7 @@ impl<'a> FnCx<'a> {
         name: &str,
         update: &Update,
     ) -> CResult<TStmt> {
-        let binding = match self.lookup(name, line) {
+        let binding = match self.lookup_unshadowed(name, line) {
             Ok(binding) => binding,
             Err(error) => {
                 return match self.implicit_member(line, name) {
@@ -536,7 +536,7 @@ impl<'a> FnCx<'a> {
 
     pub(super) fn assignable_path(&mut self, line: u32, expr: &Expr) -> CResult<AssignPath> {
         match expr.kind() {
-            ExprKind::Ident(name) => match self.lookup(name, line) {
+            ExprKind::Ident(name) => match self.lookup_unshadowed(name, line) {
                 Ok(binding) => Ok(AssignPath {
                     value: TExpr::Local(binding.local, binding.ty),
                     root: name.clone(),

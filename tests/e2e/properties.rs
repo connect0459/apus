@@ -551,3 +551,13 @@ fn a_static_computed_property_is_reached_through_a_subclass() {
         "2\n14\n"
     );
 }
+
+#[test]
+fn a_member_of_the_enclosing_type_shadows_a_top_level_constant_of_the_same_name() {
+    assert_eq!(
+        run(
+            "struct S {\n  var x: Int\n  init() {\n    x = 1\n  }\n  mutating func bump() {\n    x += 2\n  }\n  func read() -> Int {\n    return x\n  }\n}\nlet x = 100\nvar s = S()\ns.bump()\nprint(s.read())\nprint(x)"
+        ),
+        "3\n100\n"
+    );
+}
