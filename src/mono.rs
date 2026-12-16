@@ -315,7 +315,7 @@ impl<'a> Instantiator<'a> {
             )]));
         }
         if conformers.is_empty() {
-            return Err(format!("no type conforms to the protocol '{protocol}'"));
+            return Ok(Dispatched::Chain(Vec::new()));
         }
         let tag = |ty: Ty| match ty {
             Ty::Class(id) => i64::try_from(id.index()).unwrap_or(i64::MAX),

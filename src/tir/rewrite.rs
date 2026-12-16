@@ -249,7 +249,12 @@ impl<E> Rewriter<'_, E> {
             },
             Some(Dispatched::Chain(mut cases)) => {
                 let Some((_, last)) = cases.pop() else {
-                    return Ok(keep(args));
+                    return Ok(TExpr::Then {
+                        value: Box::new(TExpr::Zero(ret)),
+                        after: vec![TStmt::Fatal(format!(
+                            "no type conforms to the protocol '{protocol}'\n"
+                        ))],
+                    });
                 };
                 let mut renamed = Vec::with_capacity(cases.len());
                 for (tag, callee) in cases {

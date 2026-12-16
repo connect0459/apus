@@ -164,7 +164,12 @@ impl Emitter<'_, '_> {
                     Some(result) => Some(self.detach(result, value.ty())?),
                     None => None,
                 };
-                self.stmts(after)?;
+                if self.stmts(after)? {
+                    let unreachable = self.builder.create_block();
+                    self.builder.switch_to_block(unreachable);
+                    self.builder.seal_block(unreachable);
+                    return self.expr(value);
+                }
                 return Ok(result);
             }
             TExpr::Witness { .. } | TExpr::Dispatch { .. } => {

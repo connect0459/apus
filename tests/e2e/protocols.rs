@@ -399,9 +399,13 @@ fn a_protocol_value_does_not_satisfy_a_constraint_yet() {
 }
 
 #[test]
-fn calling_a_requirement_of_a_protocol_nobody_conforms_to_is_rejected() {
-    let source = "protocol P {\n  func a() -> Int\n}\nfunc f(_ x: P) -> Int { return x.a() }\nfunc main() { }";
-    assert!(build_error(source).contains("conform"));
+fn calling_a_requirement_of_a_protocol_nobody_conforms_to_builds_because_no_value_can_reach_it() {
+    assert_eq!(
+        run(
+            "protocol P {\n  func a() -> Int\n}\nfunc f(_ x: P) -> Int { return x.a() }\nfunc main() {\n  print(\"built\")\n}"
+        ),
+        "built\n"
+    );
 }
 
 #[test]
@@ -1048,4 +1052,14 @@ fn a_requirement_with_type_parameters_rejects_an_argument_that_breaks_its_bound(
 fn a_protocol_with_a_generic_requirement_cannot_be_used_as_a_value() {
     let source = "protocol P {\n  func f<U>(_ u: U) -> Int\n}\nstruct S: P {\n  func f<U>(_ u: U) -> Int { return 1 }\n}\nfunc main() {\n  let p: P = S()\n}";
     assert!(!build_error(source).is_empty());
+}
+
+#[test]
+fn a_protocol_with_no_conformer_can_be_declared_used_through_an_optional_and_left_unread() {
+    assert_eq!(
+        run(
+            "protocol Holder {\n  var items: [Int] { get set }\n  func size() -> Int\n}\nvar slot: Holder? = nil\nfunc probe() -> Int? {\n  let first = slot?.items[0]\n  return first\n}\nfunc measure() -> Int {\n  return slot?.size() ?? -1\n}\nprint(probe() == nil)\nprint(measure())"
+        ),
+        "true\n-1\n"
+    );
 }
