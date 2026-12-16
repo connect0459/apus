@@ -154,6 +154,19 @@ impl<'a> FnCx<'a> {
             )),
             ExprKind::Str(text) => Ok(TExpr::Str(text.clone())),
             ExprKind::Ident(name) => match self.lookup_unshadowed(name, line) {
+                Ok(binding)
+                    if self
+                        .local_params
+                        .get(&binding.local)
+                        .is_some_and(|params| params.iter().any(ParamSig::is_inout)) =>
+                {
+                    Err(CheckError::at(
+                        line,
+                        format!(
+                            "the local function '{name}' has an inout parameter and can only be called"
+                        ),
+                    ))
+                }
                 Ok(binding) => Ok(TExpr::Local(binding.local, binding.ty)),
                 Err(error) => match self.implicit_member(line, name) {
                     None if let Some(read) = self.implicit_computed_read(line, name)? => Ok(read),

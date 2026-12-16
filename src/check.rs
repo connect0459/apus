@@ -110,7 +110,7 @@ pub fn check_func(func: &FuncDecl, sigs: &Signatures) -> CResult<TFunc> {
         captured: Vec::new(),
         unowned: Vec::new(),
         environment: Vec::new(),
-        labels: HashMap::new(),
+        local_params: HashMap::new(),
         hoisted: Vec::new(),
         templates: Vec::new(),
         globals: Vec::new(),
@@ -423,7 +423,7 @@ struct AssignPath {
 
 const LAZY_SEQUENCE: &str = "LazySequence";
 
-type LocalSignature = (Vec<(String, Ty)>, Vec<Option<String>>, Ty);
+type LocalSignature = (Vec<(String, Ty)>, Vec<ParamSig>, Ty);
 
 #[derive(Clone, Copy)]
 struct Binding {
@@ -455,7 +455,7 @@ struct FnCx<'a> {
     captured: Vec<LocalId>,
     unowned: Vec<LocalId>,
     environment: Vec<(LocalId, usize, EnvKind)>,
-    labels: HashMap<LocalId, Vec<Option<String>>>,
+    local_params: HashMap<LocalId, Vec<ParamSig>>,
     hoisted: Vec<LocalId>,
     templates: Vec<(String, Rc<FuncDecl>)>,
     globals: Vec<(LocalId, String)>,

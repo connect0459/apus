@@ -25,7 +25,7 @@ impl<'a> FnCx<'a> {
             captured: Vec::new(),
             unowned: Vec::new(),
             environment: Vec::new(),
-            labels: HashMap::new(),
+            local_params: HashMap::new(),
             hoisted: Vec::new(),
             templates: self.templates.clone(),
             globals: Vec::new(),
@@ -71,16 +71,21 @@ impl<'a> FnCx<'a> {
         names: &[String],
         parameters: &[(String, Ty)],
         ret: Ty,
-        self_name: Option<(&str, Ty)>,
+        self_name: Option<(&str, Ty, &[ParamSig])>,
         listed: &[ListedCapture],
+        inout: &[bool],
         body: impl FnOnce(&mut FnCx<'a>) -> CResult<Vec<TStmt>>,
     ) -> CResult<TExpr> {
         let sigs = self.sigs;
         let name = self.next_closure_name();
         let mut cx = self.child(name.clone(), ret);
         cx.declare(line, "$env", Ty::Int, false)?;
-        for (param, ty) in parameters {
-            cx.declare(line, param, *ty, false)?;
+        for (index, (param, ty)) in parameters.iter().enumerate() {
+            let held = inout.get(index).copied().unwrap_or(false);
+            let local = cx.declare(line, param, *ty, held)?;
+            if held {
+                cx.inout_params.push(local);
+            }
         }
         let mut candidates: Vec<String> = names.to_vec();
         self.extend_with_template_names(&mut candidates);
@@ -143,7 +148,7 @@ impl<'a> FnCx<'a> {
             {
                 continue;
             }
-            if self_name.is_some_and(|(own, _)| own == candidate) {
+            if self_name.is_some_and(|(own, _, _)| own == candidate) {
                 continue;
             }
             let Ok(outer) = self.lookup(candidate, line) else {
@@ -169,6 +174,9 @@ impl<'a> FnCx<'a> {
             let kind = inherited.unwrap_or(EnvKind::Strong);
             let mutable = outer.mutable && kind == EnvKind::Strong;
             let inner = cx.declare(line, candidate, outer.ty, mutable)?;
+            if let Some(params) = self.local_params.get(&outer.local) {
+                cx.local_params.insert(inner, params.clone());
+            }
             cx.environment.push((inner, captures.len(), kind));
             if inherited.is_none() && !self.captured.contains(&outer.local) {
                 self.captured.push(outer.local);
@@ -176,8 +184,9 @@ impl<'a> FnCx<'a> {
             captures.push(TExpr::Capture(outer.local, outer.ty));
         }
         let mut prologue = Vec::new();
-        if let Some((own, ty)) = self_name {
+        if let Some((own, ty, params)) = self_name {
             let local = cx.declare(line, own, ty, false)?;
+            cx.local_params.insert(local, params.to_vec());
             prologue.push(TStmt::Let {
                 local,
                 init: TExpr::Local(LocalId::new(0), ty),
@@ -185,7 +194,17 @@ impl<'a> FnCx<'a> {
         }
         let mut statements = body(&mut cx)?;
         statements.splice(0..0, prologue);
-        let param_types: Vec<Ty> = parameters.iter().map(|(_, ty)| *ty).collect();
+        let param_types: Vec<Ty> = parameters
+            .iter()
+            .enumerate()
+            .map(|(index, (_, ty))| {
+                if inout.get(index).copied().unwrap_or(false) {
+                    sigs.cell_of(*ty)
+                } else {
+                    *ty
+                }
+            })
+            .collect();
         let typed = TFunc::new(
             name.clone(),
             1 + parameters.len(),
@@ -199,7 +218,7 @@ impl<'a> FnCx<'a> {
             &cx.unowned,
             &cx.environment,
             &cx.globals,
-            &[],
+            &cx.inout_params,
             sigs,
         );
         sigs.register_closure(name.clone(), Rc::new(lowered));
@@ -418,50 +437,59 @@ impl<'a> FnCx<'a> {
         };
         let ret = annotated.unwrap_or(Ty::Void);
         let listed = self.capture_list(line, closure)?;
-        let lifted = self.lift(line, &names, &parameters, ret, None, &listed, move |cx| {
-            let mut body: Vec<TStmt> = Vec::new();
-            if annotated.is_none() {
-                if let Some(expr) = single {
-                    let value = match cx.expr(expr) {
-                        Ok(value) => value,
-                        Err(error) if error.message().contains("does not produce a value") => {
-                            body.push(cx.expr_stmt(expr)?);
-                            return Ok(body);
+        let lifted = self.lift(
+            line,
+            &names,
+            &parameters,
+            ret,
+            None,
+            &listed,
+            &[],
+            move |cx| {
+                let mut body: Vec<TStmt> = Vec::new();
+                if annotated.is_none() {
+                    if let Some(expr) = single {
+                        let value = match cx.expr(expr) {
+                            Ok(value) => value,
+                            Err(error) if error.message().contains("does not produce a value") => {
+                                body.push(cx.expr_stmt(expr)?);
+                                return Ok(body);
+                            }
+                            Err(error) => return Err(error),
+                        };
+                        if value.ty() == Ty::Void {
+                            body.push(TStmt::Eval(value));
+                        } else {
+                            cx.ret = value.ty();
+                            body.push(TStmt::Return(Some(value)));
                         }
-                        Err(error) => return Err(error),
-                    };
-                    if value.ty() == Ty::Void {
-                        body.push(TStmt::Eval(value));
-                    } else {
-                        cx.ret = value.ty();
+                    }
+                    return Ok(body);
+                }
+                let returns_value = ret != Ty::Void;
+                let last_is_value = returns_value
+                    && matches!(statements.last().map(Stmt::kind), Some(StmtKind::Expr(_)));
+                if last_is_value {
+                    let (init, last) = statements.split_at(statements.len() - 1);
+                    body = cx.block(init)?;
+                    if let Some(StmtKind::Expr(expr)) = last.first().map(Stmt::kind) {
+                        cx.expected = Some(ret);
+                        let value = cx.value(expr)?;
+                        let value = cx.coerce(line, ret, value)?;
                         body.push(TStmt::Return(Some(value)));
                     }
+                } else {
+                    body = cx.block(statements)?;
+                    if returns_value && !always_returns(statements) {
+                        return Err(CheckError::at(
+                            line,
+                            "this closure must return a value on every path",
+                        ));
+                    }
                 }
-                return Ok(body);
-            }
-            let returns_value = ret != Ty::Void;
-            let last_is_value = returns_value
-                && matches!(statements.last().map(Stmt::kind), Some(StmtKind::Expr(_)));
-            if last_is_value {
-                let (init, last) = statements.split_at(statements.len() - 1);
-                body = cx.block(init)?;
-                if let Some(StmtKind::Expr(expr)) = last.first().map(Stmt::kind) {
-                    cx.expected = Some(ret);
-                    let value = cx.value(expr)?;
-                    let value = cx.coerce(line, ret, value)?;
-                    body.push(TStmt::Return(Some(value)));
-                }
-            } else {
-                body = cx.block(statements)?;
-                if returns_value && !always_returns(statements) {
-                    return Err(CheckError::at(
-                        line,
-                        "this closure must return a value on every path",
-                    ));
-                }
-            }
-            Ok(body)
-        });
+                Ok(body)
+            },
+        );
         lifted.map_err(|error| {
             if inferred_void && error.message().contains("does not return a value") {
                 CheckError::at(
@@ -502,6 +530,7 @@ impl<'a> FnCx<'a> {
             accumulator,
             None,
             &listed,
+            &[],
             move |cx| {
                 let copy = LocalId::new(cx.locals.len());
                 cx.locals.push(accumulator);
@@ -526,20 +555,47 @@ impl<'a> FnCx<'a> {
         )
     }
 
+    pub(super) fn local_func_ty(
+        &self,
+        parameters: &[(String, Ty)],
+        params: &[ParamSig],
+        ret: Ty,
+    ) -> Ty {
+        let sigs = self.sigs;
+        let held = parameters
+            .iter()
+            .zip(params)
+            .map(|((_, ty), param)| {
+                if param.is_inout() {
+                    sigs.cell_of(*ty)
+                } else {
+                    *ty
+                }
+            })
+            .collect();
+        sigs.func_ty(held, ret)
+    }
+
     pub(super) fn local_signature(&self, line: u32, func: &FuncDecl) -> CResult<LocalSignature> {
         let sigs = self.sigs;
         let mut parameters = Vec::new();
         let mut labels = Vec::new();
         for param in func.params() {
-            if param.is_inout() || param.is_variadic() {
-                return Err(CheckError::at(
-                    line,
-                    "a local function cannot have an inout or a variadic parameter yet",
-                ));
-            }
-            let ty = sigs.resolve_type(param.ty(), &self.scope, line)?;
+            let element = sigs.resolve_type(param.ty(), &self.scope, line)?;
+            let ty = if param.is_variadic() {
+                sigs.array_of(element, line)?
+            } else {
+                element
+            };
             parameters.push((param.name().to_string(), ty));
-            labels.push(param.label().map(str::to_string));
+            let mut sig = ParamSig::new(param.label().map(str::to_string), ty);
+            if param.is_inout() {
+                sig = sig.as_inout();
+            }
+            if param.is_variadic() {
+                sig = sig.as_variadic();
+            }
+            labels.push(sig);
         }
         let ret = match func.ret() {
             Some(tr) if tr.name() == "Void" && tr.args().is_empty() => Ty::Void,
@@ -553,8 +609,8 @@ impl<'a> FnCx<'a> {
         if !func.generics().is_empty() {
             return Ok(TStmt::Block(Vec::new()));
         }
-        let (parameters, labels, ret) = self.local_signature(line, func)?;
-        let (closure, own_ty) = self.lift_local_function(line, func, &parameters, ret)?;
+        let (parameters, params, ret) = self.local_signature(line, func)?;
+        let (closure, own_ty) = self.lift_local_function(line, func, &parameters, &params, ret)?;
         let hoisted = self
             .scopes
             .last()
@@ -568,7 +624,7 @@ impl<'a> FnCx<'a> {
             });
         }
         let local = self.declare(line, func.name(), own_ty, false)?;
-        self.labels.insert(local, labels);
+        self.local_params.insert(local, params);
         Ok(TStmt::Let {
             local,
             init: closure,
@@ -580,10 +636,12 @@ impl<'a> FnCx<'a> {
         line: u32,
         func: &FuncDecl,
         parameters: &[(String, Ty)],
+        params: &[ParamSig],
         ret: Ty,
     ) -> CResult<(TExpr, Ty)> {
-        let sigs = self.sigs;
-        let own_ty = sigs.func_ty(parameters.iter().map(|(_, ty)| *ty).collect(), ret);
+        let own_ty = self.local_func_ty(parameters, params, ret);
+        let inout: Vec<bool> = params.iter().map(ParamSig::is_inout).collect();
+        let inout = &inout[..];
         let names = crate::free::names_in(func.body());
         let body = func.body();
         let closure = self.lift(
@@ -591,8 +649,9 @@ impl<'a> FnCx<'a> {
             &names,
             parameters,
             ret,
-            Some((func.name(), own_ty)),
+            Some((func.name(), own_ty, params)),
             &[],
+            inout,
             |cx| {
                 let statements = cx.block(body)?;
                 if ret != Ty::Void && !always_returns(body) {
@@ -635,6 +694,16 @@ impl<'a> FnCx<'a> {
     ) -> CResult<TExpr> {
         let sigs = self.sigs;
         let name = func.name().to_string();
+        if func
+            .params()
+            .iter()
+            .any(|p| p.is_inout() || p.is_variadic())
+        {
+            return Err(CheckError::at(
+                line,
+                "a generic local function cannot have an inout or a variadic parameter yet",
+            ));
+        }
         let outer: Vec<String> = {
             let mut found: Vec<(usize, String)> = self
                 .scope
@@ -725,12 +794,12 @@ impl<'a> FnCx<'a> {
         func: &FuncDecl,
         checked: Vec<TExpr>,
     ) -> CResult<TExpr> {
-        let (parameters, _, ret) = self.local_signature(line, func)?;
+        let (parameters, params, ret) = self.local_signature(line, func)?;
         let mut args = Vec::with_capacity(checked.len());
         for ((_, wanted), value) in parameters.iter().zip(checked) {
             args.push(self.coerce(line, *wanted, value)?);
         }
-        let (closure, _) = self.lift_local_function(line, func, &parameters, ret)?;
+        let (closure, _) = self.lift_local_function(line, func, &parameters, &params, ret)?;
         Ok(TExpr::CallValue {
             params: parameters.iter().map(|(_, ty)| *ty).collect(),
             func: Box::new(closure),
@@ -746,9 +815,9 @@ impl<'a> FnCx<'a> {
         binding: Binding,
         args: &[Arg],
     ) -> CResult<TExpr> {
-        let labels = self.labels.get(&binding.local).cloned();
+        let params = self.local_params.get(&binding.local).cloned();
         let target = TExpr::Local(binding.local, binding.ty);
-        self.apply_value(line, callee, target, labels, args)
+        self.apply_value(line, callee, target, params, args)
     }
 
     pub(super) fn apply_value(
@@ -756,7 +825,7 @@ impl<'a> FnCx<'a> {
         line: u32,
         callee: &str,
         target: TExpr,
-        labels: Option<Vec<Option<String>>>,
+        declared: Option<Vec<ParamSig>>,
         args: &[Arg],
     ) -> CResult<TExpr> {
         let sigs = self.sigs;
@@ -766,6 +835,11 @@ impl<'a> FnCx<'a> {
                 format!("{} is not a function", self.name_of(target.ty())),
             ));
         };
+        let completed = match &declared {
+            Some(declared) => complete_arguments(declared, args),
+            None => std::borrow::Cow::Borrowed(args),
+        };
+        let args = &completed[..];
         if args.len() != params.len() {
             return Err(CheckError::at(
                 line,
@@ -778,11 +852,15 @@ impl<'a> FnCx<'a> {
         }
         let mut checked = Vec::with_capacity(args.len());
         for (index, (arg, param)) in args.iter().zip(&params).enumerate() {
-            let wanted = labels
-                .as_ref()
-                .and_then(|l| l.get(index).cloned())
-                .unwrap_or(None);
-            self.expect_label(line, arg, wanted.as_deref())?;
+            let known = declared.as_ref().and_then(|d| d.get(index));
+            let wanted = known.and_then(|p| p.label());
+            self.expect_label(line, arg, wanted)?;
+            if known.is_some_and(ParamSig::is_inout) {
+                let value = self.inout_argument(line, arg.value())?;
+                self.expect(line, *param, value.ty())?;
+                checked.push(value);
+                continue;
+            }
             self.expected = Some(*param);
             let value = self.value(arg.value())?;
             checked.push(self.coerce(line, *param, value)?);

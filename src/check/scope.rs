@@ -214,12 +214,10 @@ impl<'a> FnCx<'a> {
         }
         for (index, func) in &hoisted {
             let line = stmts[*index].line();
-            let (parameters, labels, ret) = self.local_signature(line, func)?;
-            let ty = self
-                .sigs
-                .func_ty(parameters.iter().map(|(_, ty)| *ty).collect(), ret);
+            let (parameters, params, ret) = self.local_signature(line, func)?;
+            let ty = self.local_func_ty(&parameters, &params, ret);
             let local = self.declare(line, func.name(), ty, false)?;
-            self.labels.insert(local, labels);
+            self.local_params.insert(local, params);
             checked.push(TStmt::Let {
                 local,
                 init: TExpr::Zero(ty),

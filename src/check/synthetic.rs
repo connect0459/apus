@@ -24,7 +24,7 @@ pub(super) fn synthetic_cx<'a>(sigs: &'a Signatures, name: &str, ret: Ty) -> FnC
         captured: Vec::new(),
         unowned: Vec::new(),
         environment: Vec::new(),
-        labels: HashMap::new(),
+        local_params: HashMap::new(),
         hoisted: Vec::new(),
         templates: Vec::new(),
         globals: Vec::new(),

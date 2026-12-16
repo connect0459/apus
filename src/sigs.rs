@@ -316,6 +316,11 @@ impl ParamSig {
         self
     }
 
+    pub fn as_variadic(mut self) -> Self {
+        self.variadic = true;
+        self
+    }
+
     pub fn is_variadic(&self) -> bool {
         self.variadic
     }

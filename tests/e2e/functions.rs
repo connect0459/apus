@@ -95,8 +95,16 @@ fn inout_arguments_and_parameters_are_checked() {
             "inout parameter",
         ),
         (
-            "func main() {\n  func g(_ x: inout Int) {\n  }\n}",
-            "local function",
+            "func main() {\n  func g(_ x: inout Int) {\n  }\n  let h = g\n}",
+            "can only be called",
+        ),
+        (
+            "func main() {\n  func g(_ x: inout Int) {\n  }\n  var a = 1\n  g(a)\n}",
+            "inout",
+        ),
+        (
+            "func main() {\n  func g<T>(_ x: inout T) {\n  }\n  var a = 1\n  g(&a)\n}",
+            "generic local function",
         ),
     ] {
         assert!(build_error(source).contains(message), "{source}");
@@ -203,10 +211,6 @@ fn variadic_parameters_are_checked() {
             "expected Int",
         ),
         (
-            "func main() {\n  func g(_ xs: Int...) {\n  }\n}",
-            "local function",
-        ),
-        (
             "protocol P {\n  func f(_ xs: Int...)\n}\nfunc main() {\n}",
             "variadic",
         ),
@@ -258,4 +262,44 @@ fn the_function_literal_in_a_closure_or_a_property_names_the_enclosing_declarati
 #[test]
 fn the_function_literal_at_the_top_level_is_main() {
     assert_eq!(run("print(#function)"), "main\n");
+}
+
+#[test]
+fn a_local_function_may_change_a_variable_through_an_inout_parameter() {
+    assert_eq!(
+        run(
+            "func main() {\n  var total = 1\n  var names = [\"a\"]\n  func bump(_ x: inout Int, by n: Int) {\n    x += n\n  }\n  func add(_ list: inout [String], _ s: String) {\n    list.append(s)\n  }\n  bump(&total, by: 4)\n  bump(&total, by: 5)\n  add(&names, \"b\")\n  print(total)\n  print(names.count)\n}"
+        ),
+        "10\n2\n"
+    );
+}
+
+#[test]
+fn a_local_function_with_an_inout_parameter_may_be_declared_after_its_caller_in_the_scope() {
+    assert_eq!(
+        run(
+            "func main() {\n  var n = 0\n  func first() {\n    step(&n)\n  }\n  func step(_ x: inout Int) {\n    x += 3\n  }\n  first()\n  first()\n  print(n)\n}"
+        ),
+        "6\n"
+    );
+}
+
+#[test]
+fn a_local_function_may_take_variadic_parameters() {
+    assert_eq!(
+        run(
+            "func main() {\n  func sum(_ xs: Int...) -> Int {\n    var t = 0\n    for x in xs {\n      t += x\n    }\n    return t\n  }\n  func tag(_ label: String, _ xs: Int...) -> String {\n    return label + String(xs.count)\n  }\n  print(sum())\n  print(sum(1, 2, 3))\n  print(tag(\"n\", 4, 5))\n}"
+        ),
+        "0\n6\nn2\n"
+    );
+}
+
+#[test]
+fn a_local_function_that_calls_itself_may_change_an_inout_parameter() {
+    assert_eq!(
+        run(
+            "func main() {\n  var n = 0\n  func count(_ x: inout Int, _ limit: Int) {\n    if x < limit {\n      x += 1\n      count(&x, limit)\n    }\n  }\n  count(&n, 5)\n  print(n)\n}"
+        ),
+        "5\n"
+    );
 }
