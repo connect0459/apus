@@ -111,3 +111,23 @@ fn a_type_alias_declared_in_a_type_names_its_target_in_the_members_of_that_type(
         "14\n5\ns\n"
     );
 }
+
+#[test]
+fn an_associated_type_of_a_concrete_type_is_named_through_the_type() {
+    assert_eq!(
+        run(
+            "protocol Source {\n  associatedtype Item\n}\nstruct Cell {\n  var v = 1\n}\nstruct Shelf: Source {\n  typealias Item = Cell\n}\nstruct Pair<T>: Source {\n  typealias Item = [T]\n  var items: Item\n}\nlet c: Shelf.Item = Cell(v: 4)\nlet p = Pair<Int>(items: [1, 2])\nlet q: Pair<Int>.Item = p.items\nprint(c.v)\nprint(q.count)\nprint(Shelf.Item.self)"
+        ),
+        "4\n2\nCell\n"
+    );
+}
+
+#[test]
+fn an_associated_type_of_a_concrete_type_can_construct_a_value() {
+    assert_eq!(
+        run(
+            "protocol Source {\n  associatedtype Item\n}\nstruct Cell {\n  var v = 7\n}\nstruct Shelf: Source {\n  typealias Item = Cell\n}\nprint(Shelf.Item().v)\nprint(Shelf.Item(v: 2).v)"
+        ),
+        "7\n2\n"
+    );
+}

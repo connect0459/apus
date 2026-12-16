@@ -176,6 +176,47 @@ impl<'a> FnCx<'a> {
         Ok((values, type_args[1..].to_vec(), ret))
     }
 
+    fn class_bound_init(
+        &mut self,
+        line: u32,
+        ty: Ty,
+        bound: &[String],
+        args: &[Arg],
+    ) -> CResult<Option<TExpr>> {
+        let sigs = self.sigs;
+        for class in bound.iter().filter(|name| sigs.class_named(name).is_some()) {
+            let prefix = format!("{class}.");
+            let found = sigs.initializers(class).iter().find(|init| {
+                sigs.func(init).is_some_and(|sig| {
+                    sig.params().len() == args.len()
+                        && sig
+                            .params()
+                            .iter()
+                            .zip(args)
+                            .all(|(param, arg)| arg.fits(param.label()))
+                })
+            });
+            let Some((init, sig)) = found.and_then(|init| Some((init, sigs.func(init)?))) else {
+                continue;
+            };
+            let mut checked = Vec::with_capacity(args.len());
+            for (arg, param) in args.iter().zip(sig.params()) {
+                self.expected = Some(param.ty());
+                let value = self.value(arg.value())?;
+                checked.push(self.coerce(line, param.ty(), value)?);
+            }
+            return Ok(Some(TExpr::Witness {
+                protocol: class.clone(),
+                method: init.strip_prefix(&prefix).unwrap_or(init).to_string(),
+                self_ty: ty,
+                method_args: Vec::new(),
+                args: checked,
+                ret: ty,
+            }));
+        }
+        Ok(None)
+    }
+
     pub(super) fn param_init(&mut self, line: u32, ty: Ty, args: &[Arg]) -> CResult<TExpr> {
         let sigs = self.sigs;
         let bound = self.bound_of(ty);
@@ -187,6 +228,9 @@ impl<'a> FnCx<'a> {
                     .all(|(param, arg)| arg.fits(param.label()))
         });
         let Some((protocol, requirement)) = found else {
+            if let Some(built) = self.class_bound_init(line, ty, &bound, args)? {
+                return Ok(built);
+            }
             return Err(CheckError::at(
                 line,
                 format!(

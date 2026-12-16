@@ -273,3 +273,13 @@ fn a_method_declared_twice_with_the_same_where_clause_is_still_a_duplicate() {
     let source = "struct Box<T> {\n  func f() where T == Int { }\n  func f() where T == Int { }\n}\nfunc main() { }";
     assert!(build_error(source).contains("duplicate"));
 }
+
+#[test]
+fn a_type_parameter_bounded_by_a_class_is_built_with_a_required_initializer_of_that_class() {
+    assert_eq!(
+        run(
+            "class Base {\n  var v = 0\n  required init() {}\n  init(start: Int) {\n    v = start\n  }\n  func map() {\n    v = 1\n  }\n}\nclass D1: Base {\n  required init() {\n    super.init()\n  }\n  override func map() {\n    v = 2\n  }\n}\nfunc parse<T: Base>() -> T {\n  let inst = T()\n  inst.map()\n  return inst\n}\nfunc parseFrom<T: Base>(_ n: Int) -> T {\n  return T(start: n)\n}\nlet a: D1 = parse()\nlet b: Base = parse()\nprint(a.v)\nprint(b.v)\nlet c: Base = parseFrom(7)\nprint(c.v)"
+        ),
+        "2\n1\n7\n"
+    );
+}

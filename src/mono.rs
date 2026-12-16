@@ -103,6 +103,11 @@ fn resolve_witness_of(
             let initializer = sigs
                 .protocol_requirement(protocol, method)
                 .and_then(|requirement| sigs.matching_initializer(self_ty, requirement))
+                .or_else(|| {
+                    let owner = sigs.owner_name(self_ty)?;
+                    let own = format!("{owner}.{method}");
+                    sigs.func(&own).map(|_| own)
+                })
                 .ok_or_else(|| format!("type '{name}' has no initializer '{method}'"))?;
             Ok(Witnessed::Call {
                 callee: initializer,

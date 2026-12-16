@@ -129,6 +129,10 @@ impl Signatures {
 
     pub fn assoc_binding(&self, ty: Ty, id: usize) -> Option<Ty> {
         let (_, name) = self.assoc_types.get(id)?;
+        self.member_type(ty, name)
+    }
+
+    pub fn member_type(&self, ty: Ty, name: &str) -> Option<Ty> {
         if ty == Ty::Str
             && let Some((_, _, alias)) = self
                 .builtin_aliases
@@ -375,13 +379,9 @@ pub(super) fn inferred_aliases(
                     })
             });
             let binding = binding.or_else(|| {
-                protocol.associated_default(item).map(|default| {
-                    if default.name() == "Self" && default.args().is_empty() {
-                        TypeRef::new(owner.to_string(), Vec::new())
-                    } else {
-                        default.clone()
-                    }
-                })
+                protocol
+                    .associated_default(item)
+                    .map(|default| replacing_self(default, owner))
             });
             if let Some(binding) = binding {
                 found.push((item.clone(), with_own_parameters(&binding, owner, generics)));
@@ -389,6 +389,18 @@ pub(super) fn inferred_aliases(
         }
     }
     found
+}
+
+fn replacing_self(ty: &TypeRef, owner: &str) -> TypeRef {
+    if ty.name() == "Self" && ty.args().is_empty() {
+        return TypeRef::new(owner.to_string(), Vec::new());
+    }
+    let args = ty
+        .args()
+        .iter()
+        .map(|arg| replacing_self(arg, owner))
+        .collect();
+    TypeRef::new(ty.name().to_string(), args)
 }
 
 pub(super) fn match_associated(

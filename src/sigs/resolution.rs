@@ -137,6 +137,17 @@ impl Signatures {
                 self.require_protocol(member, line)?;
             }
         }
+        if let Some((head, member)) = name.rsplit_once('.')
+            && let Ok(owner) = self.resolve_type(
+                &TypeRef::new(head.to_string(), tr.args().to_vec()),
+                scope,
+                line,
+            )
+            && !owner.is_param_like()
+            && let Some(found) = self.member_type(owner, member)
+        {
+            return Ok(found);
+        }
         Err(CheckError::at(line, format!("unknown type '{name}'")))
     }
 

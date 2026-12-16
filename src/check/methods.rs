@@ -36,6 +36,11 @@ impl<'a> FnCx<'a> {
                 written.as_deref().or(explicit),
             );
         }
+        if let Some(ty) = self.member_type_target(line, base, name)
+            && let Some(owner) = self.sigs.owner_name(ty)
+        {
+            return self.call_with(line, &owner, args, Some(ty), None);
+        }
         if let Some(ty) = self.param_static_target(line, base)
             && self
                 .sigs
@@ -485,6 +490,19 @@ impl<'a> FnCx<'a> {
             ExprKind::Member { base, name } => Some(format!("{}.{name}", self.type_path(base)?)),
             _ => None,
         }
+    }
+
+    pub(super) fn member_type_target(&self, line: u32, base: &Expr, name: &str) -> Option<Ty> {
+        let path = self.type_path(base)?;
+        let owner = self
+            .sigs
+            .resolve_type(&TypeRef::new(path, Vec::new()), &self.scope, line)
+            .ok()?;
+        if owner.is_param_like() {
+            return None;
+        }
+        let found = self.sigs.member_type(owner, name)?;
+        (found.is_struct() || found.is_class()).then_some(found)
     }
 
     pub(super) fn nested_type_of(&self, base: &Expr, name: &str) -> Option<String> {
