@@ -1063,3 +1063,61 @@ fn a_protocol_with_no_conformer_can_be_declared_used_through_an_optional_and_lef
         "true\n-1\n"
     );
 }
+
+#[test]
+fn an_overload_taking_a_specific_type_is_preferred_to_one_taking_any() {
+    assert_eq!(
+        run(
+            "struct Store {\n  var note: String\n  init(of t: Any.Type) {\n    note = \"type \" + String(describing: t)\n  }\n  init(of v: Any) {\n    note = \"value\"\n  }\n}\nfunc pick(_ v: Any) -> String { return \"any\" }\nfunc pick(_ v: Int) -> String { return \"int\" }\nprint(Store(of: Int.self).note)\nprint(Store(of: 3).note)\nprint(pick(3))\nprint(pick(\"s\"))"
+        ),
+        "type Int\nvalue\nint\nany\n"
+    );
+}
+
+#[test]
+fn numeric_is_a_constraint_that_gives_addition_subtraction_and_multiplication() {
+    assert_eq!(
+        run(
+            "func mix<T: Numeric>(_ a: T, _ b: T) -> T {\n  return a + b * a - b\n}\nfunc total<T: Numeric>(_ xs: [T], _ zero: T) -> T {\n  var t = zero\n  for x in xs {\n    t += x\n  }\n  return t\n}\nprint(mix(3, 4))\nprint(total([1, 2, 3], 0))"
+        ),
+        "11\n6\n"
+    );
+}
+
+#[test]
+fn numeric_rejects_operators_without_the_constraint_and_types_other_than_int() {
+    for (source, message) in [
+        (
+            "func f<T>(_ a: T, _ b: T) -> T {\n  return a + b\n}\nprint(f(1, 2))",
+            "Numeric",
+        ),
+        (
+            "func f<T: Numeric>(_ a: T) -> T {\n  return a\n}\nprint(f(\"s\"))",
+            "Numeric",
+        ),
+        ("struct V: Numeric {\n  var n: Int\n}\nprint(1)", "only Int"),
+        ("protocol Numeric {\n}\nprint(1)", "standard protocol"),
+    ] {
+        assert!(build_error(source).contains(message), "{source}");
+    }
+}
+
+#[test]
+fn a_numeric_value_holds_an_int_and_prints_its_type() {
+    assert_eq!(
+        run(
+            "let a: (any Numeric)? = 42\nprint(type(of: a))\nlet b: (any Numeric.Type)? = type(of: 42)\nprint(type(of: b))\nprint(a!)\nlet kind: Any.Type = b!\nprint(kind)"
+        ),
+        "Optional<Numeric>\nOptional<Numeric.Type>\n42\nInt\n"
+    );
+}
+
+#[test]
+fn an_any_value_is_printed_and_interpolated_by_the_type_it_holds() {
+    assert_eq!(
+        run(
+            "struct P {\n  var x: Int\n}\nstruct Box<T> {\n  var v: T\n}\nenum Color {\n  case red\n  case green\n}\nclass K {\n}\nlet items: [Any] = [1, \"s\", true, P(x: 2), Box(v: 3), Color.green]\nfor item in items {\n  print(\"item: \\(item)\")\n}\nlet one: Any = 42\nprint(one)\nlet k: Any = K()\nprint(k is K)"
+        ),
+        "item: 1\nitem: s\nitem: true\nitem: P(x: 2)\nitem: Box<Int>(v: 3)\nitem: green\n42\ntrue\n"
+    );
+}

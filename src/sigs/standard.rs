@@ -144,6 +144,13 @@ pub(super) fn optional_decl() -> EnumDecl {
     .with_generics(vec!["Wrapped".to_string()])
 }
 
+pub(super) fn arithmetic_requirement(name: &str) -> Requirement {
+    Requirement {
+        ret: Ty::Param(0),
+        ..operator_requirement(name)
+    }
+}
+
 pub(super) fn operator_requirement(name: &str) -> Requirement {
     let operand = ParamSig {
         label: None,
@@ -191,6 +198,17 @@ pub(super) fn standard_protocols() -> HashMap<String, ProtocolSig> {
         inherits: vec![EQUATABLE.to_string()],
         class_only: false,
     };
+    let numeric = ProtocolSig {
+        name: NUMERIC.to_string(),
+        requirements: ["+", "-", "*"]
+            .iter()
+            .map(|op| arithmetic_requirement(op))
+            .collect(),
+        associated: Vec::new(),
+        associated_bounds: Vec::new(),
+        inherits: Vec::new(),
+        class_only: false,
+    };
     let error = ProtocolSig {
         name: ERROR.to_string(),
         requirements: Vec::new(),
@@ -199,7 +217,7 @@ pub(super) fn standard_protocols() -> HashMap<String, ProtocolSig> {
         inherits: Vec::new(),
         class_only: false,
     };
-    [equatable, comparable, hashable, error]
+    [equatable, comparable, hashable, numeric, error]
         .into_iter()
         .map(|p| (p.name.clone(), p))
         .collect()

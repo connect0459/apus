@@ -290,7 +290,15 @@ impl<'a> FnCx<'a> {
                 if lhs.ty().is_param_like()
                     && matches!(
                         op,
-                        BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Gt | BinOp::Le | BinOp::Ge
+                        BinOp::Eq
+                            | BinOp::Ne
+                            | BinOp::Lt
+                            | BinOp::Gt
+                            | BinOp::Le
+                            | BinOp::Ge
+                            | BinOp::Add
+                            | BinOp::Sub
+                            | BinOp::Mul
                     )
                 {
                     let ty = lhs.ty();

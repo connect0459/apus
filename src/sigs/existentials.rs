@@ -35,7 +35,7 @@ impl Signatures {
                     && (self.has_param(r.ret())
                         || r.params().iter().any(|p| self.has_param(p.ty())))
             });
-            if standard || mentions_self {
+            if standard || (mentions_self && member != NUMERIC) {
                 return Err(CheckError::at(
                     line,
                     format!(
@@ -123,6 +123,83 @@ impl Signatures {
                 });
             }
         }
+        for ty in [Ty::Int, Ty::Bool, Ty::Str, Ty::Char] {
+            let listed = found.iter().any(
+                |conformer| matches!(conformer, Conformer::Boxed { value, .. } if *value == ty),
+            );
+            if !listed && self.conforms(ty, protocol) {
+                found.push(Conformer::Boxed {
+                    value: ty,
+                    boxed: self.box_of(ty, 0)?,
+                });
+            }
+        }
+        if protocol == ANY {
+            found.extend(self.generic_conformers()?);
+        }
         Ok(found)
+    }
+
+    fn generic_conformers(&self) -> CResult<Vec<Conformer>> {
+        let (structs, enums) = {
+            let instances = self.instances.borrow();
+            let structs: Vec<(usize, StructId)> = instances
+                .struct_origin
+                .iter()
+                .enumerate()
+                .filter_map(|(index, origin)| match origin {
+                    Origin::Struct { def, args }
+                        if !args.is_empty() && !args.iter().any(|a| self.has_param(*a)) =>
+                    {
+                        Some((*def, StructId::new(index)))
+                    }
+                    _ => None,
+                })
+                .collect();
+            let enums: Vec<(usize, EnumId)> = instances
+                .enum_origin
+                .iter()
+                .enumerate()
+                .filter(|(_, (_, args))| {
+                    !args.is_empty() && !args.iter().any(|a| self.has_param(*a))
+                })
+                .map(|(index, (def, _))| (*def, EnumId::new(index)))
+                .collect();
+            (structs, enums)
+        };
+        let mut found: Vec<(String, Conformer)> = Vec::new();
+        for (def, id) in structs {
+            let decl = &self.struct_defs[def];
+            if decl.name().starts_with('$') {
+                continue;
+            }
+            let ty = self.struct_ty(def, id);
+            let conformer = if ty.is_class() {
+                Conformer::Class(ty)
+            } else {
+                Conformer::Boxed {
+                    value: ty,
+                    boxed: self.box_of(ty, decl.line())?,
+                }
+            };
+            found.push((self.type_name(ty), conformer));
+        }
+        for (def, id) in enums {
+            let decl = &self.enum_defs[def];
+            if decl.name().starts_with('$') || decl.name() == OPTIONAL {
+                continue;
+            }
+            let ty = self.enum_ty(id);
+            found.push((
+                self.type_name(ty),
+                Conformer::Boxed {
+                    value: ty,
+                    boxed: self.box_of(ty, decl.line())?,
+                },
+            ));
+        }
+        found.sort_by(|a, b| a.0.cmp(&b.0));
+        found.dedup_by(|a, b| a.0 == b.0);
+        Ok(found.into_iter().map(|(_, conformer)| conformer).collect())
     }
 }

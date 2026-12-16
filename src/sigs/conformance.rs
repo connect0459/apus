@@ -34,6 +34,7 @@ impl Signatures {
                     })
             }
             COMPARABLE => matches!(ty, Ty::Int | Ty::Str | Ty::Char),
+            NUMERIC => ty == Ty::Int,
             HASHABLE => {
                 self.declared_conformances(ty, caller).contains(&protocol)
                     || (self.hashable(ty) && self.conforms_in(ty, EQUATABLE, caller))
@@ -368,6 +369,12 @@ impl Signatures {
                         format!(
                             "'{name}' cannot conform to 'Comparable': only Int and String are Comparable yet"
                         ),
+                    ));
+                }
+                NUMERIC => {
+                    return Err(CheckError::at(
+                        line,
+                        format!("'{name}' cannot conform to 'Numeric': only Int is Numeric yet"),
                     ));
                 }
                 EQUATABLE => self.check_equatable(ty, name, generic, line)?,

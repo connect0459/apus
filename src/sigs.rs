@@ -151,6 +151,7 @@ pub const EQUATABLE: &str = "Equatable";
 pub const SEQUENCE: &str = "Sequence";
 pub const COMPARABLE: &str = "Comparable";
 pub const HASHABLE: &str = "Hashable";
+pub const NUMERIC: &str = "Numeric";
 pub const SELF_TYPE: &str = "Self";
 pub type CResult<T> = Result<T, CheckError>;
 

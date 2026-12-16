@@ -44,7 +44,11 @@ impl Signatures {
     }
 
     pub(super) fn register_protocol_name(&mut self, decl: &ProtocolDecl) -> CResult<()> {
-        if decl.name() == EQUATABLE || decl.name() == COMPARABLE || decl.name() == HASHABLE {
+        if decl.name() == EQUATABLE
+            || decl.name() == COMPARABLE
+            || decl.name() == HASHABLE
+            || decl.name() == NUMERIC
+        {
             return Err(CheckError::at(
                 decl.line(),
                 format!(

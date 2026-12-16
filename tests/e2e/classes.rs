@@ -596,7 +596,7 @@ fn a_method_body_of_a_generic_type_is_checked_even_when_unused() {
 #[test]
 fn a_method_of_a_generic_type_cannot_use_an_operator_on_the_type_parameter() {
     let source = "struct Box<T> {\n  var value: T\n  func twice() -> T { return self.value + self.value }\n}\nfunc main() { }";
-    assert!(build_error(source).contains("expected Int"));
+    assert!(build_error(source).contains("needs the constraint 'Numeric'"));
 }
 
 #[test]
@@ -611,7 +611,7 @@ fn a_generic_method_of_a_generic_type_infers_both_groups_of_type_arguments() {
 #[test]
 fn a_generic_method_of_a_generic_type_checks_its_body_once() {
     let source = "struct Box<T> {\n  var value: T\n  func map<U>(_ x: U) -> U { return x + x }\n}\nfunc main() { }";
-    assert!(build_error(source).contains("expected Int"));
+    assert!(build_error(source).contains("needs the constraint 'Numeric'"));
 }
 
 #[test]

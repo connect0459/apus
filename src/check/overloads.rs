@@ -456,6 +456,8 @@ impl<'a> FnCx<'a> {
                 }
             } else if !self.convertible(param.ty(), found) {
                 return None;
+            } else if sigs.existential_protocol(param.ty()).as_deref() != Some(ANY) {
+                score += 1;
             }
         }
         Some(score)

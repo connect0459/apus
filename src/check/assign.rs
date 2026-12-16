@@ -659,7 +659,7 @@ impl<'a> FnCx<'a> {
     }
 
     pub(super) fn assigned_value(
-        &self,
+        &mut self,
         line: u32,
         target_ty: Ty,
         current: TExpr,
@@ -684,6 +684,9 @@ impl<'a> FnCx<'a> {
                     op: StrOp::Concat,
                     args: vec![current, rhs],
                 })
+            }
+            Some(op @ (BinOp::Add | BinOp::Sub | BinOp::Mul)) if target_ty.is_param_like() => {
+                self.parameter_operator(line, op, target_ty, current, rhs)
             }
             Some(op) => {
                 self.expect(line, Ty::Int, target_ty)?;

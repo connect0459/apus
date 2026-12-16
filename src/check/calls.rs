@@ -229,6 +229,9 @@ impl<'a> FnCx<'a> {
             BinOp::Gt => (COMPARABLE, ">"),
             BinOp::Le => (COMPARABLE, "<="),
             BinOp::Ge => (COMPARABLE, ">="),
+            BinOp::Add => (NUMERIC, "+"),
+            BinOp::Sub => (NUMERIC, "-"),
+            BinOp::Mul => (NUMERIC, "*"),
             _ => {
                 return Err(CheckError::at(
                     line,
@@ -252,7 +255,7 @@ impl<'a> FnCx<'a> {
             self_ty: ty,
             method_args: Vec::new(),
             args: vec![lhs, rhs],
-            ret: Ty::Bool,
+            ret: if protocol == NUMERIC { ty } else { Ty::Bool },
         };
         Ok(if op == BinOp::Ne {
             TExpr::Unary {

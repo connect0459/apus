@@ -11,8 +11,8 @@ use crate::check::{
     table_listing_function, table_text_function,
 };
 use crate::sigs::{
-    ARRAY_TEXT, CHARACTERS, COMPARABLE, CONTAINS, Conformer, EQUAL, EQUATABLE, HASH, JOINED, RANGE,
-    REPEATING, SHOW, SHOW_ELEMENT, SPLIT, Signatures, TABLE_TEXT, TO_SET,
+    ANY, ARRAY_TEXT, CHARACTERS, COMPARABLE, CONTAINS, Conformer, EQUAL, EQUATABLE, HASH, JOINED,
+    NUMERIC, RANGE, REPEATING, SHOW, SHOW_ELEMENT, SPLIT, Signatures, TABLE_TEXT, TO_SET,
 };
 use crate::tir::{CONFORMS_METHOD, CONFORMS_NONCLASS, Descriptor, Dispatched, TFunc, Witnessed};
 use crate::types::Ty;
@@ -69,6 +69,11 @@ fn resolve_witness_of(
             callee: EQUAL.to_string(),
             type_args: vec![self_ty],
         }),
+        (NUMERIC, op) => Ok(Witnessed::Operator(match op {
+            "+" => BinOp::Add,
+            "-" => BinOp::Sub,
+            _ => BinOp::Mul,
+        })),
         (COMPARABLE, op) => {
             let op = match op {
                 "<" => BinOp::Lt,
@@ -303,9 +308,19 @@ impl<'a> Instantiator<'a> {
         if let Some(slot) = sigs.witness_slot(protocol, Some(method)) {
             return Ok(Dispatched::Witness(slot));
         }
-        let conformers = sigs
+        let mut conformers = sigs
             .existential_conformers(protocol)
             .map_err(|e| e.message().to_string())?;
+        if protocol == ANY && (method == SHOW || method == SHOW_ELEMENT) {
+            conformers.retain(|conformer| {
+                let held = match conformer {
+                    Conformer::Class(ty) => *ty,
+                    Conformer::Boxed { value, .. } => *value,
+                };
+                matches!(held, Ty::Int | Ty::Bool | Ty::Str | Ty::Char | Ty::Enum(_))
+                    || sigs.is_declared_struct(held)
+            });
+        }
         if conformers.is_empty() && (method == SHOW || method == SHOW_ELEMENT) {
             let id = self.instance_for(method, &[Ty::Int])?;
             note_dependency(direct, id);
