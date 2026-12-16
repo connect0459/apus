@@ -482,8 +482,12 @@ impl<'a> FnCx<'a> {
             return Ok(None);
         }
         let modify_name = format!("$modify_{name}");
-        let modify = sigs.resolve_method(subject.ty(), &modify_name);
-        let setter = sigs.resolve_method(subject.ty(), &setter_name);
+        let modify = sigs
+            .resolve_method(subject.ty(), &modify_name)
+            .or_else(|| sigs.extension_method(subject.ty(), &modify_name, &self.bounds));
+        let setter = sigs
+            .resolve_method(subject.ty(), &setter_name)
+            .or_else(|| sigs.extension_method(subject.ty(), &setter_name, &self.bounds));
         if modify.is_some() && (op.is_some() || setter.is_none()) {
             if !subject.ty().is_class() && !self.is_mutable_variable(&base) {
                 return Err(CheckError::at(

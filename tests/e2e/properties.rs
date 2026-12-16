@@ -571,3 +571,13 @@ fn an_inout_argument_that_is_an_observed_property_runs_its_observers_on_write_ba
         "from 0 to 1\ngot 1\nc 0 1\ntotal 1\n3\n"
     );
 }
+
+#[test]
+fn a_computed_property_of_a_protocol_extension_is_assigned_and_changed_through_a_part() {
+    assert_eq!(
+        run(
+            "protocol Owner {\n}\nstruct Pair {\n  var x: Int\n  var y: Int\n}\nclass Box: Owner {\n  deinit {\n    print(\"gone\")\n  }\n}\nextension Owner {\n  var pair: Pair {\n    nonmutating set {\n      print(\"set \" + String(newValue.x))\n    }\n    get {\n      print(\"get\")\n      return Pair(x: 1, y: 2)\n    }\n  }\n}\nfunc run() {\n  let b = Box()\n  b.pair = Pair(x: 3, y: 4)\n  b.pair.x = 32\n  print(b.pair.y)\n}\nrun()"
+        ),
+        "set 3\nget\nset 32\nget\n2\ngone\n"
+    );
+}

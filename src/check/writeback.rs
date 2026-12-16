@@ -36,7 +36,10 @@ impl<'a> FnCx<'a> {
         };
         let sigs = self.sigs;
         let getter = format!("$get_{name}");
-        if sigs.resolve_method(subject.ty(), &getter).is_none()
+        if (sigs.resolve_method(subject.ty(), &getter).is_none()
+            && sigs
+                .extension_method(subject.ty(), &getter, &self.bounds)
+                .is_none())
             || sigs.stored_property(subject.ty(), &getter).is_some()
             || self.stores_directly(base, subject.ty(), "$get_", name)
         {
