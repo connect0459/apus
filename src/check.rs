@@ -324,14 +324,17 @@ fn complete_arguments<'a>(params: &[ParamSig], args: &'a [Arg]) -> std::borrow::
             && given.peek().is_some_and(|a| {
                 a.label().is_none() && matches!(a.value().kind(), ExprKind::Closure(_))
             });
-        let matches =
-            !closure_for_later && given.peek().is_some_and(|a| a.label() == param.label());
+        let last = position + 1 == params.len();
+        let matches = !closure_for_later
+            && given
+                .peek()
+                .is_some_and(|a| a.label() == param.label() || (a.is_trailing() && last));
         if param.is_variadic() {
             let line = given.peek().map_or(0, |a| a.value().line());
             let mut values = Vec::new();
             if matches {
                 values.extend(given.next().map(|a| a.value().clone()));
-                while let Some(more) = given.next_if(|a| a.label().is_none()) {
+                while let Some(more) = given.next_if(|a| a.label().is_none() && !a.is_trailing()) {
                     values.push(more.value().clone());
                 }
             }

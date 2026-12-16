@@ -21,7 +21,7 @@ impl<'a> FnCx<'a> {
                 && r.params()
                     .iter()
                     .zip(args)
-                    .all(|(param, arg)| param.label() == arg.label())
+                    .all(|(param, arg)| arg.fits(param.label()))
         });
         let Some((owner, requirement)) = found else {
             return Err(CheckError::at(

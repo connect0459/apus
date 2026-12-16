@@ -155,7 +155,7 @@ impl Parser<'_> {
                 self.check_depth(expr.depth())?;
             } else if self.is_punct("{") && !self.no_trailing && self.trailing_target(&expr) {
                 let closure = self.closure_expr(self.line())?;
-                let arg = Arg::new(None, closure);
+                let arg = Arg::trailing(closure);
                 expr = match expr.into_kind() {
                     ExprKind::Member { base, name } => Expr::new(
                         line,

@@ -758,3 +758,46 @@ fn identity_is_rejected_for_values_that_are_not_class_instances() {
     let source = "func main() { print(1 === 1) }";
     assert!(build_error(source).contains("class"));
 }
+
+#[test]
+fn is_known_uniquely_referenced_tells_whether_a_class_instance_has_one_owner() {
+    assert_eq!(
+        run(
+            "class Node {\n  var n = 0\n}\nstruct Holder {\n  var node: Node\n  func unique() -> Bool {\n    return isKnownUniquelyReferenced(&node)\n  }\n}\nvar a = Node()\nprint(isKnownUniquelyReferenced(&a))\nvar b = a\nprint(isKnownUniquelyReferenced(&a))\nb.n = 1\nlet h = Holder(node: Node())\nprint(h.unique())\nlet c = h\nprint(h.unique())\nprint(c.unique())"
+        ),
+        "true\nfalse\ntrue\nfalse\nfalse\n"
+    );
+}
+
+#[test]
+fn is_known_uniquely_referenced_needs_one_class_instance() {
+    for source in [
+        "var n = 1\nprint(isKnownUniquelyReferenced(&n))",
+        "class A {\n}\nlet a = A()\nprint(isKnownUniquelyReferenced(a, a))",
+    ] {
+        assert!(
+            build_error(source).contains("isKnownUniquelyReferenced"),
+            "{source}"
+        );
+    }
+}
+
+#[test]
+fn a_managed_buffer_pointer_reports_whether_its_buffer_has_one_owner() {
+    assert_eq!(
+        run(
+            "struct Store<T> {\n  typealias Storage = ManagedBuffer<Int, T>\n  var buffer: ManagedBufferPointer<Int, T>\n  init() {\n    buffer = ManagedBufferPointer(bufferClass: Storage.self, minimumCapacity: 4) { _, capacity in capacity * 10 }\n  }\n}\nvar s = Store<String>()\nprint(s.buffer.isUniqueReference())\nprint(s.buffer.header)\nprint(s.buffer.capacity)\ns.buffer.header = 7\nprint(s.buffer.header)\nlet copy = s\nprint(s.buffer.isUniqueReference())\nprint(copy.buffer.isUniqueReference())"
+        ),
+        "true\n40\n4\n7\nfalse\nfalse\n"
+    );
+}
+
+#[test]
+fn a_trailing_closure_fills_the_last_parameter_whatever_its_label() {
+    assert_eq!(
+        run(
+            "func run(base: Int, using f: (Int) -> Int) -> Int {\n  return f(base)\n}\nstruct S {\n  var v: Int\n  init(start: Int, making f: (Int) -> Int) {\n    v = f(start)\n  }\n  func apply(_ n: Int, with f: (Int) -> Int) -> Int {\n    return f(n)\n  }\n}\nprint(run(base: 1) { $0 + 1 })\nprint(S(start: 2) { $0 * 3 }.v)\nprint(S(start: 1) { $0 }.apply(5) { $0 - 1 })"
+        ),
+        "2\n6\n4\n"
+    );
+}

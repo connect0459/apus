@@ -299,11 +299,32 @@ pub enum ExprKind {
 pub struct Arg {
     label: Option<String>,
     value: Expr,
+    trailing: bool,
 }
 
 impl Arg {
     pub fn new(label: Option<String>, value: Expr) -> Self {
-        Self { label, value }
+        Self {
+            label,
+            value,
+            trailing: false,
+        }
+    }
+
+    pub fn trailing(value: Expr) -> Self {
+        Self {
+            label: None,
+            value,
+            trailing: true,
+        }
+    }
+
+    pub fn is_trailing(&self) -> bool {
+        self.trailing
+    }
+
+    pub fn fits(&self, label: Option<&str>) -> bool {
+        self.trailing || self.label() == label
     }
 
     pub fn label(&self) -> Option<&str> {

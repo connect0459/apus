@@ -119,6 +119,11 @@ impl Signatures {
                 }
             }
         }
+        for (name, alias) in self.owner_aliases(owner) {
+            if let Ok(ty) = self.resolve_type(alias, &scope, 0) {
+                scope.push((name.clone(), ty));
+            }
+        }
         scope
     }
 

@@ -101,3 +101,13 @@ fn zero_is_not_a_member_of_a_type_that_does_not_declare_it() {
     let source = "func f(_ a: String) { }\nfunc main() {\n  f(.zero)\n}";
     assert!(!build_error(source).is_empty());
 }
+
+#[test]
+fn a_type_alias_declared_in_a_type_names_its_target_in_the_members_of_that_type() {
+    assert_eq!(
+        run(
+            "struct Wrap<A, B> {\n  var a: A\n  var b: B\n}\nstruct Plain {\n  typealias N = Int\n  var x: N\n  var items: [N]\n  var pair: Wrap<N, N>\n  func twice(_ v: N) -> N {\n    return v * 2\n  }\n}\nstruct Generic<T> {\n  typealias Pair = Wrap<Int, T>\n  var p: Pair\n}\nlet p = Plain(x: 1, items: [2], pair: Wrap(a: 3, b: 4))\nprint(p.twice(p.x + p.items[0] + p.pair.b))\nlet g = Generic<String>(p: Wrap(a: 5, b: \"s\"))\nprint(g.p.a)\nprint(g.p.b)"
+        ),
+        "14\n5\ns\n"
+    );
+}

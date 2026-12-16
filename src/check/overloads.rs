@@ -24,7 +24,7 @@ impl<'a> FnCx<'a> {
                                 .params()
                                 .iter()
                                 .zip(completed.iter())
-                                .all(|(param, arg)| param.label() == arg.label())
+                                .all(|(param, arg)| arg.fits(param.label()))
                     })
                 })
                 .collect()
@@ -297,7 +297,7 @@ impl<'a> FnCx<'a> {
                         .params()
                         .iter()
                         .zip(completed.iter())
-                        .all(|(param, arg)| param.label() == arg.label())
+                        .all(|(param, arg)| arg.fits(param.label()))
             })
             .map(|cand| Cand {
                 name: cand.member(),
@@ -368,7 +368,7 @@ impl<'a> FnCx<'a> {
                             .params()
                             .iter()
                             .zip(completed.iter())
-                            .all(|(param, arg)| param.label() == arg.label())
+                            .all(|(param, arg)| arg.fits(param.label()))
                 })
             })
             .collect();
@@ -464,7 +464,7 @@ impl<'a> FnCx<'a> {
     }
 
     pub(super) fn expect_label(&self, line: u32, arg: &Arg, label: Option<&str>) -> CResult<()> {
-        if arg.label() == label {
+        if arg.fits(label) {
             Ok(())
         } else {
             Err(CheckError::at(

@@ -184,7 +184,7 @@ impl<'a> FnCx<'a> {
                 && r.params()
                     .iter()
                     .zip(args)
-                    .all(|(param, arg)| param.label() == arg.label())
+                    .all(|(param, arg)| arg.fits(param.label()))
         });
         let Some((protocol, requirement)) = found else {
             return Err(CheckError::at(
@@ -408,6 +408,12 @@ impl<'a> FnCx<'a> {
         {
             return self.zip_call(line, args);
         }
+        if callee == "isKnownUniquelyReferenced"
+            && self.lookup(callee, line).is_err()
+            && self.sigs.func(callee).is_none()
+        {
+            return self.unique_reference(line, args);
+        }
         if let Ok(binding) = self.lookup(callee, line)
             && self.sigs.func_parts(binding.ty).is_some()
         {
@@ -600,6 +606,40 @@ impl<'a> FnCx<'a> {
             return Err(argument_count_error(line, callee, sig.params().len(), args));
         }
         self.check_values(line, sig, sig.params(), args, Vec::new())
+    }
+
+    pub(super) fn unique_reference(&mut self, line: u32, args: &[Arg]) -> CResult<TExpr> {
+        let usage =
+            "isKnownUniquelyReferenced takes one unlabeled class reference, written with '&'";
+        let [arg] = args else {
+            return Err(CheckError::at(line, usage));
+        };
+        if arg.label().is_some() {
+            return Err(CheckError::at(line, usage));
+        }
+        let target = match arg.value().kind() {
+            ExprKind::InOut(target) => target,
+            _ => arg.value(),
+        };
+        let reference = self.value(target)?;
+        if !reference.ty().is_class() {
+            return Err(CheckError::at(
+                line,
+                format!(
+                    "isKnownUniquelyReferenced needs a class instance, not {}",
+                    self.name_of(reference.ty())
+                ),
+            ));
+        }
+        Ok(TExpr::Binary {
+            op: BinOp::Eq,
+            lhs: Box::new(TExpr::Field {
+                base: Box::new(reference),
+                index: crate::tir::RC_SLOT,
+                ty: Ty::Int,
+            }),
+            rhs: Box::new(TExpr::Int(1)),
+        })
     }
 
     pub(super) fn inout_argument(&mut self, line: u32, expr: &Expr) -> CResult<TExpr> {

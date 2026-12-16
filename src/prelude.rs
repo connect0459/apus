@@ -4,6 +4,7 @@ const ARRAY: &str = include_str!("array_prelude.swift");
 const LAZY: &str = include_str!("lazy_prelude.swift");
 const DESCRIBABLE: &str = include_str!("describable_prelude.swift");
 const SEQUENCE: &str = include_str!("sequence_prelude.swift");
+const MANAGED: &str = include_str!("managed_prelude.swift");
 
 const ARRAY_WORDS: [&str; 6] = [
     "prefix",
@@ -19,12 +20,14 @@ pub fn extras(tokens: &[Spanned]) -> String {
     let mut lazy = false;
     let mut describable = false;
     let mut sequence = false;
+    let mut managed = false;
     for spanned in tokens {
         if let Token::Ident(word) = spanned.token() {
             array |= ARRAY_WORDS.contains(&word.as_str());
             lazy |= word == "lazy";
             describable |= word == "CustomStringConvertible";
             sequence |= matches!(word.as_str(), "Sequence" | "IteratorProtocol");
+            managed |= matches!(word.as_str(), "ManagedBuffer" | "ManagedBufferPointer");
         }
     }
     let mut text = String::new();
@@ -39,6 +42,9 @@ pub fn extras(tokens: &[Spanned]) -> String {
     }
     if sequence {
         text.push_str(SEQUENCE);
+    }
+    if managed {
+        text.push_str(MANAGED);
     }
     text
 }
@@ -77,6 +83,18 @@ mod tests {
             let text = extras_of(source);
             assert!(text.contains("protocol Sequence"));
             assert!(text.contains("protocol IteratorProtocol"));
+        }
+    }
+
+    #[test]
+    fn the_managed_buffer_words_add_the_managed_buffer_library() {
+        for source in [
+            "var b: ManagedBuffer<Int, Int>? = nil",
+            "var p: ManagedBufferPointer<Int, Int>? = nil",
+        ] {
+            let text = extras_of(source);
+            assert!(text.contains("class ManagedBuffer"));
+            assert!(!text.contains("LazySequence"));
         }
     }
 

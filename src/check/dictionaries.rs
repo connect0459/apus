@@ -263,7 +263,7 @@ impl<'a> FnCx<'a> {
                         .params()
                         .iter()
                         .zip(completed.iter())
-                        .all(|(param, arg)| param.label() == arg.label())
+                        .all(|(param, arg)| arg.fits(param.label()))
             })
         })
     }
