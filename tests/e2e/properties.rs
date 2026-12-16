@@ -561,3 +561,13 @@ fn a_member_of_the_enclosing_type_shadows_a_top_level_constant_of_the_same_name(
         "3\n100\n"
     );
 }
+
+#[test]
+fn an_inout_argument_that_is_an_observed_property_runs_its_observers_on_write_back() {
+    assert_eq!(
+        run(
+            "func bump(_ x: inout Int) {\n  x += 1\n}\nstruct S {\n  var x: Int = 0 {\n    willSet { print(\"from \" + String(x) + \" to \" + String(newValue)) }\n    didSet { print(\"got \" + String(x)) }\n  }\n}\nclass C {\n  var x: Int = 0 {\n    didSet { print(\"c \" + String(oldValue) + \" \" + String(x)) }\n  }\n}\nvar s = S()\nbump(&s.x)\nlet c = C()\nbump(&c.x)\nvar total = 0 {\n  didSet { print(\"total \" + String(total)) }\n}\nbump(&total)\nprint(s.x + c.x + total)"
+        ),
+        "from 0 to 1\ngot 1\nc 0 1\ntotal 1\n3\n"
+    );
+}

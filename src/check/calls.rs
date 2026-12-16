@@ -607,6 +607,19 @@ impl<'a> FnCx<'a> {
                 "an inout argument needs '&' before the variable",
             ));
         };
+        if !matches!(
+            target.kind(),
+            ExprKind::Ident(_)
+                | ExprKind::Member { .. }
+                | ExprKind::Index { .. }
+                | ExprKind::IndexDefault { .. }
+                | ExprKind::Unwrap(_)
+        ) {
+            return Err(CheckError::at(
+                line,
+                "only a variable, a member or an element can be changed",
+            ));
+        }
         let read = self.value(target)?;
         let ty = read.ty();
         let cell = sigs.cell_of(ty);
@@ -618,11 +631,7 @@ impl<'a> FnCx<'a> {
         let name = format!("$inout{}", self.locals.len());
         let result = self.declare(line, &name, ty, false)?;
         let written = Expr::new(line, ExprKind::Ident(name));
-        let update = Update::Assign {
-            op: None,
-            value: &written,
-        };
-        let stores = self.update_stmts(line, target, &update)?;
+        let stores = vec![self.assign(line, target, None, &written)?];
         self.inout_after.push(TStmt::Let {
             local: result,
             init: TExpr::Field {
