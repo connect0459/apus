@@ -36,6 +36,7 @@ lifetime_nonmutating_address_only.swift
 multiple_varargs.swift
 nested_generics.swift
 object.swift
+opt_unowned.swift
 optional_lvalues.swift
 properties.swift
 protocols.swift

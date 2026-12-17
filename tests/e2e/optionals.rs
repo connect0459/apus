@@ -820,3 +820,22 @@ fn changing_through_a_force_unwrap_of_nil_traps() {
     run_expecting_a_crash("func main() {\n  var o: [Int]? = nil\n  o!.append(1)\n}");
     run_expecting_a_crash("func main() {\n  var o: [Int]? = nil\n  o![0] = 1\n}");
 }
+
+#[test]
+fn an_optional_local_var_without_a_value_starts_as_nil() {
+    let source = "func main() {\n  var x: Int?\n  print(x == nil)\n  x = 4\n  print(x!)\n}";
+    assert_eq!(run(source), "true\n4\n");
+}
+
+#[test]
+fn an_implicitly_unwrapped_local_var_without_a_value_starts_as_nil() {
+    let source = "func main() {\n  var x: Int!\n  print(x == nil)\n}";
+    assert_eq!(run(source), "true\n");
+}
+
+#[test]
+fn an_optional_local_let_without_a_value_is_rejected() {
+    assert!(
+        build_error("func main() {\n  let x: Int?\n  print(x == nil)\n}").contains("initialized")
+    );
+}

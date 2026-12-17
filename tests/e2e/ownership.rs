@@ -483,6 +483,22 @@ fn an_unowned_unsafe_local_is_accepted() {
 }
 
 #[test]
+fn an_unowned_optional_local_starts_as_nil_and_refers_to_an_instance_after_assignment() {
+    let source = tracked(
+        "func show(_ x: Tracked?) { print(x != nil) }\nfunc main() {\n  unowned var w: Tracked?\n  show(w)\n  var c = Tracked(id: 1)\n  show(w)\n  w = c\n  show(w)\n  c = Tracked(id: 2)\n}",
+    );
+    assert_eq!(run(&source), "false\nfalse\ntrue\n-1\n-2\n");
+}
+
+#[test]
+fn an_unowned_implicitly_unwrapped_local_starts_as_nil() {
+    let source = tracked(
+        "func show(_ x: Tracked?) { print(x != nil) }\nfunc main() {\n  unowned var w: Tracked!\n  show(w)\n  let c = Tracked(id: 1)\n  w = c\n  show(w)\n}",
+    );
+    assert_eq!(run(&source), "false\ntrue\n-1\n");
+}
+
+#[test]
 fn an_unowned_local_must_hold_a_class_instance() {
     assert!(build_error("func main() {\n  unowned let n = 5\n  print(n)\n}").contains("unowned"));
 }

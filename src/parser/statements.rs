@@ -380,6 +380,8 @@ impl Parser<'_> {
         };
         let init = if self.eat_punct("=") {
             Some(self.expr()?)
+        } else if mutable && ty.as_ref().is_some_and(|ty| ty.name() == "Optional") {
+            Some(Expr::new(self.line(), ExprKind::Nil))
         } else {
             None
         };

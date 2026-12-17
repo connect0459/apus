@@ -462,7 +462,8 @@ impl<'a> FnCx<'a> {
         }
         let checked = self.stmt(declaration)?;
         let held = self.lookup(name, line)?;
-        if !matches!(held.ty, Ty::Class(_)) {
+        let held_class = self.sigs.unwrapped(held.ty).unwrap_or(held.ty);
+        if !matches!(held_class, Ty::Class(_)) {
             return Err(CheckError::at(
                 line,
                 format!(
