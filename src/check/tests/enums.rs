@@ -243,10 +243,9 @@ fn a_member_call_on_something_other_than_an_enum_is_rejected() {
 }
 
 #[test]
-fn a_payload_enum_value_has_no_members_and_cannot_be_compared_or_printed() {
+fn a_payload_enum_value_has_no_members_and_cannot_be_compared() {
     assert!(check_all(&with_shape("let a = Shape.circle(1)\nprint(a.tag)")).is_err());
     assert!(check_all(&with_shape("let a = Shape.circle(1)\nprint(a == a)")).is_err());
-    assert!(check_all(&with_shape("print(Shape.empty)")).is_err());
 }
 
 #[test]

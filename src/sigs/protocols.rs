@@ -255,9 +255,11 @@ impl Signatures {
             || name == ANY_OBJECT
             || self.protocols.contains_key(name)
             || composition_members(name).is_some_and(|members| {
-                members
-                    .iter()
-                    .all(|m| *m == ANY_OBJECT || self.protocols.contains_key(*m))
+                members.iter().all(|m| {
+                    *m == ANY_OBJECT
+                        || self.protocols.contains_key(*m)
+                        || self.class_named(m).is_some()
+                })
             })
     }
 

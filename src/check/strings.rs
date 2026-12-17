@@ -348,6 +348,7 @@ impl<'a> FnCx<'a> {
             other if self.is_describable(other) => self.description_of(line, value),
             other if self.shows_dynamically(other) => Ok(self.dynamic_text(value, SHOW)),
             other if self.sigs.unwrapped(other).is_some() => self.optional_text(line, value),
+            other if self.is_payload_enum(other) => self.payload_enum_text(line, value),
             other if other.is_class() && self.sigs.is_declared_struct(other) => {
                 Ok(self.class_text(value))
             }
@@ -384,6 +385,76 @@ impl<'a> FnCx<'a> {
             || self.sigs.unwrapped(ty).is_some()
             || self.sigs.table_parts(ty).is_some()
             || self.sigs.is_declared_struct(ty)
+            || self.is_payload_enum(ty)
+    }
+
+    pub(super) fn is_payload_enum(&self, ty: Ty) -> bool {
+        self.sigs.unwrapped(ty).is_none()
+            && self.sigs.enum_of(ty).is_some_and(|sig| sig.has_payload())
+    }
+
+    #[inline(never)]
+    fn payload_enum_text(&mut self, line: u32, value: TExpr) -> CResult<TExpr> {
+        let ty = value.ty();
+        let Some(sig) = self.sigs.enum_of(ty) else {
+            return Err(CheckError::at(line, "internal error: not an enum"));
+        };
+        let held = self.temp(ty);
+        let concat = |left: TExpr, right: TExpr| text_op(StrOp::Concat, vec![left, right]);
+        let mut texts = Vec::with_capacity(sig.cases().len());
+        for case in sig.cases() {
+            let mut text = TExpr::Str(case.name().to_string());
+            if !case.payload().is_empty() {
+                text = concat(text, TExpr::Str("(".to_string()));
+                for (position, element) in case.payload().iter().enumerate() {
+                    let label = match case.labels().get(position) {
+                        Some(Some(label)) => format!("{label}: "),
+                        _ => String::new(),
+                    };
+                    let separator = if position == 0 { "" } else { ", " };
+                    text = concat(text, TExpr::Str(format!("{separator}{label}")));
+                    let member = TExpr::Field {
+                        base: Box::new(TExpr::Local(held, ty)),
+                        index: case.slots()[position],
+                        ty: *element,
+                    };
+                    text = concat(text, self.element_text(line, member)?);
+                }
+                text = concat(text, TExpr::Str(")".to_string()));
+            }
+            texts.push(text);
+        }
+        let tag = |source: TExpr| TExpr::Field {
+            base: Box::new(source),
+            index: 0,
+            ty: Ty::Int,
+        };
+        let mut source = Some(value);
+        let mut conditions = Vec::with_capacity(texts.len());
+        for index in 0..texts.len() {
+            let base = match source.take() {
+                Some(value) => TExpr::Bind {
+                    local: held,
+                    init: Box::new(value),
+                },
+                None => TExpr::Local(held, ty),
+            };
+            conditions.push(TExpr::Binary {
+                op: BinOp::Eq,
+                lhs: Box::new(tag(base)),
+                rhs: Box::new(TExpr::Int(i64::try_from(index).unwrap_or(i64::MAX))),
+            });
+        }
+        let mut result = TExpr::Str(String::new());
+        for (cond, text) in conditions.into_iter().zip(texts).rev() {
+            result = TExpr::Select {
+                cond: Box::new(cond),
+                then: Box::new(text),
+                otherwise: Box::new(result),
+                ty: Ty::Str,
+            };
+        }
+        Ok(result)
     }
 
     #[inline(never)]

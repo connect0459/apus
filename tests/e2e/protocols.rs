@@ -1121,3 +1121,21 @@ fn an_any_value_is_printed_and_interpolated_by_the_type_it_holds() {
         "item: 1\nitem: s\nitem: true\nitem: P(x: 2)\nitem: Box<Int>(v: 3)\nitem: green\n42\ntrue\n"
     );
 }
+
+#[test]
+fn the_error_existential_conforms_to_error_as_a_type_argument() {
+    let source = "struct BoxedError<T: Error> {\n  var contents: T\n}\nenum MyError: Error { case a }\nfunc main() {\n  let e: Error = MyError.a\n  let b = BoxedError<Error>(contents: e)\n  print(b.contents)\n}";
+    assert_eq!(run(source), "a\n");
+}
+
+#[test]
+fn another_protocol_existential_does_not_conform_to_itself() {
+    let source = "protocol P { func f() }\nstruct B<T: P> { var c: T }\nfunc main() {\n  var x: B<P>? = nil\n  print(x == nil)\n}";
+    assert!(build_error(source).contains("does not conform"));
+}
+
+#[test]
+fn a_composition_may_name_a_class_with_a_protocol() {
+    let source = "protocol P { func f() -> Int }\nclass C: P { func f() -> Int { 5 } }\nfunc main() {\n  let x: C & P = C()\n  print(x.f())\n}";
+    assert_eq!(run(source), "5\n");
+}

@@ -33,6 +33,7 @@ impl Signatures {
                         value == Ty::Void || self.conforms_in(value, EQUATABLE, caller)
                     })
             }
+            ERROR if self.existential_protocol(ty).as_deref() == Some(ERROR) => true,
             COMPARABLE => matches!(ty, Ty::Int | Ty::Str | Ty::Char),
             NUMERIC => ty == Ty::Int,
             HASHABLE => {

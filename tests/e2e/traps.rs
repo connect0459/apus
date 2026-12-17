@@ -184,12 +184,6 @@ fn printing_an_enum_evaluates_the_expression_once_and_works_in_a_loop() {
 }
 
 #[test]
-fn an_enum_with_payloads_still_cannot_be_printed() {
-    let source = "enum Shape { case circle(Int), empty }\nfunc main() {\n  print(Shape.empty)\n}";
-    assert!(build_error(source).contains("cannot print"));
-}
-
-#[test]
 fn print_does_not_break_a_loop_label_inside_an_enum_print() {
     let source = "enum Color { case red }\nfunc main() {\n  outer: for i in 0..<3 {\n    for j in 0..<3 {\n      print(Color.red)\n      if j == 1 { continue outer }\n    }\n  }\n}";
     assert_eq!(run(source), "red\nred\nred\nred\nred\nred\n");

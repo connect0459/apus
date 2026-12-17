@@ -139,7 +139,7 @@ impl Signatures {
         }
         if let Some(members) = composition_members(name) {
             for member in members {
-                self.require_protocol(member, line)?;
+                self.require_bound(member, line)?;
             }
         }
         if let Some((head, member)) = name.rsplit_once('.')

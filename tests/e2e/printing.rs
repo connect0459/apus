@@ -224,3 +224,45 @@ fn a_protocol_value_prints_when_no_type_conforms_to_the_protocol() {
         "Context(x: nil)\n"
     );
 }
+
+const PAYLOADS: &str = "enum Shape {\n  case none\n  case circle(Int)\n  case named(String, Bool)\n  case labeled(width: Int, name: String)\n}\n";
+
+#[test]
+fn an_enum_case_with_a_payload_prints_its_name_and_values() {
+    let source = format!(
+        "{PAYLOADS}func main() {{\n  print(Shape.circle(3))\n  print(Shape.named(\"a\", true))\n}}"
+    );
+    assert_eq!(run(&source), "circle(3)\nnamed(\"a\", true)\n");
+}
+
+#[test]
+fn an_enum_case_without_a_payload_prints_its_name_in_an_enum_with_payloads() {
+    let source = format!("{PAYLOADS}func main() {{\n  print(Shape.none)\n}}");
+    assert_eq!(run(&source), "none\n");
+}
+
+#[test]
+fn an_enum_case_with_labeled_values_prints_the_labels() {
+    let source =
+        format!("{PAYLOADS}func main() {{\n  print(Shape.labeled(width: 2, name: \"w\"))\n}}");
+    assert_eq!(run(&source), "labeled(width: 2, name: \"w\")\n");
+}
+
+#[test]
+fn an_enum_with_payloads_prints_inside_an_array_and_an_optional_and_among_other_items() {
+    let source = format!(
+        "{PAYLOADS}func main() {{\n  let items = [Shape.circle(1), Shape.none]\n  print(items)\n  let o: Shape? = Shape.circle(2)\n  print(o)\n  print(\"x\", Shape.circle(5))\n  print(\"\\(Shape.circle(7))\")\n}}"
+    );
+    assert_eq!(
+        run(&source),
+        "[circle(1), none]\nOptional(circle(2))\nx circle(5)\ncircle(7)\n"
+    );
+}
+
+#[test]
+fn an_enum_with_payloads_evaluates_the_printed_value_once() {
+    let source = format!(
+        "{PAYLOADS}func make() -> Shape {{\n  print(0)\n  return Shape.circle(4)\n}}\nfunc main() {{\n  print(make())\n}}"
+    );
+    assert_eq!(run(&source), "0\ncircle(4)\n");
+}

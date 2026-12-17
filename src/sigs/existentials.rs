@@ -22,7 +22,7 @@ impl Signatures {
             composition_members(protocol).unwrap_or_else(|| vec![protocol])
         };
         for member in members {
-            if member == ANY_OBJECT {
+            if member == ANY_OBJECT || self.class_named(member).is_some() {
                 continue;
             }
             let sig = self
