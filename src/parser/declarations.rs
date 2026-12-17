@@ -126,7 +126,11 @@ impl Parser<'_> {
         let statement_call = matches!(
             expr.kind(),
             ExprKind::Call { callee, .. }
-                if matches!(callee.as_str(), "print" | "fatalError" | "assert" | "precondition")
+                if matches!(callee.as_str(), "print"
+                        | "fatalError"
+                        | "preconditionFailure"
+                        | "assert"
+                        | "precondition")
         );
         if !returns_value || statement_call {
             return body;

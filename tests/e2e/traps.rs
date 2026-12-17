@@ -228,3 +228,23 @@ fn a_failed_assertion_without_a_message_stops_the_program() {
             .contains("Assertion failed")
     );
 }
+
+#[test]
+fn precondition_failure_reports_its_message_and_traps() {
+    let (stdout, stderr) =
+        run_failing("func main() {\n  print(1)\n  preconditionFailure(\"boom\")\n  print(2)\n}");
+    assert_eq!(stdout, "1\n");
+    assert_eq!(stderr, "Fatal error: boom\n");
+}
+
+#[test]
+fn precondition_failure_without_a_message_still_reports_itself() {
+    let (_, stderr) = run_failing("func main() {\n  preconditionFailure()\n}");
+    assert_eq!(stderr, "Fatal error\n");
+}
+
+#[test]
+fn precondition_failure_ends_a_function_and_the_else_body_of_a_guard() {
+    let source = "func double(_ x: Int?) -> Int {\n  guard let v = x else { preconditionFailure(\"no value\") }\n  return v * 2\n}\nfunc stop() -> Int { preconditionFailure(\"never\") }\nfunc main() {\n  print(double(4))\n}";
+    assert_eq!(run(source), "8\n");
+}

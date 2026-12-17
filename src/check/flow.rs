@@ -4,7 +4,7 @@ pub(super) fn is_fatal_error(stmt: &StmtKind) -> bool {
     matches!(
         stmt,
         StmtKind::Expr(expr)
-            if matches!(expr.kind(), ExprKind::Call { callee, .. } if callee == FATAL_ERROR)
+            if matches!(expr.kind(), ExprKind::Call { callee, .. } if callee == FATAL_ERROR || callee == PRECONDITION_FAILURE)
     )
 }
 

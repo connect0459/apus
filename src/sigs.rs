@@ -27,6 +27,7 @@ mod unify;
 
 pub const PRINT: &str = "print";
 pub const FATAL_ERROR: &str = "fatalError";
+pub const PRECONDITION_FAILURE: &str = "preconditionFailure";
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct CheckError {

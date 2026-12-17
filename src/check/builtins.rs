@@ -182,7 +182,9 @@ impl<'a> FnCx<'a> {
                 Err(own) => self.print(expr.line(), args).map_err(|_| own),
             };
         }
-        if callee == FATAL_ERROR {
+        if callee == FATAL_ERROR
+            || (callee == PRECONDITION_FAILURE && self.sigs.func(callee).is_none())
+        {
             return Self::fatal_error(expr.line(), args);
         }
         if matches!(callee.as_str(), "assert" | "precondition") && self.sigs.func(callee).is_none()
