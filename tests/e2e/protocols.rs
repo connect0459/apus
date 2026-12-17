@@ -1210,3 +1210,15 @@ fn a_raw_value_is_not_provided_yet() {
 fn a_standard_protocol_cannot_be_declared_again() {
     assert!(build_error("protocol Codable {}\nfunc main() {}").contains("standard protocol"));
 }
+
+#[test]
+fn an_instance_of_a_generic_class_is_an_any_object() {
+    let source = "class Buf<T> {\n  var n = 3\n}\nclass Plain {}\nstruct Holder {\n  var storage: Buf<Int>\n}\nfunc take(_ x: AnyObject) -> Int { return 1 }\nfunc main() {\n  print(take(Holder(storage: Buf<Int>()).storage))\n  print(take(Buf<String>()))\n  print(take(Plain()))\n}";
+    assert_eq!(run(source), "1\n1\n1\n");
+}
+
+#[test]
+fn a_struct_is_not_an_any_object() {
+    let source = "struct S {}\nfunc take(_ x: AnyObject) -> Int { return 1 }\nfunc main() {\n  print(take(S()))\n}";
+    assert!(!build_error(source).is_empty());
+}

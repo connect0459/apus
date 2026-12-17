@@ -275,6 +275,7 @@ impl Signatures {
             return sub.is_class()
                 && (self.type_arguments(sub).is_empty()
                     || protocol == ANY
+                    || protocol == ANY_OBJECT
                     || self.witness_slot(&protocol, None).is_some())
                 && self.conforms(sub, &protocol);
         }
