@@ -134,8 +134,17 @@ impl Signatures {
                 });
             }
         }
+        let generic = self.generic_conformers()?;
         if protocol == ANY {
-            found.extend(self.generic_conformers()?);
+            found.extend(generic);
+        } else {
+            found.extend(generic.into_iter().filter(|conformer| {
+                let held = match conformer {
+                    Conformer::Class(ty) => *ty,
+                    Conformer::Boxed { value, .. } => *value,
+                };
+                self.conforms(held, protocol)
+            }));
         }
         Ok(found)
     }

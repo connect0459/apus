@@ -893,11 +893,11 @@ fn a_cast_to_a_protocol_tells_the_conforming_from_the_other_class_references() {
 }
 
 #[test]
-fn a_value_that_is_not_a_class_reference_cannot_be_cast_to_a_protocol_through_a_parameter() {
-    let message = build_error(&format!(
-        "{PRIMARY_PROGRAM}func test<T>(_ value: T) {{\n  (value as? P1)?.show()\n}}\nfunc main() {{\n  test(5)\n}}"
-    ));
-    assert!(message.contains("class reference"), "{message}");
+fn a_value_that_does_not_conform_fails_the_cast_to_a_protocol_through_a_parameter() {
+    let source = format!(
+        "{PRIMARY_PROGRAM}func test<T>(_ value: T) {{\n  (value as? P1)?.show()\n}}\nfunc main() {{\n  test(5)\n  print(1)\n}}"
+    );
+    assert_eq!(run(&source), "1\n");
 }
 
 #[test]
@@ -1138,4 +1138,52 @@ fn another_protocol_existential_does_not_conform_to_itself() {
 fn a_composition_may_name_a_class_with_a_protocol() {
     let source = "protocol P { func f() -> Int }\nclass C: P { func f() -> Int { 5 } }\nfunc main() {\n  let x: C & P = C()\n  print(x.f())\n}";
     assert_eq!(run(source), "5\n");
+}
+
+const SHAPES: &str = "protocol P { func f() -> Int }\nstruct S: P { func f() -> Int { 4 } }\nclass C: P { func f() -> Int { 5 } }\n";
+
+#[test]
+fn a_value_of_a_bounded_type_parameter_becomes_a_protocol_value() {
+    let source = format!(
+        "{SHAPES}func g<T: P>(_ x: T) -> Int {{\n  let e: P = x\n  return e.f()\n}}\nfunc main() {{\n  print(g(S()))\n  print(g(C()))\n}}"
+    );
+    assert_eq!(run(&source), "4\n5\n");
+}
+
+#[test]
+fn a_type_parameter_value_without_the_bound_is_not_a_protocol_value() {
+    let source = format!(
+        "{SHAPES}func g<T>(_ x: T) -> Int {{\n  let e: P = x\n  return e.f()\n}}\nfunc main() {{\n  print(g(S()))\n}}"
+    );
+    assert!(build_error(&source).contains("does not conform"));
+}
+
+#[test]
+fn a_value_of_a_type_parameter_is_cast_to_a_protocol_for_every_kind_of_argument() {
+    let source = format!(
+        "{SHAPES}func h<T>(_ x: T) -> Int {{\n  if let p = x as? P {{ return p.f() }}\n  return 0 - 1\n}}\nfunc main() {{\n  print(h(S()))\n  print(h(C()))\n  print(h(3))\n}}"
+    );
+    assert_eq!(run(&source), "4\n5\n-1\n");
+}
+
+#[test]
+fn a_forced_cast_of_a_type_parameter_value_to_a_protocol_traps_when_it_does_not_conform() {
+    let source = format!(
+        "{SHAPES}func h<T>(_ x: T) -> Int {{\n  return (x as! P).f()\n}}\nfunc main() {{\n  print(h(S()))\n  print(h(3))\n}}"
+    );
+    run_expecting_a_crash(&source);
+}
+
+#[test]
+fn is_on_a_type_parameter_value_tests_the_conformance_of_the_argument() {
+    let source = format!(
+        "{SHAPES}func h<T>(_ x: T) -> Bool {{\n  return x is P\n}}\nfunc main() {{\n  print(h(S()))\n  print(h(C()))\n  print(h(3))\n}}"
+    );
+    assert_eq!(run(&source), "true\ntrue\nfalse\n");
+}
+
+#[test]
+fn a_conditional_conformance_decides_the_cast_of_a_type_parameter_value() {
+    let source = "protocol Q {}\nstruct Car<T> { var n: Int }\nextension Car: Q where T: Error {}\nenum E: Error { case a }\nfunc cq<T>(_ v: T) -> Q? {\n  return v as? Q\n}\nfunc main() {\n  print(cq(Car<Int>(n: 1)) == nil)\n  print(cq(Car<E>(n: 1)) == nil)\n  let e: Error = E.a\n  print(cq(Car<Error>(n: 1)) == nil)\n}";
+    assert_eq!(run(source), "true\nfalse\nfalse\n");
 }

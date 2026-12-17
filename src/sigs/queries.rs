@@ -169,6 +169,13 @@ impl Signatures {
         matches!(self.origin_of(ty), Some((Kind::Struct, def, _)) if def > STRING_INDEX_DEF)
     }
 
+    pub fn instance_arguments(&self, ty: Ty, def: usize) -> Option<Vec<Ty>> {
+        match self.origin_of(ty)? {
+            (Kind::Struct, owner, args) if owner == def => Some(args),
+            _ => None,
+        }
+    }
+
     pub fn is_set(&self, ty: Ty) -> bool {
         matches!(self.origin_of(ty), Some((Kind::Struct, 3, _)))
     }

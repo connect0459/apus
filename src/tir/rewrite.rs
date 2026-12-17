@@ -21,9 +21,11 @@ pub(super) struct Rewriter<'a, E> {
     witness: WitnessMap<'a, E>,
     dispatch: DispatchMap<'a, E>,
     describe: DescribeMap<'a, E>,
+    convert: ConvertMap<'a, E>,
 }
 
 impl TFunc {
+    #[allow(clippy::too_many_arguments)]
     pub fn rewrite<E>(
         &self,
         name: String,
@@ -32,6 +34,7 @@ impl TFunc {
         witness: WitnessMap<'_, E>,
         dispatch: DispatchMap<'_, E>,
         describe: DescribeMap<'_, E>,
+        convert: ConvertMap<'_, E>,
     ) -> Result<TFunc, E> {
         let mut rewriter = Rewriter {
             hook: None,
@@ -40,6 +43,7 @@ impl TFunc {
             witness,
             dispatch,
             describe,
+            convert,
         };
         let ret = (rewriter.ty)(self.ret)?;
         let locals = self
@@ -65,6 +69,7 @@ impl TFunc {
             |_: &str, _: &str, _: Ty, _: &[Ty]| Ok::<_, std::convert::Infallible>(Witnessed::Keep);
         let mut keep_dispatch = |_: &str, _: &str| Ok::<_, std::convert::Infallible>(None);
         let mut keep_describe = |_: Ty| Ok::<_, std::convert::Infallible>(None);
+        let mut keep_convert = |_: TExpr, _: Conversion| Ok::<_, std::convert::Infallible>(None);
         let mut rewriter = Rewriter {
             hook: Some(hook),
             ty: &mut keep_ty,
@@ -72,6 +77,7 @@ impl TFunc {
             witness: &mut keep_witness,
             dispatch: &mut keep_dispatch,
             describe: &mut keep_describe,
+            convert: &mut keep_convert,
         };
         let body = match rewriter.stmts(&self.body) {
             Ok(body) => body,
@@ -323,6 +329,50 @@ impl<E> Rewriter<'_, E> {
         exprs.iter().map(|e| self.expr(e)).collect()
     }
 
+    #[inline(never)]
+    fn conversion(&mut self, expr: &TExpr) -> Result<TExpr, E> {
+        Ok(match expr {
+            TExpr::ToExistential(inner, target) => {
+                let value = self.expr(inner)?;
+                let target = (self.ty)(*target)?;
+                match (self.convert)(value.clone(), Conversion::ToExistential { target })? {
+                    Some(converted) => converted,
+                    None => TExpr::ToExistential(Box::new(value), target),
+                }
+            }
+            TExpr::CastParam(cast) => {
+                let held = (self.ty)(cast.value.ty())?;
+                let target = (self.ty)(cast.target)?;
+                let optional = (self.ty)(cast.optional)?;
+                if held.is_class() {
+                    self.expr(&cast.runtime)?
+                } else {
+                    let value = self.expr(&cast.value)?;
+                    let conversion = Conversion::Cast {
+                        protocol: cast.protocol.clone(),
+                        target,
+                        optional,
+                        forced: cast.forced,
+                        checked: cast.checked,
+                    };
+                    match (self.convert)(value.clone(), conversion)? {
+                        Some(converted) => converted,
+                        None => TExpr::CastParam(Box::new(CastParam {
+                            value,
+                            runtime: self.expr(&cast.runtime)?,
+                            protocol: cast.protocol.clone(),
+                            target,
+                            optional,
+                            forced: cast.forced,
+                            checked: cast.checked,
+                        })),
+                    }
+                }
+            }
+            other => other.clone(),
+        })
+    }
+
     pub(super) fn expr(&mut self, expr: &TExpr) -> Result<TExpr, E> {
         if matches!(expr, TExpr::Local(..) | TExpr::Capture(..))
             && let Some(replaced) = self.hook.as_deref_mut().and_then(|h| h.expr(expr))
@@ -461,6 +511,7 @@ impl<E> Rewriter<'_, E> {
             TExpr::EnvCount(env) => TExpr::EnvCount(Box::new(self.expr(env)?)),
             TExpr::DescName(desc) => TExpr::DescName(Box::new(self.expr(desc)?)),
             TExpr::Retag(inner, ty) => TExpr::Retag(Box::new(self.expr(inner)?), (self.ty)(*ty)?),
+            TExpr::ToExistential(..) | TExpr::CastParam(_) => self.conversion(expr)?,
             TExpr::Closure {
                 func,
                 type_args,

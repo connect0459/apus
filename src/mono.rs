@@ -12,9 +12,13 @@ use crate::check::{
 };
 use crate::sigs::{
     ANY, ARRAY_TEXT, CHARACTERS, COMPARABLE, CONTAINS, Conformer, EQUAL, EQUATABLE, HASH, JOINED,
-    NUMERIC, RANGE, REPEATING, SHOW, SHOW_ELEMENT, SPLIT, Signatures, TABLE_TEXT, TO_SET,
+    NONE_CASE, NUMERIC, RANGE, REPEATING, SHOW, SHOW_ELEMENT, SOME_CASE, SPLIT, Signatures,
+    TABLE_TEXT, TO_SET,
 };
-use crate::tir::{CONFORMS_METHOD, CONFORMS_NONCLASS, Descriptor, Dispatched, TFunc, Witnessed};
+use crate::tir::{
+    CONFORMS_METHOD, CONFORMS_NONCLASS, Conversion, Descriptor, Dispatched, TExpr, TFunc, TStmt,
+    Witnessed,
+};
 use crate::types::Ty;
 
 const INSTANCE_LIMIT: usize = 2000;
@@ -23,6 +27,68 @@ fn note_dependency(direct: &RefCell<Vec<usize>>, id: usize) {
     let mut direct = direct.borrow_mut();
     if !direct.contains(&id) {
         direct.push(id);
+    }
+}
+
+fn convert_value(sigs: &Signatures, value: TExpr, conversion: Conversion) -> Result<TExpr, String> {
+    let held = value.ty();
+    let fail = |e: crate::check::CheckError| e.message().to_string();
+    let to_target = |value: TExpr, target: Ty| -> Result<TExpr, String> {
+        if held.is_class() {
+            return Ok(TExpr::Retag(Box::new(value), target));
+        }
+        let boxed = sigs.box_of(held, 0).map_err(fail)?;
+        Ok(TExpr::Retag(
+            Box::new(sigs.construct(boxed, vec![value])),
+            target,
+        ))
+    };
+    match conversion {
+        Conversion::ToExistential { target } => to_target(value, target),
+        Conversion::Cast {
+            protocol,
+            target,
+            optional,
+            forced,
+            checked,
+        } => {
+            let evaluated = |result: TExpr, value: TExpr| TExpr::Then {
+                value: Box::new(result),
+                after: vec![TStmt::Eval(value)],
+            };
+            let none = || {
+                let inner = sigs.unwrapped(optional).unwrap_or(Ty::Int);
+                TExpr::StructInit {
+                    ty: optional,
+                    args: vec![TExpr::Int(NONE_CASE as i64), TExpr::Zero(inner)],
+                }
+            };
+            if sigs.conforms(held, &protocol) {
+                if !checked {
+                    return Ok(evaluated(TExpr::Bool(true), value));
+                }
+                let converted = to_target(value, target)?;
+                if forced {
+                    return Ok(converted);
+                }
+                return Ok(TExpr::StructInit {
+                    ty: optional,
+                    args: vec![TExpr::Int(SOME_CASE as i64), converted],
+                });
+            }
+            if !checked {
+                return Ok(evaluated(TExpr::Bool(false), value));
+            }
+            let absent = evaluated(none(), value);
+            Ok(if forced {
+                TExpr::Unwrap {
+                    base: Box::new(absent),
+                    ty: target,
+                }
+            } else {
+                absent
+            })
+        }
     }
 }
 
@@ -212,6 +278,9 @@ impl<'a> Instantiator<'a> {
                     .map(Some)
             };
             let mut describe = |class: Ty| me.borrow_mut().describe(class, &direct);
+            let mut convert = |_: TExpr, _: Conversion| {
+                Err::<Option<TExpr>, String>("internal error: an unresolved conversion".to_string())
+            };
             func.rewrite(
                 func.name().to_string(),
                 &mut ty,
@@ -219,6 +288,7 @@ impl<'a> Instantiator<'a> {
                 &mut witness,
                 &mut dispatch,
                 &mut describe,
+                &mut convert,
             )?
         };
         Ok((rewritten, direct.into_inner()))
@@ -598,6 +668,8 @@ impl<'a> Instantiator<'a> {
         let mut keep_witness = |_: &str, _: &str, _: Ty, _: &[Ty]| Ok::<_, String>(Witnessed::Keep);
         let mut keep_dispatch = |_: &str, _: &str| Ok::<_, String>(None);
         let mut keep_describe = |_: Ty| Ok::<_, String>(None);
+        let mut convert =
+            |value: TExpr, conversion: Conversion| convert_value(sigs, value, conversion).map(Some);
         let substituted = generic.rewrite(
             mangled.clone(),
             &mut ty,
@@ -605,6 +677,7 @@ impl<'a> Instantiator<'a> {
             &mut keep_witness,
             &mut keep_dispatch,
             &mut keep_describe,
+            &mut convert,
         )?;
         let id = self.funcs.len();
         self.ids.insert(mangled, id);

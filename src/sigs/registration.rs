@@ -373,6 +373,24 @@ impl Signatures {
         Ok(())
     }
 
+    fn implied_bounds(&self, ty: &TypeRef, generic: &str, into: &mut Vec<String>) {
+        if let Some(def) = self.struct_def_ids.get(ty.name()) {
+            let decl = &self.struct_defs[*def];
+            for (index, arg) in ty.args().iter().enumerate() {
+                if arg.name() == generic && arg.args().is_empty() && index < decl.generics().len() {
+                    for name in decl.bound(index) {
+                        if !into.contains(name) {
+                            into.push(name.clone());
+                        }
+                    }
+                }
+            }
+        }
+        for arg in ty.args() {
+            self.implied_bounds(arg, generic, into);
+        }
+    }
+
     pub(super) fn register_func(&mut self, func: &FuncDecl) -> CResult<()> {
         if func.name() == FATAL_ERROR {
             return Err(CheckError::at(
@@ -419,7 +437,11 @@ impl Signatures {
             for name in func.bound(index) {
                 self.require_bound(name, func.line())?;
             }
-            bounds.push(self.expanded_bound(func.bound(index)));
+            let mut named: Vec<String> = func.bound(index).to_vec();
+            for param in func.params() {
+                self.implied_bounds(param.ty(), &func.generics()[index], &mut named);
+            }
+            bounds.push(self.expanded_bound(&named));
         }
         let owner_count = owner
             .as_ref()

@@ -1,4 +1,6 @@
 use super::*;
+use crate::ast::composition_members;
+use crate::tir::CastParam;
 
 impl<'a> FnCx<'a> {
     pub(super) fn instance_test(&mut self, subject: TExpr, target: Ty) -> (TExpr, LocalId) {
@@ -115,6 +117,14 @@ impl<'a> FnCx<'a> {
         })
     }
 
+    fn bound_implies(&self, ty: Ty, protocol: &str) -> bool {
+        let held = self.sigs.expanded_bound(&self.bound_of(ty));
+        let members = composition_members(protocol).unwrap_or_else(|| vec![protocol]);
+        members
+            .iter()
+            .all(|member| *member == ANY || held.iter().any(|name| name == member))
+    }
+
     fn shuffled_tuple(&mut self, value: TExpr, to: Ty, order: &[usize]) -> TExpr {
         let from = value.ty();
         let elements = self.sigs.tuple_elements(from).unwrap_or_default();
@@ -160,6 +170,7 @@ impl<'a> FnCx<'a> {
             ));
         }
         let optional_target = self.sigs.optional_of(target)?;
+        let original = matches!(source, Ty::Param(_)).then(|| value.clone());
         let object = self.temp(source);
         let condition = TExpr::Conforms {
             object: Box::new(TExpr::Bind {
@@ -184,13 +195,25 @@ impl<'a> FnCx<'a> {
         } else {
             condition
         };
-        Ok(if forced {
+        let runtime = if forced {
             TExpr::Unwrap {
                 base: Box::new(result),
                 ty: target,
             }
         } else {
             result
+        };
+        Ok(match original {
+            Some(value) => TExpr::CastParam(Box::new(CastParam {
+                value,
+                runtime,
+                protocol: protocol.to_string(),
+                target,
+                optional: optional_target,
+                forced,
+                checked,
+            })),
+            None => runtime,
         })
     }
 
@@ -473,6 +496,9 @@ impl<'a> FnCx<'a> {
         if let Some(protocol) = self.sigs.existential_protocol(expected)
             && !found.is_class()
         {
+            if found.is_param_like() && self.bound_implies(found, &protocol) {
+                return Ok(TExpr::ToExistential(Box::new(value), expected));
+            }
             if !self.sigs.conforms(found, &protocol) {
                 return Err(CheckError::at(
                     line,

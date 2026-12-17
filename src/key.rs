@@ -337,6 +337,21 @@ impl Encoder<'_> {
                 self.expr(inner);
                 self.ty(*ty);
             }
+            TExpr::ToExistential(inner, ty) => {
+                self.tag(121);
+                self.expr(inner);
+                self.ty(*ty);
+            }
+            TExpr::CastParam(cast) => {
+                self.tag(122);
+                self.expr(&cast.value);
+                self.expr(&cast.runtime);
+                self.str(&cast.protocol);
+                self.ty(cast.target);
+                self.ty(cast.optional);
+                self.tag(u8::from(cast.forced));
+                self.tag(u8::from(cast.checked));
+            }
             TExpr::EnvCount(env) => {
                 self.tag(68);
                 self.expr(env);

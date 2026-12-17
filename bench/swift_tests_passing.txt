@@ -18,6 +18,7 @@ conversions.swift
 defer.swift
 dependent_reabstraction.swift
 destructors.swift
+error_self_conformance.swift
 extended_existential_copying.swift
 field_offset_generic.swift
 functions.swift

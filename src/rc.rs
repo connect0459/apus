@@ -710,6 +710,7 @@ impl Pass<'_> {
             TExpr::EnvCount(env) => TExpr::EnvCount(Box::new(self.borrowed(env))),
             TExpr::DescName(desc) => TExpr::DescName(Box::new(self.expr(desc))),
             TExpr::Retag(inner, ty) => TExpr::Retag(Box::new(self.expr(inner)), *ty),
+            TExpr::ToExistential(..) | TExpr::CastParam(_) => expr.clone(),
             TExpr::Closure {
                 func,
                 type_args,

@@ -132,6 +132,11 @@ impl Emitter<'_, '_> {
                 )
             }
             TExpr::Retag(inner, _) => self.value(inner)?,
+            TExpr::ToExistential(..) | TExpr::CastParam(_) => {
+                return Err(CodegenError::from(
+                    "a conversion of a type parameter value was not resolved",
+                ));
+            }
             TExpr::EnvCount(env) => {
                 let env = self.value(env)?;
                 self.builder.ins().load(

@@ -373,14 +373,28 @@ impl<'a> FnCx<'a> {
         let sigs = self.sigs;
         let generics = sigs.struct_generics(def);
         let base_name = sigs.struct_sig_of_def(def).unwrap_or_default();
-        let inferring = !generics.is_empty() && explicit.is_none();
+        let from_expected = match (explicit, expected) {
+            (None, Some(expected)) if !generics.is_empty() => {
+                sigs.instance_arguments(expected, def).filter(|targs| {
+                    targs
+                        .iter()
+                        .any(|t| sigs.existential_protocol(*t).is_some())
+                })
+            }
+            _ => None,
+        };
+        let inferring = !generics.is_empty() && explicit.is_none() && from_expected.is_none();
         let mut default_scope: Vec<(String, Ty)> = Vec::new();
         let pattern_id = if inferring {
             let identity: Vec<Ty> = (0..generics.len()).map(Ty::Param).collect();
             sigs.instantiate_struct(def, identity, &scope_of(generics), line)?
         } else {
-            let type_args =
-                self.explicit_args(line, &base_name, generics.len(), explicit.unwrap_or(&[]))?;
+            let type_args = match from_expected {
+                Some(targs) => targs,
+                None => {
+                    self.explicit_args(line, &base_name, generics.len(), explicit.unwrap_or(&[]))?
+                }
+            };
             default_scope = generics
                 .iter()
                 .cloned()

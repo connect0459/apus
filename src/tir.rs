@@ -289,6 +289,8 @@ pub enum TExpr {
     EnvCount(Box<TExpr>),
     DescName(Box<TExpr>),
     Retag(Box<TExpr>, Ty),
+    ToExistential(Box<TExpr>, Ty),
+    CastParam(Box<CastParam>),
     CallValue {
         func: Box<TExpr>,
         args: Vec<TExpr>,
@@ -376,7 +378,9 @@ impl TExpr {
             | TExpr::EnvCell { ty, .. }
             | TExpr::GlobalCell { ty, .. }
             | TExpr::Capture(_, ty)
-            | TExpr::Retag(_, ty) => *ty,
+            | TExpr::Retag(_, ty)
+            | TExpr::ToExistential(_, ty) => *ty,
+            TExpr::CastParam(cast) => cast.runtime.ty(),
             TExpr::CallValue { ret, .. } => *ret,
             TExpr::DictOp { ty, .. } => *ty,
             TExpr::FuncAddr(_) | TExpr::ClassDesc(_) | TExpr::Descriptor(_) => Ty::Int,
@@ -392,6 +396,32 @@ impl TExpr {
     }
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub struct CastParam {
+    pub value: TExpr,
+    pub runtime: TExpr,
+    pub protocol: String,
+    pub target: Ty,
+    pub optional: Ty,
+    pub forced: bool,
+    pub checked: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Conversion {
+    ToExistential {
+        target: Ty,
+    },
+    Cast {
+        protocol: String,
+        target: Ty,
+        optional: Ty,
+        forced: bool,
+        checked: bool,
+    },
+}
+
+type ConvertMap<'a, E> = &'a mut dyn FnMut(TExpr, Conversion) -> Result<Option<TExpr>, E>;
 type TyMap<'a, E> = &'a mut dyn FnMut(Ty) -> Result<Ty, E>;
 type CallMap<'a, E> = &'a mut dyn FnMut(String, Vec<Ty>) -> Result<(String, Vec<Ty>), E>;
 type WitnessMap<'a, E> = &'a mut dyn FnMut(&str, &str, Ty, &[Ty]) -> Result<Witnessed, E>;

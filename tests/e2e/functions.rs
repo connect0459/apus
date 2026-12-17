@@ -20,11 +20,16 @@ fn print_arguments_are_checked() {
             "print takes",
         ),
         ("print(terminator: \"x\", 1)", "print takes"),
-        ("print(E.a(1))", "cannot print"),
     ] {
         let source = format!("enum E {{ case a(Int) }}\nfunc main() {{\n  {body}\n}}");
         assert!(build_error(&source).contains(message), "{body}");
     }
+}
+
+#[test]
+fn a_value_of_an_unconstrained_type_parameter_cannot_be_printed() {
+    let source = "func show<T>(_ x: T) {\n  print(x)\n}\nfunc main() {\n  show(1)\n}";
+    assert!(build_error(source).contains("cannot print"));
 }
 
 #[test]
