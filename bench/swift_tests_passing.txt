@@ -47,6 +47,7 @@ slices.swift
 subscripting.swift
 super_constructor.swift
 ternary_expr.swift
+tuples.swift
 where_clause_contextually_generic_decl.swift
 wildcard_dispatch_on_catch.swift
 writeback.swift

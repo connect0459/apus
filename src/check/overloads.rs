@@ -570,7 +570,7 @@ impl<'a> FnCx<'a> {
     }
 
     pub(super) fn finish_call(
-        &self,
+        &mut self,
         line: u32,
         callee: &str,
         sig: &FuncSig,

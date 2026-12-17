@@ -343,3 +343,42 @@ fn parentheses_around_one_name_group_it_because_there_is_no_one_element_tuple() 
         "16\n"
     );
 }
+
+const INTERVAL: &str = "typealias Interval = (lo: Int, hi: Int)\ninfix operator <+>\nfunc <+>(a: Interval, b: Interval) -> Interval {\n  return (a.lo + b.lo, a.hi + b.hi)\n}\n";
+
+#[test]
+fn a_custom_operator_on_a_labeled_tuple_type_takes_unlabeled_operands() {
+    let source = format!(
+        "{INTERVAL}func main() {{\n  let r = (1, 2) <+> (3, 4)\n  print(r.lo)\n  print(r.hi)\n}}"
+    );
+    assert_eq!(run(&source), "4\n6\n");
+}
+
+#[test]
+fn a_custom_operator_on_a_labeled_tuple_type_takes_operands_with_the_same_labels() {
+    let source = format!(
+        "{INTERVAL}func main() {{\n  let a: Interval = (lo: 1, hi: 2)\n  let r = a <+> (lo: 3, hi: 4)\n  print(r.hi)\n}}"
+    );
+    assert_eq!(run(&source), "6\n");
+}
+
+#[test]
+fn a_tuple_with_the_labels_in_another_order_is_reordered_by_label() {
+    let source = format!(
+        "{INTERVAL}func main() {{\n  let r = (hi: 2, lo: 1) <+> (lo: 3, hi: 4)\n  print(r.lo)\n  print(r.hi)\n}}"
+    );
+    assert_eq!(run(&source), "4\n6\n");
+}
+
+#[test]
+fn a_tuple_variable_is_reordered_by_label_and_evaluated_once() {
+    let source = "func next() -> Int {\n  print(0)\n  return 5\n}\nfunc main() {\n  let a = (y: next(), x: 1)\n  let b: (x: Int, y: Int) = a\n  print(b.x)\n  print(b.y)\n}";
+    assert_eq!(run(source), "0\n1\n5\n");
+}
+
+#[test]
+fn a_tuple_with_different_labels_is_not_an_operand() {
+    let source =
+        format!("{INTERVAL}func main() {{\n  let r = (a: 1, b: 2) <+> (3, 4)\n  print(r.lo)\n}}");
+    assert!(build_error(&source).contains("no operator"));
+}

@@ -360,6 +360,40 @@ impl Signatures {
         }
     }
 
+    pub fn tuple_converts(&self, from: Ty, to: Ty) -> bool {
+        let (Some(have), Some(wanted)) = (self.tuple_elements(from), self.tuple_elements(to))
+        else {
+            return false;
+        };
+        let (Some(from), Some(to)) = (self.tuple_labels(from), self.tuple_labels(to)) else {
+            return false;
+        };
+        have == wanted
+            && to
+                .iter()
+                .zip(&from)
+                .all(|(a, b)| a == b || a.is_none() || b.is_none())
+    }
+
+    pub fn tuple_shuffle(&self, from: Ty, to: Ty) -> Option<Vec<usize>> {
+        let have = self.tuple_elements(from)?;
+        let wanted = self.tuple_elements(to)?;
+        let from = self.tuple_labels(from)?;
+        let to = self.tuple_labels(to)?;
+        if have.len() != wanted.len() || to.iter().chain(&from).any(Option::is_none) {
+            return None;
+        }
+        let order: Vec<usize> = to
+            .iter()
+            .map(|label| from.iter().position(|other| other == label))
+            .collect::<Option<_>>()?;
+        let mut seen = order.clone();
+        seen.sort_unstable();
+        seen.dedup();
+        (seen.len() == order.len() && order.iter().zip(&wanted).all(|(i, ty)| have[*i] == *ty))
+            .then_some(order)
+    }
+
     pub fn weak_cell_of(&self, class: Ty) -> Ty {
         let id = self
             .instantiate_struct(WEAK_CELL_DEF, vec![class], &[], 0)

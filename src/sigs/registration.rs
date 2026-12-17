@@ -214,7 +214,10 @@ impl Signatures {
     }
 
     fn operand_fits(&self, param: Ty, operand: Ty) -> bool {
-        if param == operand {
+        if param == operand
+            || self.tuple_converts(operand, param)
+            || self.tuple_shuffle(operand, param).is_some()
+        {
             return true;
         }
         if let Some(protocol) = self.existential_protocol(param) {

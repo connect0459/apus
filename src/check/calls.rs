@@ -623,13 +623,14 @@ impl<'a> FnCx<'a> {
     }
 
     pub(super) fn operator_call(
-        &self,
+        &mut self,
         line: u32,
         function: &str,
         args: Vec<TExpr>,
         expected: Option<Ty>,
     ) -> CResult<TExpr> {
-        let sig = self.sigs.func(function).ok_or_else(|| {
+        let sigs = self.sigs;
+        let sig = sigs.func(function).ok_or_else(|| {
             CheckError::at(
                 line,
                 format!("internal error: no operator function '{function}'"),

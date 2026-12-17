@@ -115,6 +115,31 @@ impl<'a> FnCx<'a> {
         })
     }
 
+    fn shuffled_tuple(&mut self, value: TExpr, to: Ty, order: &[usize]) -> TExpr {
+        let from = value.ty();
+        let elements = self.sigs.tuple_elements(from).unwrap_or_default();
+        let held = self.temp(from);
+        let mut init = Some(value);
+        let members = order
+            .iter()
+            .map(|&index| {
+                let base = match init.take() {
+                    Some(init) => TExpr::Bind {
+                        local: held,
+                        init: Box::new(init),
+                    },
+                    None => TExpr::Local(held, from),
+                };
+                TExpr::Field {
+                    base: Box::new(base),
+                    index,
+                    ty: elements[index],
+                }
+            })
+            .collect();
+        self.sigs.construct(to, members)
+    }
+
     pub(super) fn cast_protocol(
         &mut self,
         line: u32,
@@ -414,7 +439,7 @@ impl<'a> FnCx<'a> {
             })
     }
 
-    pub(super) fn coerce(&self, line: u32, expected: Ty, value: TExpr) -> CResult<TExpr> {
+    pub(super) fn coerce(&mut self, line: u32, expected: Ty, value: TExpr) -> CResult<TExpr> {
         let found = value.ty();
         if expected == Ty::Char
             && let TExpr::Str(text) = &value
@@ -439,20 +464,11 @@ impl<'a> FnCx<'a> {
         {
             return Ok(TExpr::Retag(Box::new(value), expected));
         }
-        if let (Some(wanted), Some(have)) = (
-            self.sigs.tuple_elements(expected),
-            self.sigs.tuple_elements(found),
-        ) && wanted == have
-            && let (Some(to), Some(from)) = (
-                self.sigs.tuple_labels(expected),
-                self.sigs.tuple_labels(found),
-            )
-            && to
-                .iter()
-                .zip(&from)
-                .all(|(a, b)| a == b || a.is_none() || b.is_none())
-        {
+        if self.sigs.tuple_converts(found, expected) {
             return Ok(TExpr::Retag(Box::new(value), expected));
+        }
+        if let Some(order) = self.sigs.tuple_shuffle(found, expected) {
+            return Ok(self.shuffled_tuple(value, expected, &order));
         }
         if let Some(protocol) = self.sigs.existential_protocol(expected)
             && !found.is_class()
