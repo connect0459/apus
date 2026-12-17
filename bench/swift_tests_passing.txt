@@ -22,6 +22,7 @@ extended_existential_copying.swift
 field_offset_generic.swift
 functions.swift
 generalized_accessors.swift
+generic_class_empty_field.swift
 generic_implicit_closure.swift
 generic_ref_counts.swift
 generic_tuple.swift

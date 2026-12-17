@@ -374,12 +374,18 @@ impl<'a> FnCx<'a> {
         let generics = sigs.struct_generics(def);
         let base_name = sigs.struct_sig_of_def(def).unwrap_or_default();
         let inferring = !generics.is_empty() && explicit.is_none();
+        let mut default_scope: Vec<(String, Ty)> = Vec::new();
         let pattern_id = if inferring {
             let identity: Vec<Ty> = (0..generics.len()).map(Ty::Param).collect();
             sigs.instantiate_struct(def, identity, &scope_of(generics), line)?
         } else {
             let type_args =
                 self.explicit_args(line, &base_name, generics.len(), explicit.unwrap_or(&[]))?;
+            default_scope = generics
+                .iter()
+                .cloned()
+                .zip(type_args.iter().copied())
+                .collect();
             sigs.instantiate_struct(def, type_args, &self.scope, line)?
         };
         let sig = sigs
@@ -460,7 +466,15 @@ impl<'a> FnCx<'a> {
             if !inferring {
                 self.expected = Some(field.ty());
             }
-            let mut value = self.value(value)?;
+            let value = if wanted || default_scope.is_empty() {
+                self.value(value)
+            } else {
+                let caller = std::mem::replace(&mut self.scope, default_scope.clone());
+                let checked = self.value(value);
+                self.scope = caller;
+                checked
+            };
+            let mut value = value?;
             if !inferring {
                 value = self.coerce(line, field.ty(), value)?;
             }

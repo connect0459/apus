@@ -415,9 +415,11 @@ impl<'a> FnCx<'a> {
                 .rev()
                 .find(|(name, _)| name == callee)
                 .map(|(_, ty)| *ty)
-                .filter(|ty| ty.is_param_like())
         {
-            return self.param_init(line, ty, args);
+            if ty.is_param_like() {
+                return self.param_init(line, ty, args);
+            }
+            return self.meta_init_of(line, ty, args);
         }
         if matches!(callee, ARRAY | DICTIONARY | SET) {
             return self.collection_init(line, callee, explicit, args, expected);

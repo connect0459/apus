@@ -283,3 +283,22 @@ fn a_type_parameter_bounded_by_a_class_is_built_with_a_required_initializer_of_t
         "2\n1\n7\n"
     );
 }
+
+const INITABLE: &str =
+    "protocol Initable { init() }\nclass Leaf: Initable {\n  var n = 7\n  required init() {}\n}\n";
+
+#[test]
+fn a_default_value_of_a_generic_class_member_may_construct_a_type_parameter() {
+    let source = format!(
+        "{INITABLE}class Holder<T: Initable> {{\n  var item = T()\n  var tag = 3\n}}\nfunc main() {{\n  let h = Holder<Leaf>()\n  print(h.item.n)\n  print(h.tag)\n}}"
+    );
+    assert_eq!(run(&source), "7\n3\n");
+}
+
+#[test]
+fn a_default_value_that_names_a_type_parameter_ignores_the_name_at_the_call_site() {
+    let source = format!(
+        "{INITABLE}class Holder<T: Initable> {{\n  var item = T()\n}}\nfunc make<T: Initable>(_ x: T) -> Int {{\n  let h = Holder<Leaf>()\n  return h.item.n\n}}\nfunc main() {{\n  print(make(Leaf()))\n}}"
+    );
+    assert_eq!(run(&source), "7\n");
+}
