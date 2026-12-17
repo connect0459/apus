@@ -371,10 +371,17 @@ impl<'a> FnCx<'a> {
             ));
         }
         let mut parameters: Vec<(String, Ty)> = Vec::new();
+        let mut held: Vec<bool> = Vec::new();
         match closure.params() {
             Some(list) => {
                 for (index, param) in list.iter().enumerate() {
                     let ty = match param.ty() {
+                        Some(annotation) if annotation.name() == "inout" => {
+                            let [inner] = annotation.args() else {
+                                return Err(CheckError::at(line, "'inout' needs a type"));
+                            };
+                            sigs.resolve_type(inner, &self.scope, line)?
+                        }
                         Some(annotation) => sigs.resolve_type(annotation, &self.scope, line)?,
                         None => expected_params
                             .as_ref()
@@ -394,12 +401,21 @@ impl<'a> FnCx<'a> {
                     } else {
                         param.name().to_string()
                     };
+                    let inout = param.ty().is_some_and(|t| t.name() == "inout")
+                        || (param.ty().is_none() && sigs.cell_value(ty).is_some());
+                    held.push(inout);
+                    let ty = match sigs.cell_value(ty) {
+                        Some(plain) if param.ty().is_none() => plain,
+                        _ => ty,
+                    };
                     parameters.push((name, ty));
                 }
             }
             None => {
                 for (index, ty) in expected_params.iter().flatten().enumerate() {
-                    parameters.push((format!("${index}"), *ty));
+                    let plain = sigs.cell_value(*ty);
+                    held.push(plain.is_some());
+                    parameters.push((format!("${index}"), plain.unwrap_or(*ty)));
                 }
             }
         }
@@ -444,7 +460,7 @@ impl<'a> FnCx<'a> {
             ret,
             None,
             &listed,
-            &[],
+            &held,
             move |cx| {
                 let mut body: Vec<TStmt> = Vec::new();
                 if annotated.is_none() {
@@ -855,7 +871,7 @@ impl<'a> FnCx<'a> {
             let known = declared.as_ref().and_then(|d| d.get(index));
             let wanted = known.and_then(|p| p.label());
             self.expect_label(line, arg, wanted)?;
-            if known.is_some_and(ParamSig::is_inout) {
+            if known.map_or_else(|| sigs.cell_value(*param).is_some(), ParamSig::is_inout) {
                 let value = self.inout_argument(line, arg.value())?;
                 self.expect(line, *param, value.ty())?;
                 checked.push(value);

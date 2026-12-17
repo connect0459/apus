@@ -29,7 +29,7 @@ impl Parser<'_> {
             } else {
                 labels.push(None);
             }
-            parts.push(self.type_ref()?);
+            parts.push(self.parameter_type_ref()?);
         }
         self.leave();
         self.expect_punct(")")?;
@@ -45,6 +45,13 @@ impl Parser<'_> {
         self.expect_punct("->")?;
         parts.push(self.type_ref()?);
         Ok(TypeRef::new("->".to_string(), parts))
+    }
+
+    pub(super) fn parameter_type_ref(&mut self) -> PResult<TypeRef> {
+        if self.eat_keyword("inout") {
+            return Ok(TypeRef::new("inout".to_string(), vec![self.type_ref()?]));
+        }
+        self.type_ref()
     }
 
     pub(super) fn type_ref(&mut self) -> PResult<TypeRef> {

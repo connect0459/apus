@@ -27,7 +27,7 @@ impl Parser<'_> {
                 let name = self.peek_name()?.to_string();
                 self.pos += 1;
                 let ty = if self.eat_punct(":") {
-                    Some(self.type_ref().ok()?)
+                    Some(self.parameter_type_ref().ok()?)
                 } else {
                     None
                 };

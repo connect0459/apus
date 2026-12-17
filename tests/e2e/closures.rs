@@ -874,3 +874,39 @@ fn a_function_value_prints_as_function_inside_an_array() {
     let source = "func main() {\n  let f: (Int) -> Int = { $0 }\n  print(\"fs: \\([f, f])\")\n}";
     assert_eq!(run(source), "fs: [(Function), (Function)]\n");
 }
+
+#[test]
+fn a_closure_with_an_inout_parameter_changes_the_variable_it_is_called_with() {
+    let source = "func main() {\n  let f: (inout Int) -> () = { (x: inout Int) in x = 3 }\n  var i = 0\n  f(&i)\n  print(i)\n}";
+    assert_eq!(run(source), "3\n");
+}
+
+#[test]
+fn an_inout_closure_parameter_takes_its_type_from_the_expected_function_type() {
+    let source = "func main() {\n  let f: (inout Int, Int) -> () = { $0 += $1 }\n  var i = 1\n  f(&i, 5)\n  f(&i, 5)\n  print(i)\n}";
+    assert_eq!(run(source), "11\n");
+}
+
+#[test]
+fn a_function_can_take_and_call_an_inout_function_parameter() {
+    let source = "func twice(_ f: (inout Int) -> (), _ x: inout Int) {\n  f(&x)\n  f(&x)\n}\nfunc main() {\n  var n = 1\n  twice({ (v: inout Int) in v *= 3 }, &n)\n  print(n)\n}";
+    assert_eq!(run(source), "9\n");
+}
+
+#[test]
+fn a_struct_member_may_hold_an_inout_function() {
+    let source = "struct HasInOut<T> {\n  var f: (inout T) -> ()\n}\nfunc main() {\n  let h = HasInOut(f: { (x: inout Int) in x = 30 })\n  var i = 0\n  h.f(&i)\n  print(i)\n}";
+    assert_eq!(run(source), "30\n");
+}
+
+#[test]
+fn a_protocol_alias_may_name_an_inout_function_type() {
+    let source = "protocol P {\n  associatedtype Input\n  typealias Mutator = (inout Input) -> ()\n  var f: Mutator { get }\n}\nstruct S: P {\n  typealias Input = Int\n  let f: (inout Input) -> ()\n}\nfunc main() {\n  let s = S(f: { (x: inout Int) in x = 40 })\n  var i = 0\n  s.f(&i)\n  print(i)\n}";
+    assert_eq!(run(source), "40\n");
+}
+
+#[test]
+fn an_inout_function_is_called_with_an_ampersand_argument() {
+    let source = "func main() {\n  let f: (inout Int) -> () = { (x: inout Int) in x = 3 }\n  var i = 0\n  f(i)\n}";
+    assert!(build_error(source).contains("'&'"));
+}

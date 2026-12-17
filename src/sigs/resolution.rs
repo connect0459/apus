@@ -34,6 +34,11 @@ impl Signatures {
     pub fn resolve_type(&self, tr: &TypeRef, scope: &Scope, line: u32) -> CResult<Ty> {
         let name = tr.name();
         let args_given = !tr.args().is_empty();
+        if name == "inout"
+            && let [inner] = tr.args()
+        {
+            return Ok(self.cell_of(self.resolve_type(inner, scope, line)?));
+        }
         if name == "->" {
             let Some((ret, params)) = tr.args().split_last() else {
                 return Err(CheckError::at(line, "a function type needs a result type"));
