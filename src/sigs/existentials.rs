@@ -195,7 +195,7 @@ impl Signatures {
         }
         for (def, id) in enums {
             let decl = &self.enum_defs[def];
-            if decl.name().starts_with('$') || decl.name() == OPTIONAL {
+            if decl.name().starts_with('$') {
                 continue;
             }
             let ty = self.enum_ty(id);

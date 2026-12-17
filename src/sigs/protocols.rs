@@ -47,6 +47,10 @@ impl Signatures {
         if decl.name() == EQUATABLE
             || decl.name() == COMPARABLE
             || decl.name() == HASHABLE
+            || decl.name() == ENCODABLE
+            || decl.name() == DECODABLE
+            || decl.name() == CODABLE
+            || decl.name() == CASE_ITERABLE
             || decl.name() == NUMERIC
         {
             return Err(CheckError::at(

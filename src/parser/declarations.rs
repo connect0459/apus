@@ -424,7 +424,13 @@ impl Parser<'_> {
     pub(super) fn enum_decl(&mut self, line: u32) -> PResult<EnumDecl> {
         let name = self.name()?;
         let (generics, mut bounds) = self.generic_params()?;
-        let conformances = self.conformance_list()?;
+        let mut conformances = self.conformance_list()?;
+        if conformances
+            .first()
+            .is_some_and(|first| matches!(first.as_str(), "Int" | "String"))
+        {
+            conformances.remove(0);
+        }
         let context = self.where_clause(&generics, &mut bounds)?;
         self.reject_context(&context)?;
         self.expect_punct("{")?;

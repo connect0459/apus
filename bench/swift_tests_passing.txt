@@ -37,6 +37,7 @@ issue-85020.swift
 lifetime_nonmutating_address_only.swift
 multiple_varargs.swift
 nested_generics.swift
+nested_optional_multi_payload_enum_extra_inhabitant.swift
 object.swift
 opt_unowned.swift
 optional_lvalues.swift

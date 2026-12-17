@@ -214,7 +214,7 @@ impl Signatures {
         Ok(())
     }
 
-    pub(super) fn equatable_value(&self, ty: Ty) -> bool {
+    pub fn equatable_value(&self, ty: Ty) -> bool {
         match ty {
             Ty::Int | Ty::Bool | Ty::Str | Ty::Char | Ty::Enum(_) => true,
             Ty::Class(_) => {
@@ -226,10 +226,31 @@ impl Signatures {
             }
             Ty::Struct(_) => match self.unwrapped(ty) {
                 Some(inner) => self.equatable_value(inner),
-                None => self.enum_of(ty).is_none() && self.equality_leaves(0, ty).is_ok(),
+                None => match self.payload_enum(ty) {
+                    Some(_) => {
+                        self.declared_conformances(ty, &[]).contains(&EQUATABLE)
+                            && self.payloads_equatable(ty)
+                    }
+                    None => self.enum_of(ty).is_none() && self.equality_leaves(0, ty).is_ok(),
+                },
             },
             _ => false,
         }
+    }
+
+    pub fn payloads_equatable(&self, ty: Ty) -> bool {
+        self.payload_enum(ty).is_some_and(|sig| {
+            sig.cases()
+                .iter()
+                .all(|case| case.payload().iter().all(|t| self.equatable_value(*t)))
+        })
+    }
+
+    pub fn payload_enum(&self, ty: Ty) -> Option<Rc<EnumSig>> {
+        if self.unwrapped(ty).is_some() {
+            return None;
+        }
+        self.enum_of(ty).filter(|sig| sig.has_payload())
     }
 
     pub fn equality_leaves(&self, line: u32, ty: Ty) -> CResult<Vec<Vec<(usize, Ty)>>> {
@@ -263,6 +284,11 @@ impl Signatures {
                     if self
                         .unwrapped(member)
                         .is_some_and(|inner| self.equatable_value(inner)) =>
+                {
+                    leaves.push(path.clone());
+                }
+                Ty::Struct(_)
+                    if self.payload_enum(member).is_some() && self.equatable_value(member) =>
                 {
                     leaves.push(path.clone());
                 }
@@ -415,10 +441,13 @@ impl Signatures {
             return Ok(());
         }
         if self.enum_of(ty).is_some() {
+            if self.payloads_equatable(ty) {
+                return Ok(());
+            }
             return Err(CheckError::at(
                 line,
                 format!(
-                    "equality is not supported for '{name}': an enum with payloads cannot conform to 'Equatable' yet"
+                    "equality is not supported for '{name}': a payload of the enum is not Equatable"
                 ),
             ));
         }

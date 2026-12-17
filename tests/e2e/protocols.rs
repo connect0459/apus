@@ -1187,3 +1187,26 @@ fn a_conditional_conformance_decides_the_cast_of_a_type_parameter_value() {
     let source = "protocol Q {}\nstruct Car<T> { var n: Int }\nextension Car: Q where T: Error {}\nenum E: Error { case a }\nfunc cq<T>(_ v: T) -> Q? {\n  return v as? Q\n}\nfunc main() {\n  print(cq(Car<Int>(n: 1)) == nil)\n  print(cq(Car<E>(n: 1)) == nil)\n  let e: Error = E.a\n  print(cq(Car<Error>(n: 1)) == nil)\n}";
     assert_eq!(run(source), "true\nfalse\nfalse\n");
 }
+
+#[test]
+fn codable_is_a_standard_protocol_without_requirements() {
+    let source = "struct ID: Hashable, Codable {\n  let n: Int\n}\nenum Kind: Codable { case a, b(Int) }\nfunc keep<T: Codable>(_ x: T) -> T { return x }\nfunc main() {\n  print(keep(ID(n: 3)).n)\n  print(keep(Kind.b(2)))\n}";
+    assert_eq!(run(source), "3\nb(2)\n");
+}
+
+#[test]
+fn an_enum_may_name_a_raw_type_and_case_iterable() {
+    let source = "enum Level: String, CaseIterable, Codable {\n  case low, high\n}\nfunc main() {\n  let l = Level.high\n  print(l == Level.high)\n  print(l)\n}";
+    assert_eq!(run(source), "true\nhigh\n");
+}
+
+#[test]
+fn a_raw_value_is_not_provided_yet() {
+    let source = "enum Level: Int {\n  case low\n}\nfunc main() {\n  print(Level.low.rawValue)\n}";
+    assert!(!build_error(source).is_empty());
+}
+
+#[test]
+fn a_standard_protocol_cannot_be_declared_again() {
+    assert!(build_error("protocol Codable {}\nfunc main() {}").contains("standard protocol"));
+}

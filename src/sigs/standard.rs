@@ -217,8 +217,30 @@ pub(super) fn standard_protocols() -> HashMap<String, ProtocolSig> {
         inherits: Vec::new(),
         class_only: false,
     };
-    [equatable, comparable, hashable, numeric, error]
-        .into_iter()
-        .map(|p| (p.name.clone(), p))
-        .collect()
+    let marker = |name: &str, inherits: &[&str]| ProtocolSig {
+        name: name.to_string(),
+        requirements: Vec::new(),
+        associated: Vec::new(),
+        associated_bounds: Vec::new(),
+        inherits: inherits.iter().map(ToString::to_string).collect(),
+        class_only: false,
+    };
+    let encodable = marker(ENCODABLE, &[]);
+    let decodable = marker(DECODABLE, &[]);
+    let codable = marker(CODABLE, &[ENCODABLE, DECODABLE]);
+    let case_iterable = marker(CASE_ITERABLE, &[]);
+    [
+        equatable,
+        comparable,
+        hashable,
+        numeric,
+        error,
+        encodable,
+        decodable,
+        codable,
+        case_iterable,
+    ]
+    .into_iter()
+    .map(|p| (p.name.clone(), p))
+    .collect()
 }

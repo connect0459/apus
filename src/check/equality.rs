@@ -105,6 +105,44 @@ pub fn equality_function(sigs: &Signatures, ty: Ty, name: String) -> CResult<TFu
         ));
         body.push(TStmt::Return(Some(TExpr::Bool(true))));
         body
+    } else if let Some(sig) = sigs.payload_enum(ty) {
+        let tag = |side: LocalId| TExpr::Field {
+            base: Box::new(local(side, ty)),
+            index: 0,
+            ty: Ty::Int,
+        };
+        let mut body = vec![return_if(compare(BinOp::Ne, tag(left), tag(right)), false)];
+        for (case_index, case) in sig.cases().iter().enumerate() {
+            let mut checks = Vec::new();
+            for (position, element) in case.payload().iter().enumerate() {
+                let field = |side: LocalId| TExpr::Field {
+                    base: Box::new(local(side, ty)),
+                    index: case.slots()[position],
+                    ty: *element,
+                };
+                let same = cx.equality_of(0, *element, field(left), field(right))?;
+                checks.push(return_if(
+                    TExpr::Unary {
+                        op: UnaryOp::Not,
+                        expr: Box::new(same),
+                    },
+                    false,
+                ));
+            }
+            if !checks.is_empty() {
+                body.push(TStmt::If {
+                    cond: compare(
+                        BinOp::Eq,
+                        tag(left),
+                        TExpr::Int(i64::try_from(case_index).unwrap_or(i64::MAX)),
+                    ),
+                    then_body: checks,
+                    else_body: Vec::new(),
+                });
+            }
+        }
+        body.push(TStmt::Return(Some(TExpr::Bool(true))));
+        body
     } else {
         let same = cx.equality_of(0, ty, TExpr::Local(left, ty), TExpr::Local(right, ty))?;
         vec![TStmt::Return(Some(same))]
@@ -153,6 +191,52 @@ pub fn hash_function(sigs: &Signatures, ty: Ty, name: String) -> CResult<TFunc> 
             otherwise: Box::new(mix(TExpr::Int(1), hash_value(inner, payload))),
             ty: Ty::Int,
         }))]
+    } else if let Some(sig) = sigs.payload_enum(ty) {
+        let tag = TExpr::Field {
+            base: Box::new(local(subject, ty)),
+            index: 0,
+            ty: Ty::Int,
+        };
+        let acc = cx.temp(Ty::Int);
+        let mut body = vec![TStmt::Let {
+            local: acc,
+            init: mix(TExpr::Int(31), tag.clone()),
+        }];
+        for (case_index, case) in sig.cases().iter().enumerate() {
+            if case.payload().is_empty() {
+                continue;
+            }
+            let steps = case
+                .payload()
+                .iter()
+                .enumerate()
+                .map(|(position, element)| TStmt::Assign {
+                    local: acc,
+                    value: mix(
+                        local(acc, Ty::Int),
+                        hash_value(
+                            *element,
+                            TExpr::Field {
+                                base: Box::new(local(subject, ty)),
+                                index: case.slots()[position],
+                                ty: *element,
+                            },
+                        ),
+                    ),
+                })
+                .collect();
+            body.push(TStmt::If {
+                cond: compare(
+                    BinOp::Eq,
+                    tag.clone(),
+                    TExpr::Int(i64::try_from(case_index).unwrap_or(i64::MAX)),
+                ),
+                then_body: steps,
+                else_body: Vec::new(),
+            });
+        }
+        body.push(TStmt::Return(Some(local(acc, Ty::Int))));
+        body
     } else {
         let leaves = sigs.equality_leaves(0, ty)?;
         let mut acc = TExpr::Int(17);
@@ -181,6 +265,17 @@ impl<'a> FnCx<'a> {
         rhs: TExpr,
     ) -> CResult<TExpr> {
         let ty = lhs.ty();
+        if self.sigs.payload_enum(ty).is_some() {
+            let equal = self.equality_of(line, ty, lhs, rhs)?;
+            return Ok(if op == BinOp::Ne {
+                TExpr::Unary {
+                    op: UnaryOp::Not,
+                    expr: Box::new(equal),
+                }
+            } else {
+                equal
+            });
+        }
         let leaves = self.sigs.equality_leaves(line, ty)?;
         let left = self.temp(ty);
         let right = self.temp(ty);
@@ -248,6 +343,14 @@ impl<'a> FnCx<'a> {
             }
             _ if self.sigs.unwrapped(ty).is_some() => {
                 self.optional_equality(line, BinOp::Eq, lhs, rhs)
+            }
+            _ if self.sigs.payload_enum(ty).is_some() && self.sigs.equatable_value(ty) => {
+                Ok(TExpr::Call {
+                    callee: EQUAL.to_string(),
+                    type_args: vec![ty],
+                    args: vec![lhs, rhs],
+                    ret: Ty::Bool,
+                })
             }
             Ty::Struct(_) if self.sigs.enum_of(ty).is_none() => {
                 self.struct_equality(line, BinOp::Eq, lhs, rhs)

@@ -394,6 +394,8 @@ impl<'a> Instantiator<'a> {
                 };
                 matches!(held, Ty::Int | Ty::Bool | Ty::Str | Ty::Char | Ty::Enum(_))
                     || sigs.is_declared_struct(held)
+                    || sigs.unwrapped(held).is_some()
+                    || sigs.payload_enum(held).is_some()
             });
         }
         if conformers.is_empty() && (method == SHOW || method == SHOW_ELEMENT) {

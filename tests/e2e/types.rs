@@ -131,3 +131,36 @@ fn an_associated_type_of_a_concrete_type_can_construct_a_value() {
         "7\n2\n"
     );
 }
+
+const TAGGED: &str =
+    "enum Tag: Hashable {\n  case none\n  case num(Int)\n  case pair(String, Bool)\n}\n";
+
+#[test]
+fn an_enum_with_payloads_is_equal_when_the_case_and_the_payload_are_equal() {
+    let source = format!(
+        "{TAGGED}func main() {{\n  print(Tag.num(1) == Tag.num(1))\n  print(Tag.num(1) == Tag.num(2))\n  print(Tag.num(1) == Tag.none)\n  print(Tag.pair(\"a\", true) == Tag.pair(\"a\", true))\n  print(Tag.pair(\"a\", true) != Tag.pair(\"a\", false))\n  print(Tag.none == Tag.none)\n}}"
+    );
+    assert_eq!(run(&source), "true\nfalse\nfalse\ntrue\ntrue\ntrue\n");
+}
+
+#[test]
+fn an_enum_with_payloads_hashes_by_case_and_payload() {
+    let source = format!(
+        "{TAGGED}func main() {{\n  var seen = Set<Tag>()\n  seen.insert(Tag.num(1))\n  seen.insert(Tag.num(1))\n  seen.insert(Tag.num(2))\n  seen.insert(Tag.none)\n  print(seen.count)\n  print(seen.contains(Tag.num(2)))\n  print(seen.contains(Tag.pair(\"x\", false)))\n}}"
+    );
+    assert_eq!(run(&source), "3\ntrue\nfalse\n");
+}
+
+#[test]
+fn a_struct_holding_an_enum_with_payloads_is_hashable() {
+    let source = format!(
+        "{TAGGED}struct Key: Hashable {{\n  let tag: Tag\n  let n: Int\n}}\nfunc main() {{\n  var d = [Key: Int]()\n  d[Key(tag: Tag.num(1), n: 1)] = 5\n  print(d[Key(tag: Tag.num(1), n: 1)] ?? 0)\n  print(d[Key(tag: Tag.num(2), n: 1)] ?? 0)\n}}"
+    );
+    assert_eq!(run(&source), "5\n0\n");
+}
+
+#[test]
+fn an_enum_with_a_payload_that_is_not_equatable_cannot_declare_equatable() {
+    let source = "class K {}\nenum Bad: Equatable { case k(K) }\nfunc main() {}";
+    assert!(build_error(source).contains("not Equatable"));
+}

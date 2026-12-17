@@ -266,3 +266,16 @@ fn an_enum_with_payloads_evaluates_the_printed_value_once() {
     );
     assert_eq!(run(&source), "0\ncircle(4)\n");
 }
+
+#[test]
+fn an_optional_prints_as_a_protocol_value_and_inside_an_any_array() {
+    let source = "func main() {\n  let x: Int? = nil\n  let y: Int? = 3\n  print(x as Any)\n  print(y as Any)\n  let items: [Any] = [x, y, 1]\n  print(items)\n}";
+    assert_eq!(run(source), "nil\nOptional(3)\n[nil, Optional(3), 1]\n");
+}
+
+#[test]
+fn an_enum_with_payloads_prints_as_an_any_value() {
+    let source =
+        format!("{PAYLOADS}func main() {{\n  let s: Any = Shape.circle(2)\n  print(s)\n}}");
+    assert_eq!(run(&source), "circle(2)\n");
+}

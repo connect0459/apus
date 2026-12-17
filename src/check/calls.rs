@@ -342,7 +342,9 @@ impl<'a> FnCx<'a> {
                     matches!(lhs, Ty::Int | Ty::Bool | Ty::Str | Ty::Char | Ty::Enum(_))
                         || self.sigs.array_element(lhs).is_some()
                         || self.sigs.table_parts(lhs).is_some()
-                        || (lhs.is_struct() && self.sigs.enum_of(lhs).is_none());
+                        || (lhs.is_struct() && self.sigs.enum_of(lhs).is_none())
+                        || (self.sigs.payload_enum(lhs).is_some()
+                            && self.sigs.conforms(lhs, EQUATABLE));
                 if comparable {
                     Ok(())
                 } else {

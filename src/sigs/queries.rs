@@ -151,7 +151,13 @@ impl Signatures {
                 .is_some_and(|element| self.hashable(element)),
             Ty::Struct(_) => match self.unwrapped(ty) {
                 Some(inner) => self.hashable(inner),
-                None => self.enum_of(ty).is_none() && self.equality_leaves(0, ty).is_ok(),
+                None => match self.payload_enum(ty) {
+                    Some(sig) => sig
+                        .cases()
+                        .iter()
+                        .all(|case| case.payload().iter().all(|t| self.hashable(*t))),
+                    None => self.enum_of(ty).is_none() && self.equality_leaves(0, ty).is_ok(),
+                },
             },
             _ => false,
         }
