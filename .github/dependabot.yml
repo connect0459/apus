@@ -1,5 +1,5 @@
 # Dependabot configuration for automated dependency updates
-# Creates separate PRs for dev-deps and production deps
+# Groups development and production deps of each ecosystem into a single PR
 # https://docs.github.com/github/administering-a-repository/configuration-options-for-dependency-updates
 
 version: 2
@@ -16,10 +16,9 @@ updates:
       - "dependencies"
       - "rust"
     groups:
-      dev-deps:
-        dependency-type: "development"
       deps:
-        dependency-type: "production"
+        patterns:
+          - "*"
     commit-message:
       prefix: "chore"
       include: "scope"
