@@ -174,8 +174,8 @@ fn a_loop_condition_releases_its_temporaries_on_every_test() {
 
 #[test]
 fn many_instances_can_be_created_and_released() {
-    let source = "class Node {\n  var v: Int\n}\nfunc main() {\n  var i = 0\n  var total = 0\n  while i < 100000 {\n    let n = Node(v: i)\n    total += n.v - i + 1\n    i += 1\n  }\n  print(total)\n}";
-    assert_eq!(run(source), "100000\n");
+    let source = "class Node {\n  var v: Int\n}\nfunc main() {\n  var i = 0\n  var total = 0\n  while i < 1000000 {\n    let n = Node(v: i)\n    total += n.v - i + 1\n    i += 1\n  }\n  print(total)\n}";
+    assert_eq!(run(source), "1000000\n");
 }
 
 #[test]
@@ -601,4 +601,23 @@ fn an_unowned_member_must_hold_a_class_type() {
     assert!(
         build_error("struct S {\n  unowned var n: Int?\n}\nfunc main() { }").contains("unowned")
     );
+}
+
+#[test]
+fn releasing_a_very_long_chain_of_instances_does_not_overflow_the_stack() {
+    let source = "class Node {\n  var next: Node?\n}\n\
+        func build() -> Node? {\n  var first: Node? = nil\n  var i = 0\n  while i < 1000000 {\n    let n = Node()\n    n.next = first\n    first = n\n    i += 1\n  }\n  return first\n}\n\
+        func main() {\n  var list = build()\n  list = nil\n  print(1)\n}";
+    assert_eq!(run(source), "1\n");
+}
+
+#[test]
+fn every_instance_of_a_very_long_chain_is_deinitialized() {
+    let source = "var gone = 0\n\
+        class Node {\n  var next: Node?\n  deinit { gone += 1 }\n}\n\
+        func build() -> Node? {\n  var first: Node? = nil\n  var i = 0\n  while i < 1000000 {\n    let n = Node()\n    n.next = first\n    first = n\n    i += 1\n  }\n  return first\n}\n\
+        var list = build()\n\
+        list = nil\n\
+        print(gone)";
+    assert_eq!(run(source), "1000000\n");
 }

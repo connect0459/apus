@@ -36,6 +36,7 @@ use crate::types::{StructId, Ty};
 
 mod arrays;
 mod calls;
+mod destroy;
 mod expressions;
 mod memory;
 mod output;
@@ -191,6 +192,16 @@ impl Backend {
         let call_conv = self.isa.default_call_conv();
         ctx.func.signature = signature(call_conv, func.param_types(), func.ret());
         let (symbols, literals) = emit_function(&*self.isa, ctx, builder_ctx, structs, func)?;
+        self.finish_entry(ctx, symbol(func.name()), symbols, literals)
+    }
+
+    fn finish_entry(
+        &self,
+        ctx: &mut Context,
+        name: String,
+        symbols: Vec<SymbolRef>,
+        literals: Vec<Literal>,
+    ) -> GResult<FuncEntry> {
         ctx.compile(&*self.isa, &mut ControlPlane::default())
             .map_err(|e| CodegenError::from(format!("{:?}", e.inner)))?;
         let compiled = ctx
@@ -204,16 +215,12 @@ impl Backend {
             .iter()
             .map(|reloc| entry_reloc(reloc, &ctx.func, &symbols))
             .collect::<GResult<Vec<_>>>()?;
-        Ok(FuncEntry::new(
-            symbol(func.name()),
-            alignment,
-            code,
-            relocs,
-            literals,
-        ))
+        Ok(FuncEntry::new(name, alignment, code, relocs, literals))
     }
 
-    pub fn assemble(&self, entries: &[FuncEntry]) -> GResult<Vec<u8>> {
+    pub fn assemble(&self, program: &[FuncEntry]) -> GResult<Vec<u8>> {
+        let destroy = self.destroy_entry()?;
+        let entries: Vec<&FuncEntry> = program.iter().chain(std::iter::once(&destroy)).collect();
         let builder = ObjectBuilder::new(self.isa.clone(), "apus", default_libcall_names())?;
         let mut module = ObjectModule::new(builder);
         let mut funcs: HashMap<String, FuncId> = HashMap::new();
@@ -226,11 +233,11 @@ impl Backend {
         for (name, bytes) in RUNTIME_DATA {
             data.insert(name.to_string(), define_text(&mut module, name, bytes)?);
         }
-        for entry in entries {
+        for entry in entries.iter() {
             let id = module.declare_function(entry.symbol(), Linkage::Export, &placeholder)?;
             funcs.insert(entry.symbol().to_string(), id);
         }
-        for entry in entries {
+        for entry in entries.iter() {
             for reloc in entry.relocs() {
                 if let SymbolRef::Data(name) = reloc.target()
                     && name.starts_with(GLOBAL_PREFIX)
@@ -246,7 +253,7 @@ impl Backend {
             }
         }
         let mut pending: Vec<(DataId, &Literal)> = Vec::new();
-        for entry in entries {
+        for entry in entries.iter() {
             for literal in entry.literals() {
                 if !data.contains_key(literal.name()) {
                     let writable = !literal.relocs().is_empty();
@@ -281,7 +288,7 @@ impl Backend {
             }
             module.define_data(id, &description)?;
         }
-        for entry in entries {
+        for entry in entries.iter() {
             let relocs = entry
                 .relocs()
                 .iter()

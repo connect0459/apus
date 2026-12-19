@@ -16,6 +16,7 @@ conditional_conformances_smoke.swift
 constructor.swift
 conversions.swift
 defer.swift
+deinit_recursive_no_overflow.swift
 dependent_reabstraction.swift
 destructors.swift
 error_self_conformance.swift

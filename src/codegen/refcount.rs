@@ -232,15 +232,7 @@ impl Emitter<'_, '_> {
             let merge = this.builder.create_block();
             this.builder.ins().brif(last, destroy, &[], decrement, &[]);
             this.builder.switch_to_block(destroy);
-            let descriptor =
-                this.builder
-                    .ins()
-                    .load(types::I64, flags, value, field_offset(DESC_SLOT));
-            let drop_fn = this.builder.ins().load(types::I64, flags, descriptor, 0);
-            let mut sig = Signature::new(this.call_conv);
-            sig.params.push(AbiParam::new(types::I64));
-            let sig = this.builder.import_signature(sig);
-            this.builder.ins().call_indirect(sig, drop_fn, &[value]);
+            this.call_destroy(value);
             this.builder.ins().jump(merge, &[]);
             this.builder.switch_to_block(decrement);
             let next = this.builder.ins().iadd_imm_s(count, -1);
