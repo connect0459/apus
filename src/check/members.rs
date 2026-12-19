@@ -583,6 +583,12 @@ impl<'a> FnCx<'a> {
                 return self.library_call(line, callee, name, vec![base], &[]);
             }
         }
+        if base.ty() == Ty::Int && name == "bitWidth" {
+            return Ok(TExpr::Then {
+                value: Box::new(TExpr::Int(64)),
+                after: vec![TStmt::Eval(base)],
+            });
+        }
         if base.ty() == Ty::Char {
             return self.character_property(line, base, name);
         }

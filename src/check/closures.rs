@@ -441,6 +441,7 @@ impl<'a> FnCx<'a> {
         let single = match statements {
             [only] => match only.kind() {
                 StmtKind::Expr(expr) => Some(expr),
+                StmtKind::Return(Some(expr)) if annotated.is_none() => Some(expr),
                 _ => None,
             },
             _ => None,

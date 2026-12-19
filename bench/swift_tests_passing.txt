@@ -21,6 +21,7 @@ dependent_reabstraction.swift
 destructors.swift
 error_self_conformance.swift
 extended_existential_copying.swift
+external_key_path_ref.swift
 field_offset_generic.swift
 functions.swift
 generalized_accessors.swift

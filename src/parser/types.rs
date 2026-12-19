@@ -121,7 +121,11 @@ impl Parser<'_> {
                     args.extend(self.type_args()?);
                 }
             }
-            TypeRef::new(name, args)
+            if name == "KeyPath" && args.len() == 2 {
+                TypeRef::new("->".to_string(), args)
+            } else {
+                TypeRef::new(name, args)
+            }
         };
         if self.is_punct("&") && self.peek_at(1).is_some_and(is_name) {
             let mut members = vec![ty.name().to_string()];

@@ -453,11 +453,13 @@ impl<'a> FnCx<'a> {
         }
         let mut values = Vec::with_capacity(members.len());
         let mut omitted = Vec::new();
+        let mut deferred = Vec::new();
         let mut given = args.iter().peekable();
         for (position, field) in members.iter().enumerate() {
+            let last = position + 1 == members.len();
             let wanted = given
                 .peek()
-                .is_some_and(|a| a.label() == Some(field.name()));
+                .is_some_and(|a| a.label() == Some(field.name()) || (a.is_trailing() && last));
             let default = default_of(field.name());
             let value = match (wanted, default) {
                 (true, _) => given.next().map(Arg::value),
@@ -475,6 +477,14 @@ impl<'a> FnCx<'a> {
             let Some(value) = value else { continue };
             if inferring && !wanted {
                 omitted.push(position);
+                continue;
+            }
+            if inferring
+                && let ExprKind::Closure(closure) = value.kind()
+                && sigs.func_parts(field.ty()).is_some()
+            {
+                deferred.push((values.len(), position, closure));
+                values.push(TExpr::Int(0));
                 continue;
             }
             if !inferring {
@@ -504,6 +514,45 @@ impl<'a> FnCx<'a> {
                     None => format!("'{}' takes labeled values", sig.name()),
                 },
             ));
+        }
+        if !deferred.is_empty() {
+            let mut bound: Vec<Option<Ty>> = vec![None; generics.len()];
+            let mut at = 0;
+            for (position, field) in members.iter().enumerate() {
+                if omitted.contains(&position) {
+                    continue;
+                }
+                if !deferred.iter().any(|(index, ..)| *index == at) {
+                    let mut attempt = bound.clone();
+                    if sigs.unify(field.ty(), values[at].ty(), &mut attempt) {
+                        bound = attempt;
+                    }
+                }
+                at += 1;
+            }
+            for (index, position, closure) in deferred {
+                let Some((pattern_params, pattern_ret)) = sigs.func_parts(members[position].ty())
+                else {
+                    continue;
+                };
+                let implicit = closure.params().is_none();
+                let known: Option<Vec<Ty>> = pattern_params
+                    .iter()
+                    .map(|p| {
+                        sigs.subst_known(*p, &bound)
+                            .map(|ty| Signatures::rewritten(ty, &self.rewrites))
+                            .or_else(|| implicit.then_some(Ty::Void))
+                    })
+                    .collect();
+                let ret = sigs
+                    .subst_known(pattern_ret, &bound)
+                    .map(|ty| Signatures::rewritten(ty, &self.rewrites));
+                values[index] = self.closure_value(line, closure, known, ret)?;
+                let mut attempt = bound.clone();
+                if sigs.unify(members[position].ty(), values[index].ty(), &mut attempt) {
+                    bound = attempt;
+                }
+            }
         }
         let id = if inferring {
             let patterns: Vec<Ty> = members

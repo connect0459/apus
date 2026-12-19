@@ -910,3 +910,39 @@ fn an_inout_function_is_called_with_an_ampersand_argument() {
     let source = "func main() {\n  let f: (inout Int) -> () = { (x: inout Int) in x = 3 }\n  var i = 0\n  f(i)\n}";
     assert!(build_error(source).contains("'&'"));
 }
+
+#[test]
+fn a_key_path_with_an_implicit_root_is_a_function_of_its_context() {
+    let source = "struct P {\n  var x: Int\n}\nfunc read(_ p: P, _ f: (P) -> Int) -> Int { return f(p) }\nfunc main() {\n  print(read(P(x: 7), \\.x))\n}";
+    assert_eq!(run(source), "7\n");
+}
+
+#[test]
+fn a_key_path_with_a_named_root_follows_a_chain_of_members() {
+    let source = "struct Inner {\n  var n: Int\n}\nstruct Outer {\n  var inner: Inner\n}\nfunc main() {\n  let f = \\Outer.inner.n\n  print(f(Outer(inner: Inner(n: 4))))\n}";
+    assert_eq!(run(source), "4\n");
+}
+
+#[test]
+fn a_member_of_the_type_key_path_is_stored_as_a_function() {
+    let source = "struct P {\n  var x: Int\n}\nstruct Holder {\n  var path: KeyPath<P, Int>\n}\nfunc main() {\n  let h = Holder(path: \\.x)\n  print(h.path(P(x: 9)))\n}";
+    assert_eq!(run(source), "9\n");
+}
+
+#[test]
+fn a_closure_that_only_returns_a_value_gives_the_result_of_a_generic_call() {
+    let source = "func h<T>(_ f: (Int) -> T) -> T { return f(1) }\nfunc main() {\n  print(h { return \"a\" })\n}";
+    assert_eq!(run(source), "a\n");
+}
+
+#[test]
+fn a_trailing_closure_gives_the_last_member_of_a_generic_memberwise_initializer() {
+    let source = "struct C<B, V> {\n  var base: B\n  var f: (B) -> V\n}\nfunc main() {\n  let c = C(base: 20) {\n    return $0 + 1\n  }\n  print(c.f(c.base))\n}";
+    assert_eq!(run(source), "21\n");
+}
+
+#[test]
+fn a_collection_bound_names_the_element_of_a_struct_member() {
+    let source = "struct Box<B> where B: Collection {\n  var base: B\n  var read: (B.Element) -> Int\n}\nfunc main() {\n  let b = Box(base: 1...3, read: { $0 * 2 })\n  print(b.read(4))\n}";
+    assert_eq!(run(source), "8\n");
+}

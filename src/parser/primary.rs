@@ -301,6 +301,10 @@ impl Parser<'_> {
                     ))),
                 ));
             }
+            Some(Token::Punct(p)) if p == "\\" => {
+                self.pos += 1;
+                return self.key_path(line);
+            }
             Some(Token::Punct(p)) if p == "$" => {
                 if let Some(Token::Int(n)) = self.peek_at(1) {
                     let name = format!("${n}");
@@ -366,4 +370,45 @@ impl Parser<'_> {
         self.pos += 1;
         Ok(Expr::new(line, kind))
     }
+}
+
+impl Parser<'_> {
+    fn key_path(&mut self, line: u32) -> PResult<Expr> {
+        let root = match self.peek() {
+            Some(Token::Ident(name)) if is_type_start(name) => {
+                let root = TypeRef::from(name.as_str());
+                self.pos += 1;
+                Some(root)
+            }
+            _ => None,
+        };
+        let parameter = if root.is_some() { "$keypath" } else { "$0" };
+        let mut body = Expr::new(line, ExprKind::Ident(parameter.to_string()));
+        if !self.is_punct(".") {
+            return self.fail("expected '.' in a key path");
+        }
+        while self.eat_punct(".") {
+            let name = self.name()?;
+            body = Expr::new(
+                line,
+                ExprKind::Member {
+                    base: Box::new(body),
+                    name,
+                },
+            );
+        }
+        let params = root.map(|ty| vec![ClosureParam::new(parameter.to_string(), Some(ty))]);
+        Ok(Expr::new(
+            line,
+            ExprKind::Closure(Box::new(ClosureExpr::new(
+                params,
+                None,
+                vec![Stmt::new(line, StmtKind::Expr(body))],
+            ))),
+        ))
+    }
+}
+
+fn is_type_start(name: &str) -> bool {
+    name.chars().next().is_some_and(char::is_uppercase)
 }

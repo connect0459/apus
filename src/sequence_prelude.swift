@@ -6,6 +6,7 @@ protocol Sequence {
   associatedtype Iterator: IteratorProtocol
   func makeIterator() -> Iterator
 }
+protocol Collection: Sequence {}
 struct IndexingIterator<Element>: IteratorProtocol {
   var items: [Element]
   var index: Int
@@ -15,13 +16,13 @@ struct IndexingIterator<Element>: IteratorProtocol {
     return items[index - 1]
   }
 }
-extension Array: Sequence {
+extension Array: Collection {
   typealias Iterator = IndexingIterator<Element>
   func makeIterator() -> IndexingIterator<Element> {
     return IndexingIterator(items: self, index: 0)
   }
 }
-extension Set: Sequence {
+extension Set: Collection {
   typealias Iterator = IndexingIterator<Element>
   func makeIterator() -> IndexingIterator<Element> {
     var items = [Element]()
@@ -29,7 +30,7 @@ extension Set: Sequence {
     return IndexingIterator(items: items, index: 0)
   }
 }
-extension Dictionary: Sequence {
+extension Dictionary: Collection {
   typealias Iterator = IndexingIterator<(Key, Value)>
   func makeIterator() -> IndexingIterator<(Key, Value)> {
     var items = [(Key, Value)]()
@@ -46,21 +47,21 @@ struct RangeIterator: IteratorProtocol {
     return current - 1
   }
 }
-struct Range: Sequence {
+struct Range: Collection {
   var lowerBound: Int
   var upperBound: Int
   func makeIterator() -> RangeIterator {
     return RangeIterator(current: lowerBound, end: upperBound)
   }
 }
-struct ClosedRange: Sequence {
+struct ClosedRange: Collection {
   var lowerBound: Int
   var upperBound: Int
   func makeIterator() -> RangeIterator {
     return RangeIterator(current: lowerBound, end: upperBound + 1)
   }
 }
-extension String: Sequence {
+extension String: Collection {
   typealias Iterator = IndexingIterator<Character>
   func makeIterator() -> IndexingIterator<Character> {
     var items = [Character]()

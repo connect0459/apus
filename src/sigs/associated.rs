@@ -20,14 +20,7 @@ impl Signatures {
                         self.push_projection(&mut scope, &path, Ty::Param(index), &[id]);
                     }
                 }
-                if protocol == SEQUENCE
-                    && let Some(element) = scope
-                        .iter()
-                        .find(|(path, _)| *path == format!("{name}.Iterator.Element"))
-                        .map(|(_, ty)| *ty)
-                {
-                    scope.push((format!("{name}.Element"), element));
-                }
+                push_element_alias(&mut scope, name, protocol);
             }
         }
         scope
@@ -117,6 +110,7 @@ impl Signatures {
                     let path = format!("{name}.{item}");
                     self.push_projection(&mut scope, &path, *arg, &[id]);
                 }
+                push_element_alias(&mut scope, name, protocol);
             }
         }
         for (name, alias) in self.owner_aliases(owner) {
@@ -434,4 +428,14 @@ pub(super) fn with_own_parameters(ty: &TypeRef, owner: &str, generics: &[String]
         .map(|a| with_own_parameters(a, owner, generics))
         .collect();
     TypeRef::new(ty.name().to_string(), args)
+}
+
+fn push_element_alias(scope: &mut Vec<(String, Ty)>, name: &str, protocol: &str) {
+    if protocol != SEQUENCE {
+        return;
+    }
+    let path = format!("{name}.Iterator.Element");
+    if let Some(element) = scope.iter().find(|(p, _)| *p == path).map(|(_, ty)| *ty) {
+        scope.push((format!("{name}.Element"), element));
+    }
 }

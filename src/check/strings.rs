@@ -295,6 +295,23 @@ impl<'a> FnCx<'a> {
 
     pub(super) fn string_conversion(&mut self, line: u32, args: &[Arg]) -> CResult<TExpr> {
         let usage = "String takes exactly one unlabeled argument";
+        if let [value, radix, rest @ ..] = args
+            && value.label().is_none()
+            && radix.label() == Some("radix")
+        {
+            let uppercase = match rest {
+                [] => Arg::new(
+                    Some("uppercase".to_string()),
+                    Expr::new(line, ExprKind::Bool(false)),
+                ),
+                [one] if one.label() == Some("uppercase") => one.clone(),
+                _ => return Err(CheckError::at(line, usage)),
+            };
+            self.expected = Some(Ty::Int);
+            let number = self.value(value.value())?;
+            let given = [radix.clone(), uppercase];
+            return self.library_call(line, "_intText", "String", vec![number], &given);
+        }
         let [arg] = args else {
             return Err(CheckError::at(line, usage));
         };

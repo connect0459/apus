@@ -532,3 +532,14 @@ fn a_unicode_scalar_from_a_character_or_a_literal_is_that_character() {
     let source = "func main() {\n  let c: Character = \"x\"\n  print(UnicodeScalar(c), UnicodeScalar(\"y\"))\n}";
     assert_eq!(run(source), "x y\n");
 }
+
+#[test]
+fn a_string_from_an_integer_with_a_radix_writes_the_digits_of_that_base() {
+    let source = "func main() {\n  print(String(5, radix: 2))\n  print(String(-255, radix: 16))\n  print(String(255, radix: 16, uppercase: true))\n  print(String(0, radix: 8))\n}";
+    assert_eq!(run(source), "101\n-ff\nFF\n0\n");
+}
+
+#[test]
+fn the_bit_width_of_an_integer_is_64() {
+    assert_eq!(run("func main() {\n  print(3.bitWidth)\n}"), "64\n");
+}

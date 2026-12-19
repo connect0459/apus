@@ -4,6 +4,7 @@ const ARRAY: &str = include_str!("array_prelude.swift");
 const LAZY: &str = include_str!("lazy_prelude.swift");
 const DESCRIBABLE: &str = include_str!("describable_prelude.swift");
 const SEQUENCE: &str = include_str!("sequence_prelude.swift");
+const RADIX: &str = include_str!("radix_prelude.swift");
 const MANAGED: &str = include_str!("managed_prelude.swift");
 
 const ARRAY_WORDS: [&str; 6] = [
@@ -21,12 +22,17 @@ pub fn extras(tokens: &[Spanned]) -> String {
     let mut describable = false;
     let mut sequence = false;
     let mut managed = false;
+    let mut radix = false;
     for spanned in tokens {
         if let Token::Ident(word) = spanned.token() {
             array |= ARRAY_WORDS.contains(&word.as_str());
             lazy |= word == "lazy";
             describable |= word == "CustomStringConvertible";
-            sequence |= matches!(word.as_str(), "Sequence" | "IteratorProtocol");
+            sequence |= matches!(
+                word.as_str(),
+                "Sequence" | "IteratorProtocol" | "Collection"
+            );
+            radix |= word == "radix";
             managed |= matches!(word.as_str(), "ManagedBuffer" | "ManagedBufferPointer");
         }
     }
@@ -45,6 +51,9 @@ pub fn extras(tokens: &[Spanned]) -> String {
     }
     if managed {
         text.push_str(MANAGED);
+    }
+    if radix {
+        text.push_str(RADIX);
     }
     text
 }
@@ -68,6 +77,18 @@ mod tests {
         let text = extras_of("func main() { let a = [1].reversed() }");
         assert!(text.contains("func _arrayReversed"));
         assert!(!text.contains("LazySequence"));
+    }
+
+    #[test]
+    fn the_radix_word_adds_the_integer_text_function() {
+        let text = extras_of("func main() { print(String(5, radix: 2)) }");
+        assert!(text.contains("func _intText"));
+    }
+
+    #[test]
+    fn the_collection_word_adds_the_sequence_library() {
+        let text = extras_of("func f<C: Collection>(_ c: C) { }");
+        assert!(text.contains("protocol Collection"));
     }
 
     #[test]
