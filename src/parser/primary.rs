@@ -244,6 +244,7 @@ impl Parser<'_> {
         let line = self.line();
         let kind = match self.peek() {
             Some(Token::Int(n)) => ExprKind::Int(*n),
+            Some(Token::Double(x)) => ExprKind::Double(*x),
             Some(Token::Str(s)) => ExprKind::Str(s.clone()),
             Some(Token::Ident(s)) if s == "true" => ExprKind::Bool(true),
             Some(Token::Ident(s)) if s == "false" => ExprKind::Bool(false),

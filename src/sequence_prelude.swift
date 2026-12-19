@@ -2,9 +2,33 @@ protocol IteratorProtocol {
   associatedtype Element
   mutating func next() -> Element?
 }
+class AnyIterator {
+  func next() -> Any? {
+    return nil
+  }
+}
+final class ErasedIterator<I: IteratorProtocol>: AnyIterator {
+  var it: I
+  init(_ it: I) {
+    self.it = it
+  }
+  override func next() -> Any? {
+    var local = it
+    let x = local.next()
+    it = local
+    if let y = x { return y }
+    return nil
+  }
+}
 protocol Sequence {
   associatedtype Iterator: IteratorProtocol
   func makeIterator() -> Iterator
+  func _anyIterator() -> AnyIterator
+}
+extension Sequence {
+  func _anyIterator() -> AnyIterator {
+    return ErasedIterator(makeIterator())
+  }
 }
 protocol Collection: Sequence {}
 struct IndexingIterator<Element>: IteratorProtocol {

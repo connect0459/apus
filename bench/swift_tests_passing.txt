@@ -52,6 +52,7 @@ rdar15674812.swift
 selector_arguments.swift
 simple.swift
 slices.swift
+statements.swift
 subscripting.swift
 super_constructor.swift
 ternary_expr.swift

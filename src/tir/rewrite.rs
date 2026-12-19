@@ -218,7 +218,11 @@ impl<E> Rewriter<'_, E> {
                     let lhs = args.pop();
                     match (lhs, rhs) {
                         (Some(lhs), Some(rhs)) => TExpr::Binary {
-                            op,
+                            op: if lhs.ty() == Ty::Double {
+                                op.for_double()
+                            } else {
+                                op
+                            },
                             lhs: Box::new(lhs),
                             rhs: Box::new(rhs),
                         },
@@ -380,7 +384,9 @@ impl<E> Rewriter<'_, E> {
             return Ok(replaced);
         }
         Ok(match expr {
-            TExpr::Int(_) | TExpr::Bool(_) | TExpr::Str(_) | TExpr::Char(_) => expr.clone(),
+            TExpr::Int(_) | TExpr::Double(_) | TExpr::Bool(_) | TExpr::Str(_) | TExpr::Char(_) => {
+                expr.clone()
+            }
             TExpr::Local(local, ty) => TExpr::Local(*local, (self.ty)(*ty)?),
             TExpr::Unary { op, expr } => TExpr::Unary {
                 op: *op,

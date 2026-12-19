@@ -15,6 +15,7 @@ pub(super) fn depth_of(kind: &ExprKind) -> u32 {
         | ExprKind::Closure(_)
         | ExprKind::ChainValue
         | ExprKind::Int(_)
+        | ExprKind::Double(_)
         | ExprKind::Bool(_)
         | ExprKind::Str(_)
         | ExprKind::Ident(_)
@@ -234,6 +235,7 @@ pub enum ExprKind {
     },
     ChainValue,
     Int(i64),
+    Double(f64),
     Bool(bool),
     Str(String),
     Ident(String),
@@ -341,6 +343,8 @@ pub enum UnaryOp {
     Neg,
     Not,
     BitNot,
+    ToDouble,
+    ToInt,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -365,9 +369,23 @@ pub enum BinOp {
     BitXor,
     Shl,
     Shr,
+    FAdd,
+    FSub,
+    FMul,
+    FDiv,
 }
 
 impl BinOp {
+    pub fn for_double(self) -> BinOp {
+        match self {
+            BinOp::Add => BinOp::FAdd,
+            BinOp::Sub => BinOp::FSub,
+            BinOp::Mul => BinOp::FMul,
+            BinOp::Div => BinOp::FDiv,
+            other => other,
+        }
+    }
+
     pub fn symbol(self) -> &'static str {
         match self {
             BinOp::Add => "+",
@@ -390,6 +408,10 @@ impl BinOp {
             BinOp::BitXor => "^",
             BinOp::Shl => "<<",
             BinOp::Shr => ">>",
+            BinOp::FAdd => "+",
+            BinOp::FSub => "-",
+            BinOp::FMul => "*",
+            BinOp::FDiv => "/",
         }
     }
 }

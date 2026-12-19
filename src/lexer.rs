@@ -2,6 +2,7 @@
 pub enum Token {
     Ident(String),
     Int(i64),
+    Double(f64),
     Str(String),
     Interp(Vec<Piece>),
     Punct(String),
@@ -156,6 +157,32 @@ fn skip_code(chars: &[char], mut at: usize) -> Option<usize> {
         at += 1;
     }
     None
+}
+
+fn float_end(chars: &[char], at: usize) -> Option<usize> {
+    let digits = |from: usize| {
+        let mut end = from;
+        while chars
+            .get(end)
+            .is_some_and(|c| c.is_ascii_digit() || *c == '_')
+        {
+            end += 1;
+        }
+        end
+    };
+    let mut end = at;
+    let mut fractional = false;
+    if chars.get(end) == Some(&'.') && chars.get(end + 1).is_some_and(char::is_ascii_digit) {
+        end = digits(end + 1);
+        fractional = true;
+    }
+    if matches!(chars.get(end), Some('e' | 'E')) {
+        let sign = usize::from(matches!(chars.get(end + 1), Some('+' | '-')));
+        if chars.get(end + 1 + sign).is_some_and(char::is_ascii_digit) {
+            return Some(digits(end + 1 + sign));
+        }
+    }
+    fractional.then_some(end)
 }
 
 fn skip_string(chars: &[char], mut at: usize) -> Option<usize> {
@@ -535,6 +562,7 @@ fn lex_from(
             if radix != 10 {
                 i += 2;
             }
+            let number_start = i;
             let mut value: i64 = 0;
             let mut digits = 0;
             while i < chars.len() && (chars[i].is_digit(radix) || chars[i] == '_') {
@@ -555,6 +583,25 @@ fn lex_from(
                     line,
                     message: "a number prefix needs digits".to_string(),
                 });
+            }
+            if radix == 10
+                && let Some(end) = float_end(&chars, i)
+                && !matches!(out.last(), Some(Spanned { token: Token::Punct(p), .. }) if p == "." || p == "$")
+            {
+                let text: String = chars[number_start..end]
+                    .iter()
+                    .filter(|ch| **ch != '_')
+                    .collect();
+                let number = text.parse::<f64>().map_err(|_| LexError {
+                    line,
+                    message: "a malformed floating-point literal".to_string(),
+                })?;
+                i = end;
+                out.push(Spanned {
+                    token: Token::Double(number),
+                    line,
+                });
+                continue;
             }
             out.push(Spanned {
                 token: Token::Int(value),
@@ -671,6 +718,48 @@ mod tests {
 
     fn punct(s: &str) -> Token {
         Token::Punct(s.to_string())
+    }
+
+    #[test]
+    fn a_decimal_point_followed_by_digits_makes_a_floating_point_literal() {
+        assert_eq!(tokens("2.5"), vec![Token::Double(2.5)]);
+        assert_eq!(tokens("1_0.5e2"), vec![Token::Double(1050.0)]);
+        assert_eq!(tokens("1e3"), vec![Token::Double(1000.0)]);
+        assert_eq!(tokens("2.5e-1"), vec![Token::Double(0.25)]);
+    }
+
+    #[test]
+    fn a_range_or_a_member_after_an_integer_is_not_a_floating_point_literal() {
+        assert_eq!(
+            tokens("1...3"),
+            vec![Token::Int(1), punct("..."), Token::Int(3)]
+        );
+        assert_eq!(
+            tokens("1.foo"),
+            vec![Token::Int(1), punct("."), ident("foo")]
+        );
+    }
+
+    #[test]
+    fn a_member_of_a_closure_parameter_keeps_its_integers() {
+        assert_eq!(
+            tokens("$0.1"),
+            vec![punct("$"), Token::Int(0), punct("."), Token::Int(1)]
+        );
+    }
+
+    #[test]
+    fn a_tuple_index_chain_keeps_its_integers() {
+        assert_eq!(
+            tokens("t.0.1"),
+            vec![
+                ident("t"),
+                punct("."),
+                Token::Int(0),
+                punct("."),
+                Token::Int(1)
+            ]
+        );
     }
 
     #[test]

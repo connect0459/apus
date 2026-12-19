@@ -4,6 +4,7 @@ const ARRAY: &str = include_str!("array_prelude.swift");
 const LAZY: &str = include_str!("lazy_prelude.swift");
 const DESCRIBABLE: &str = include_str!("describable_prelude.swift");
 const SEQUENCE: &str = include_str!("sequence_prelude.swift");
+const DOUBLE: &str = include_str!("double_prelude.swift");
 const RADIX: &str = include_str!("radix_prelude.swift");
 const MANAGED: &str = include_str!("managed_prelude.swift");
 
@@ -23,7 +24,9 @@ pub fn extras(tokens: &[Spanned]) -> String {
     let mut sequence = false;
     let mut managed = false;
     let mut radix = false;
+    let mut double = false;
     for spanned in tokens {
+        double |= matches!(spanned.token(), Token::Double(_));
         if let Token::Ident(word) = spanned.token() {
             array |= ARRAY_WORDS.contains(&word.as_str());
             lazy |= word == "lazy";
@@ -33,6 +36,7 @@ pub fn extras(tokens: &[Spanned]) -> String {
                 "Sequence" | "IteratorProtocol" | "Collection"
             );
             radix |= word == "radix";
+            double |= word == "Double";
             managed |= matches!(word.as_str(), "ManagedBuffer" | "ManagedBufferPointer");
         }
     }
@@ -54,6 +58,9 @@ pub fn extras(tokens: &[Spanned]) -> String {
     }
     if radix {
         text.push_str(RADIX);
+    }
+    if double {
+        text.push_str(DOUBLE);
     }
     text
 }
@@ -77,6 +84,18 @@ mod tests {
         let text = extras_of("func main() { let a = [1].reversed() }");
         assert!(text.contains("func _arrayReversed"));
         assert!(!text.contains("LazySequence"));
+    }
+
+    #[test]
+    fn a_floating_point_literal_adds_the_double_text_function() {
+        let text = extras_of("func main() { print(2.5) }");
+        assert!(text.contains("func _doubleText"));
+    }
+
+    #[test]
+    fn the_double_word_adds_the_double_text_function() {
+        let text = extras_of("func f(_ x: Double) { }");
+        assert!(text.contains("func _doubleText"));
     }
 
     #[test]

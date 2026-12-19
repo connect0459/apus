@@ -78,6 +78,7 @@ mod classes;
 mod closures;
 mod collections;
 mod control_flow;
+mod doubles;
 mod errors;
 mod extensions;
 mod functions;

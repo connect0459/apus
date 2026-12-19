@@ -189,6 +189,7 @@ fn expression(expr: &Expr, found: &mut Vec<String>) {
         ExprKind::Nil
         | ExprKind::ChainValue
         | ExprKind::Int(_)
+        | ExprKind::Double(_)
         | ExprKind::Bool(_)
         | ExprKind::Str(_)
         | ExprKind::GenericName { .. } => {}

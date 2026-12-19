@@ -650,11 +650,23 @@ impl<'a> FnCx<'a> {
                         .iter()
                         .any(|(held, bound)| *held == ty && bound_includes(bound, SEQUENCE))
             }
-            other => self.sigs.conforms_in(other, SEQUENCE, &self.bounds),
+            other => {
+                self.sigs
+                    .existential_protocol(other)
+                    .is_some_and(|name| matches!(name.as_str(), SEQUENCE | "Collection"))
+                    || self.sigs.conforms_in(other, SEQUENCE, &self.bounds)
+            }
         }
     }
 
-    fn for_sequence(&mut self, line: u32, var: &str, iter: &Expr, body: &[Stmt]) -> CResult<TStmt> {
+    fn for_sequence(
+        &mut self,
+        line: u32,
+        var: &str,
+        iter: &Expr,
+        body: &[Stmt],
+        erased: bool,
+    ) -> CResult<TStmt> {
         let at = |kind| Expr::new(line, kind);
         let iterator = "$iterator".to_string();
         let start = Stmt::new(
@@ -665,7 +677,12 @@ impl<'a> FnCx<'a> {
                 ty: None,
                 init: Some(at(ExprKind::MemberCall {
                     base: Box::new(iter.clone()),
-                    name: "makeIterator".to_string(),
+                    name: if erased {
+                        "_anyIterator"
+                    } else {
+                        "makeIterator"
+                    }
+                    .to_string(),
                     args: Vec::new(),
                 })),
             },
@@ -720,7 +737,11 @@ impl<'a> FnCx<'a> {
             }
             if text.ty() != Ty::Str {
                 if self.is_sequence(text.ty()) {
-                    return self.for_sequence(line, var, iter, body);
+                    let erased = self
+                        .sigs
+                        .existential_protocol(text.ty())
+                        .is_some_and(|name| matches!(name.as_str(), SEQUENCE | "Collection"));
+                    return self.for_sequence(line, var, iter, body, erased);
                 }
                 return Err(CheckError::at(
                     line,

@@ -27,6 +27,7 @@ impl EnumId {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Ty {
     Int,
+    Double,
     Bool,
     Str,
     Char,
@@ -73,6 +74,7 @@ impl Ty {
     pub fn from_builtin_name(name: &str) -> Option<Ty> {
         match name {
             "Int" => Some(Ty::Int),
+            "Double" => Some(Ty::Double),
             "Bool" => Some(Ty::Bool),
             "String" => Some(Ty::Str),
             "Character" | "UnicodeScalar" => Some(Ty::Char),

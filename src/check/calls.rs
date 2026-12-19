@@ -313,6 +313,18 @@ impl<'a> FnCx<'a> {
 
     pub(super) fn operands(&self, line: u32, op: BinOp, lhs: Ty, rhs: Ty) -> CResult<()> {
         match op {
+            BinOp::Add
+            | BinOp::Sub
+            | BinOp::Mul
+            | BinOp::Div
+            | BinOp::Lt
+            | BinOp::Gt
+            | BinOp::Le
+            | BinOp::Ge
+                if lhs == Ty::Double =>
+            {
+                self.expect(line, Ty::Double, rhs)
+            }
             BinOp::Lt | BinOp::Gt | BinOp::Le | BinOp::Ge if lhs == Ty::Str => {
                 self.expect(line, Ty::Str, rhs)
             }
@@ -338,13 +350,14 @@ impl<'a> FnCx<'a> {
             }
             BinOp::Eq | BinOp::Ne => {
                 self.expect(line, lhs, rhs)?;
-                let comparable =
-                    matches!(lhs, Ty::Int | Ty::Bool | Ty::Str | Ty::Char | Ty::Enum(_))
-                        || self.sigs.array_element(lhs).is_some()
-                        || self.sigs.table_parts(lhs).is_some()
-                        || (lhs.is_struct() && self.sigs.enum_of(lhs).is_none())
-                        || (self.sigs.payload_enum(lhs).is_some()
-                            && self.sigs.conforms(lhs, EQUATABLE));
+                let comparable = matches!(
+                    lhs,
+                    Ty::Int | Ty::Double | Ty::Bool | Ty::Str | Ty::Char | Ty::Enum(_)
+                ) || self.sigs.array_element(lhs).is_some()
+                    || self.sigs.table_parts(lhs).is_some()
+                    || (lhs.is_struct() && self.sigs.enum_of(lhs).is_none())
+                    || (self.sigs.payload_enum(lhs).is_some()
+                        && self.sigs.conforms(lhs, EQUATABLE));
                 if comparable {
                     Ok(())
                 } else {
@@ -370,6 +383,10 @@ impl<'a> FnCx<'a> {
             BinOp::And | BinOp::Or => {
                 self.expect(line, Ty::Bool, lhs)?;
                 self.expect(line, Ty::Bool, rhs)
+            }
+            BinOp::FAdd | BinOp::FSub | BinOp::FMul | BinOp::FDiv => {
+                self.expect(line, Ty::Double, lhs)?;
+                self.expect(line, Ty::Double, rhs)
             }
         }
     }
@@ -452,6 +469,28 @@ impl<'a> FnCx<'a> {
             }
             return self.meta_value(line, ty);
         }
+        if matches!(callee, "_doubleExp" | "_doubleParse") && self.sigs.func(callee).is_none() {
+            let mut values = Vec::with_capacity(args.len());
+            for arg in args {
+                values.push(self.value(arg.value())?);
+            }
+            let op = if callee == "_doubleExp" {
+                StrOp::DoubleExp
+            } else {
+                StrOp::ParseDouble
+            };
+            return Ok(TExpr::StrOp { op, args: values });
+        }
+        if callee == "Optional"
+            && args.len() == 1
+            && args[0].label().is_none()
+            && self.sigs.func(callee).is_none()
+            && self.sigs.struct_def(callee).is_none()
+        {
+            let value = self.value(args[0].value())?;
+            let wrapped = self.sigs.optional_of(value.ty())?;
+            return self.coerce(line, wrapped, value);
+        }
         if callee == "unsafeBitCast"
             && explicit.is_none()
             && self.lookup(callee, line).is_err()
@@ -521,6 +560,12 @@ impl<'a> FnCx<'a> {
             && self.declares_init_for(callee, args)
         {
             return self.init_call(line, callee, args, expected, explicit);
+        }
+        if matches!(callee, "Int" | "Double")
+            && self.sigs.func(callee).is_none()
+            && self.sigs.struct_def(callee).is_none()
+        {
+            return self.number_conversion(line, callee, args);
         }
         if callee == "String" {
             return self.string_conversion(line, args);

@@ -126,7 +126,7 @@ fn resolve_witness_of(
         (EQUATABLE, "==")
             if matches!(
                 self_ty,
-                Ty::Int | Ty::Bool | Ty::Str | Ty::Char | Ty::Enum(_)
+                Ty::Int | Ty::Double | Ty::Bool | Ty::Str | Ty::Char | Ty::Enum(_)
             ) =>
         {
             Ok(Witnessed::Operator(BinOp::Eq))
@@ -302,7 +302,14 @@ impl<'a> Instantiator<'a> {
         let sigs = self.sigs;
         let class = if matches!(
             class,
-            Ty::Int | Ty::Bool | Ty::Str | Ty::Char | Ty::Void | Ty::Struct(_) | Ty::Enum(_)
+            Ty::Int
+                | Ty::Double
+                | Ty::Bool
+                | Ty::Str
+                | Ty::Char
+                | Ty::Void
+                | Ty::Struct(_)
+                | Ty::Enum(_)
         ) && !sigs.has_param(class)
         {
             sigs.box_of(class, 0).map_err(|e| e.message().to_string())?
@@ -386,6 +393,17 @@ impl<'a> Instantiator<'a> {
         let mut conformers = sigs
             .existential_conformers(protocol)
             .map_err(|e| e.message().to_string())?;
+        if (method == SHOW || method == SHOW_ELEMENT) && sigs.func("_doubleText").is_none() {
+            conformers.retain(|conformer| {
+                !matches!(
+                    conformer,
+                    Conformer::Boxed {
+                        value: Ty::Double,
+                        ..
+                    }
+                )
+            });
+        }
         if protocol == ANY && (method == SHOW || method == SHOW_ELEMENT) {
             conformers.retain(|conformer| {
                 let held = match conformer {
@@ -393,6 +411,7 @@ impl<'a> Instantiator<'a> {
                     Conformer::Boxed { value, .. } => *value,
                 };
                 matches!(held, Ty::Int | Ty::Bool | Ty::Str | Ty::Char | Ty::Enum(_))
+                    || (held == Ty::Double && sigs.func("_doubleText").is_some())
                     || sigs.is_declared_struct(held)
                     || sigs.unwrapped(held).is_some()
                     || sigs.payload_enum(held).is_some()

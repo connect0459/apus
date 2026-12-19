@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use cranelift_codegen::Context;
 use cranelift_codegen::control::ControlPlane;
-use cranelift_codegen::ir::condcodes::IntCC;
+use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
 use cranelift_codegen::ir::immediates::Imm64;
 use cranelift_codegen::ir::{
     AbiParam, Block, BlockArg, ExtFuncData, ExternalName, FuncRef, GlobalValue, GlobalValueData,
@@ -64,7 +64,9 @@ const IMMORTAL: i64 = i64::MIN;
 const RUNTIME_FORMAT_INT: &str = "apus_format_int";
 const RUNTIME_FORMAT_PLAIN: &str = "apus_format_plain";
 const RUNTIME_FORMAT_TEXT: &str = "apus_format_text";
+const RUNTIME_FORMAT_EXP: &str = "apus_format_exp";
 const INT_BUFFER: i64 = 32;
+const DOUBLE_BUFFER: i64 = 48;
 const SNPRINTF_PADDING: usize = 5;
 const RUNTIME_TRUE: &str = "apus_true";
 const RUNTIME_FALSE: &str = "apus_false";
@@ -74,7 +76,8 @@ fn global_symbol(name: &str) -> String {
     format!("{GLOBAL_PREFIX}{name}")
 }
 
-const RUNTIME_DATA: [(&str, &[u8]); 5] = [
+const RUNTIME_DATA: [(&str, &[u8]); 6] = [
+    (RUNTIME_FORMAT_EXP, b"%.*e\0"),
     (RUNTIME_FORMAT_INT, b"%ld\n\0"),
     (RUNTIME_FORMAT_PLAIN, b"%ld\0"),
     (RUNTIME_FORMAT_TEXT, b"%s\0"),
@@ -116,9 +119,9 @@ pub fn compile(funcs: &[TFunc], structs: &[TStruct]) -> GResult<Vec<u8>> {
     backend.assemble(&entries)
 }
 
-pub const LIBC_IMPORTS: [&str; 13] = [
+pub const LIBC_IMPORTS: [&str; 14] = [
     "printf", "puts", "malloc", "realloc", "memmove", "free", "fflush", "write", "memcpy",
-    "memcmp", "memmem", "snprintf", "strlen",
+    "memcmp", "memmem", "snprintf", "strlen", "strtod",
 ];
 
 pub struct Backend {
@@ -356,9 +359,14 @@ fn entry_reloc(
 
 fn clif_type(ty: Ty) -> Option<Type> {
     match ty {
-        Ty::Int | Ty::Str | Ty::Char | Ty::Struct(_) | Ty::Class(_) | Ty::Enum(_) | Ty::Func(_) => {
-            Some(types::I64)
-        }
+        Ty::Int
+        | Ty::Double
+        | Ty::Str
+        | Ty::Char
+        | Ty::Struct(_)
+        | Ty::Class(_)
+        | Ty::Enum(_)
+        | Ty::Func(_) => Some(types::I64),
         Ty::Bool => Some(types::I8),
         Ty::Void | Ty::Param(_) | Ty::Assoc(_) | Ty::Tag(_) => None,
     }

@@ -332,11 +332,13 @@ impl<'a> FnCx<'a> {
         rhs: TExpr,
     ) -> CResult<TExpr> {
         match ty {
-            Ty::Int | Ty::Bool | Ty::Str | Ty::Char | Ty::Enum(_) => Ok(TExpr::Binary {
-                op: BinOp::Eq,
-                lhs: Box::new(lhs),
-                rhs: Box::new(rhs),
-            }),
+            Ty::Int | Ty::Double | Ty::Bool | Ty::Str | Ty::Char | Ty::Enum(_) => {
+                Ok(TExpr::Binary {
+                    op: BinOp::Eq,
+                    lhs: Box::new(lhs),
+                    rhs: Box::new(rhs),
+                })
+            }
             Ty::Param(_) | Ty::Assoc(_) => self.parameter_operator(line, BinOp::Eq, ty, lhs, rhs),
             _ if self.sigs.array_element(ty).is_some() || self.sigs.table_parts(ty).is_some() => {
                 self.array_equality(line, BinOp::Eq, lhs, rhs)

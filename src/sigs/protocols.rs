@@ -37,7 +37,7 @@ impl Signatures {
             let id = self.instantiate_enum(def, Vec::new(), &[], decl.line())?;
             self.box_of(self.enum_ty(id), decl.line())?;
         }
-        for ty in [Ty::Int, Ty::Bool, Ty::Str, Ty::Char] {
+        for ty in [Ty::Int, Ty::Double, Ty::Bool, Ty::Str, Ty::Char] {
             self.box_of(ty, 0)?;
         }
         Ok(())

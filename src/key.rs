@@ -49,6 +49,7 @@ impl Encoder<'_> {
             Ty::Bool => self.tag(2),
             Ty::Str => self.tag(3),
             Ty::Char => self.tag(10),
+            Ty::Double => self.tag(13),
             Ty::Void => self.tag(4),
             Ty::Enum(_) => self.tag(6),
             Ty::Func(_) => self.tag(11),
@@ -241,6 +242,10 @@ impl Encoder<'_> {
                 self.tag(30);
                 self.hasher.write(&n.to_le_bytes());
             }
+            TExpr::Double(x) => {
+                self.tag(75);
+                self.hasher.write(&x.to_bits().to_le_bytes());
+            }
             TExpr::Bool(b) => {
                 self.tag(31);
                 self.tag(u8::from(*b));
@@ -260,6 +265,8 @@ impl Encoder<'_> {
                     UnaryOp::Neg => 0,
                     UnaryOp::Not => 1,
                     UnaryOp::BitNot => 2,
+                    UnaryOp::ToDouble => 3,
+                    UnaryOp::ToInt => 4,
                 });
                 self.expr(expr);
             }
@@ -625,6 +632,10 @@ fn bin_op_code(op: BinOp) -> u8 {
         BinOp::BitXor => 17,
         BinOp::Shl => 18,
         BinOp::Shr => 19,
+        BinOp::FAdd => 20,
+        BinOp::FSub => 21,
+        BinOp::FMul => 22,
+        BinOp::FDiv => 23,
     }
 }
 

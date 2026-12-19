@@ -675,6 +675,7 @@ impl Scan<'_> {
             ExprKind::ChainValue => false,
             ExprKind::Nil
             | ExprKind::Int(_)
+            | ExprKind::Double(_)
             | ExprKind::Bool(_)
             | ExprKind::Str(_)
             | ExprKind::GenericName { .. } => false,

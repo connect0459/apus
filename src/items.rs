@@ -414,6 +414,10 @@ pub fn hash_tokens(tokens: &[Spanned]) -> u64 {
                 hasher.write(&[2]);
                 hasher.write(&v.to_le_bytes());
             }
+            Token::Double(v) => {
+                hasher.write(&[8]);
+                hasher.write(&v.to_bits().to_le_bytes());
+            }
             Token::Str(s) => {
                 hasher.write(&[3]);
                 hasher.write(s.as_bytes());

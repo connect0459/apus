@@ -18,8 +18,10 @@ impl Signatures {
             ANY => true,
             ANY_OBJECT => ty.is_class() && self.existential_protocol(ty).is_none(),
             EQUATABLE => {
-                matches!(ty, Ty::Int | Ty::Bool | Ty::Str | Ty::Char | Ty::Enum(_))
-                    || self.declared_conformances(ty, caller).contains(&protocol)
+                matches!(
+                    ty,
+                    Ty::Int | Ty::Double | Ty::Bool | Ty::Str | Ty::Char | Ty::Enum(_)
+                ) || self.declared_conformances(ty, caller).contains(&protocol)
                     || self
                         .unwrapped(ty)
                         .is_some_and(|inner| self.conforms_in(inner, EQUATABLE, caller))
@@ -34,8 +36,8 @@ impl Signatures {
                     })
             }
             ERROR if self.existential_protocol(ty).as_deref() == Some(ERROR) => true,
-            COMPARABLE => matches!(ty, Ty::Int | Ty::Str | Ty::Char),
-            NUMERIC => ty == Ty::Int,
+            COMPARABLE => matches!(ty, Ty::Int | Ty::Double | Ty::Str | Ty::Char),
+            NUMERIC => matches!(ty, Ty::Int | Ty::Double),
             HASHABLE => {
                 self.declared_conformances(ty, caller).contains(&protocol)
                     || (self.hashable(ty) && self.conforms_in(ty, EQUATABLE, caller))

@@ -218,7 +218,13 @@ impl<'a> FnCx<'a> {
         {
             return self.set_literal(line, items, ty);
         }
-        let mut element = expected.and_then(|ty| self.sigs.array_element(ty));
+        let erased = match expected.and_then(|ty| self.sigs.existential_protocol(ty)) {
+            Some(protocol) if matches!(protocol.as_str(), SEQUENCE | "Collection") => {
+                Some(self.sigs.existential(ANY, line)?)
+            }
+            _ => None,
+        };
+        let mut element = erased.or_else(|| expected.and_then(|ty| self.sigs.array_element(ty)));
         let mut values = Vec::with_capacity(items.len());
         for item in items {
             self.expected = element;

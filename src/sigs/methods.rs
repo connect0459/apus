@@ -583,6 +583,7 @@ impl Signatures {
     pub fn owner_name(&self, ty: Ty) -> Option<String> {
         let basic = match ty {
             Ty::Int => Some("Int"),
+            Ty::Double => Some("Double"),
             Ty::Bool => Some("Bool"),
             Ty::Str => Some("String"),
             Ty::Char => Some("Character"),

@@ -243,6 +243,7 @@ fn build_on_this_thread(
         };
         let mut instantiator = Instantiator::new(&sigs, &mut provider);
         let mut resolved: Vec<(usize, TFunc, Vec<usize>, Vec<StructId>)> = Vec::new();
+        let mut checked: Vec<(usize, TFunc)> = Vec::new();
         for slot in &dirty {
             let Decl::Func(func) = &decls[slots[*slot].item_index] else {
                 continue;
@@ -251,6 +252,10 @@ fn build_on_this_thread(
                 Some((index, typed)) if *index == slots[*slot].item_index => typed.clone(),
                 _ => check_func(func, &sigs)?,
             };
+            checked.push((*slot, typed));
+        }
+        for (slot, typed) in checked {
+            let slot = &slot;
             let (typed, direct) = instantiator.resolve(&typed).map_err(BuildError::new)?;
             let (typed, created) = rc::insert(&typed, &sigs);
             resolved.push((*slot, typed, direct, created));

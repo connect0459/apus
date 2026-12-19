@@ -688,6 +688,16 @@ impl<'a> FnCx<'a> {
             Some(op @ (BinOp::Add | BinOp::Sub | BinOp::Mul)) if target_ty.is_param_like() => {
                 self.parameter_operator(line, op, target_ty, current, rhs)
             }
+            Some(op @ (BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div))
+                if target_ty == Ty::Double =>
+            {
+                let rhs = self.coerce(line, Ty::Double, rhs)?;
+                Ok(TExpr::Binary {
+                    op: op.for_double(),
+                    lhs: Box::new(current),
+                    rhs: Box::new(rhs),
+                })
+            }
             Some(op) => {
                 self.expect(line, Ty::Int, target_ty)?;
                 self.expect(line, Ty::Int, rhs.ty())?;

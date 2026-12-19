@@ -295,6 +295,7 @@ impl Signatures {
         }
         let basic = match name {
             "Int" => Some(Ty::Int),
+            "Double" => Some(Ty::Double),
             "Bool" => Some(Ty::Bool),
             "String" => Some(Ty::Str),
             "Character" | "UnicodeScalar" => Some(Ty::Char),

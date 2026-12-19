@@ -123,7 +123,7 @@ impl Signatures {
                 });
             }
         }
-        for ty in [Ty::Int, Ty::Bool, Ty::Str, Ty::Char] {
+        for ty in [Ty::Int, Ty::Double, Ty::Bool, Ty::Str, Ty::Char] {
             let listed = found.iter().any(
                 |conformer| matches!(conformer, Conformer::Boxed { value, .. } if *value == ty),
             );

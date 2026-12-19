@@ -972,6 +972,7 @@ impl Pass<'_> {
                 }
             }
             TExpr::Int(_)
+            | TExpr::Double(_)
             | TExpr::Bool(_)
             | TExpr::Str(_)
             | TExpr::Char(_)

@@ -106,7 +106,13 @@ impl Parser<'_> {
                 !KEYWORDS.contains(&word.as_str())
                     || matches!(word.as_str(), "nil" | "true" | "false")
             }
-            Some(Token::Int(_) | Token::Str(_) | Token::Interp(_) | Token::Operator(_)) => true,
+            Some(
+                Token::Int(_)
+                | Token::Double(_)
+                | Token::Str(_)
+                | Token::Interp(_)
+                | Token::Operator(_),
+            ) => true,
             Some(Token::Punct(p)) => p == "(" || p == "[" || p == "-" || p == "!" || p == "~",
             None => false,
         }

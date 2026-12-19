@@ -183,6 +183,7 @@ impl Emitter<'_, '_> {
                 ));
             }
             TExpr::Int(n) => self.builder.ins().iconst(types::I64, *n),
+            TExpr::Double(x) => self.double_constant(*x),
             TExpr::EnumCase { index, .. } => self
                 .builder
                 .ins()
@@ -211,18 +212,7 @@ impl Emitter<'_, '_> {
             TExpr::Local(local, _) => self.builder.use_var(self.vars[local.index()]),
             TExpr::Unary { op, expr } => {
                 let operand = self.value(expr)?;
-                match op {
-                    UnaryOp::Neg => {
-                        let zero = self.builder.ins().iconst(types::I64, 0);
-                        let (result, overflow) = self.builder.ins().ssub_overflow(zero, operand);
-                        self.builder
-                            .ins()
-                            .trapnz(overflow, TrapCode::INTEGER_OVERFLOW);
-                        result
-                    }
-                    UnaryOp::Not => self.builder.ins().bxor_imm_u(operand, 1),
-                    UnaryOp::BitNot => self.builder.ins().bnot(operand),
-                }
+                self.unary(*op, operand, expr.ty())
             }
             TExpr::Binary {
                 op: BinOp::And,
@@ -253,6 +243,11 @@ impl Emitter<'_, '_> {
                 let condition = comparison(*op)
                     .ok_or_else(|| CodegenError::from("a string supports only comparisons"))?;
                 self.builder.ins().icmp_imm_s(condition, order, 0)
+            }
+            TExpr::Binary { op, lhs, rhs } if lhs.ty() == Ty::Double => {
+                let lhs = self.value(lhs)?;
+                let rhs = self.value(rhs)?;
+                self.double_binary(*op, lhs, rhs)?
             }
             TExpr::Binary { op, lhs, rhs } => {
                 let lhs = self.value(lhs)?;
@@ -444,6 +439,79 @@ impl Emitter<'_, '_> {
             }
         };
         Ok(Some(value))
+    }
+
+    #[inline(never)]
+    pub(super) fn double_constant(&mut self, x: f64) -> Value {
+        self.builder
+            .ins()
+            .iconst(types::I64, i64::from_ne_bytes(x.to_bits().to_ne_bytes()))
+    }
+
+    #[inline(never)]
+    pub(super) fn unary(&mut self, op: UnaryOp, operand: Value, ty: Ty) -> Value {
+        match op {
+            UnaryOp::Neg if ty == Ty::Double => {
+                let number = self.float_of(operand);
+                let negated = self.builder.ins().fneg(number);
+                self.bits_of(negated)
+            }
+            UnaryOp::Neg => {
+                let zero = self.builder.ins().iconst(types::I64, 0);
+                let (result, overflow) = self.builder.ins().ssub_overflow(zero, operand);
+                self.builder
+                    .ins()
+                    .trapnz(overflow, TrapCode::INTEGER_OVERFLOW);
+                result
+            }
+            UnaryOp::Not => self.builder.ins().bxor_imm_u(operand, 1),
+            UnaryOp::BitNot => self.builder.ins().bnot(operand),
+            UnaryOp::ToDouble => {
+                let number = self.builder.ins().fcvt_from_sint(types::F64, operand);
+                self.bits_of(number)
+            }
+            UnaryOp::ToInt => {
+                let number = self.float_of(operand);
+                self.builder.ins().fcvt_to_sint(types::I64, number)
+            }
+        }
+    }
+
+    pub(super) fn float_of(&mut self, bits: Value) -> Value {
+        self.builder
+            .ins()
+            .bitcast(types::F64, MemFlagsData::new(), bits)
+    }
+
+    pub(super) fn bits_of(&mut self, number: Value) -> Value {
+        self.builder
+            .ins()
+            .bitcast(types::I64, MemFlagsData::new(), number)
+    }
+
+    pub(super) fn double_binary(&mut self, op: BinOp, lhs: Value, rhs: Value) -> GResult<Value> {
+        let lhs = self.float_of(lhs);
+        let rhs = self.float_of(rhs);
+        let condition = match op {
+            BinOp::Eq => Some(FloatCC::Equal),
+            BinOp::Ne => Some(FloatCC::NotEqual),
+            BinOp::Lt => Some(FloatCC::LessThan),
+            BinOp::Gt => Some(FloatCC::GreaterThan),
+            BinOp::Le => Some(FloatCC::LessThanOrEqual),
+            BinOp::Ge => Some(FloatCC::GreaterThanOrEqual),
+            _ => None,
+        };
+        if let Some(condition) = condition {
+            return Ok(self.builder.ins().fcmp(condition, lhs, rhs));
+        }
+        let result = match op {
+            BinOp::FAdd => self.builder.ins().fadd(lhs, rhs),
+            BinOp::FSub => self.builder.ins().fsub(lhs, rhs),
+            BinOp::FMul => self.builder.ins().fmul(lhs, rhs),
+            BinOp::FDiv => self.builder.ins().fdiv(lhs, rhs),
+            _ => return Err(CodegenError::from("this operator does not apply to Double")),
+        };
+        Ok(self.bits_of(result))
     }
 
     pub(super) fn binary(&mut self, op: BinOp, lhs: Value, rhs: Value) -> Value {

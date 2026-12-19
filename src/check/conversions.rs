@@ -621,6 +621,11 @@ impl<'a> FnCx<'a> {
         {
             return Self::character_literal(line, text);
         }
+        if expected == Ty::Double
+            && let TExpr::Int(n) = &value
+        {
+            return Ok(TExpr::Double(*n as f64));
+        }
         if expected != found
             && let (Some(to), Some(from)) = (
                 self.sigs.meta_target(expected),

@@ -38,6 +38,10 @@ impl Emitter<'_, '_> {
                 Ok(self.builder.ins().icmp_imm_s(IntCC::Equal, len, 0))
             }
             (StrOp::FromInt, [number]) => Ok(self.int_to_string(*number)),
+            (StrOp::DoubleExp, [number, precision]) => {
+                Ok(self.double_to_string(*number, *precision))
+            }
+            (StrOp::ParseDouble, [text]) => Ok(self.parse_double(*text)),
             (StrOp::CharValue, [scalar]) => Ok(*scalar),
             (StrOp::CharWidth, [scalar]) => Ok(self.char_width(*scalar)),
             (StrOp::FromChar, [scalar]) => Ok(self.char_to_string(*scalar)),

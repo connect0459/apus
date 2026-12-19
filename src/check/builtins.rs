@@ -347,7 +347,7 @@ impl<'a> FnCx<'a> {
             let value = self.value(item.value())?;
             if !matches!(
                 value.ty(),
-                Ty::Int | Ty::Bool | Ty::Str | Ty::Char | Ty::Enum(_) | Ty::Void
+                Ty::Int | Ty::Double | Ty::Bool | Ty::Str | Ty::Char | Ty::Enum(_) | Ty::Void
             ) && self.sigs.tuple_elements(value.ty()).is_none()
                 && self.sigs.array_element(value.ty()).is_none()
                 && !self.is_describable(value.ty())
@@ -434,7 +434,7 @@ impl<'a> FnCx<'a> {
                 args: vec![value],
             }));
         }
-        if value.ty() == Ty::Void {
+        if matches!(value.ty(), Ty::Void | Ty::Double) {
             return Ok(TStmt::Print(self.text_of(line, value)?));
         }
         if self.sigs.tuple_elements(value.ty()).is_some() {

@@ -48,6 +48,7 @@ pub(super) fn token_text(token: &Token) -> String {
         Token::Ident(s) | Token::Punct(s) => s.clone(),
         Token::Operator(op) => op.text().to_string(),
         Token::Int(n) => n.to_string(),
+        Token::Double(x) => x.to_string(),
         Token::Str(s) => s.clone(),
         Token::Interp(_) => String::new(),
     }

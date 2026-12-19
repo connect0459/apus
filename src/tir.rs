@@ -185,6 +185,7 @@ pub enum TStmt {
 #[derive(Debug, Clone, PartialEq)]
 pub enum TExpr {
     Int(i64),
+    Double(f64),
     Bool(bool),
     Str(String),
     Char(u32),
@@ -341,12 +342,21 @@ impl TExpr {
     pub fn ty(&self) -> Ty {
         match self {
             TExpr::Int(_) => Ty::Int,
+            TExpr::Double(_) => Ty::Double,
             TExpr::Bool(_) => Ty::Bool,
             TExpr::Str(_) => Ty::Str,
             TExpr::Char(_) => Ty::Char,
             TExpr::Local(_, ty) => *ty,
+            TExpr::Unary {
+                op: UnaryOp::ToDouble,
+                ..
+            } => Ty::Double,
+            TExpr::Unary {
+                op: UnaryOp::ToInt, ..
+            } => Ty::Int,
             TExpr::Unary { expr, .. } => expr.ty(),
             TExpr::Binary { op, .. } => match op {
+                BinOp::FAdd | BinOp::FSub | BinOp::FMul | BinOp::FDiv => Ty::Double,
                 BinOp::Add
                 | BinOp::Sub
                 | BinOp::Mul

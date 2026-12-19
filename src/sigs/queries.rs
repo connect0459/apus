@@ -253,6 +253,7 @@ impl Signatures {
             Ty::Bool => "Bool".to_string(),
             Ty::Str => "String".to_string(),
             Ty::Char => "Character".to_string(),
+            Ty::Double => "Double".to_string(),
             Ty::Void => "Void".to_string(),
             Ty::Param(index) => scope
                 .iter()

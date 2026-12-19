@@ -141,6 +141,7 @@ impl<'a> FnCx<'a> {
                 self.nil_comparison(line, *op, lhs, rhs)
             }
             ExprKind::Int(n) => Ok(TExpr::Int(*n)),
+            ExprKind::Double(x) => Ok(TExpr::Double(*x)),
             ExprKind::Bool(b) => Ok(TExpr::Bool(*b)),
             ExprKind::Str(text)
                 if expected
@@ -192,15 +193,17 @@ impl<'a> FnCx<'a> {
                     UnaryOp::Neg => "-",
                     UnaryOp::Not => "!",
                     UnaryOp::BitNot => "~",
+                    UnaryOp::ToDouble | UnaryOp::ToInt => "",
                 };
                 if let Some(function) = self.sigs.operator_function(symbol, &[operand.ty()]) {
                     let function = function.to_string();
                     return self.operator_call(line, &function, vec![operand], expected);
                 }
                 let wanted = match op {
+                    UnaryOp::Neg if operand.ty() == Ty::Double => Ty::Double,
                     UnaryOp::Neg => Ty::Int,
                     UnaryOp::Not => Ty::Bool,
-                    UnaryOp::BitNot => Ty::Int,
+                    UnaryOp::BitNot | UnaryOp::ToDouble | UnaryOp::ToInt => Ty::Int,
                 };
                 self.expect(line, wanted, operand.ty())?;
                 Ok(TExpr::Unary {
@@ -222,7 +225,7 @@ impl<'a> FnCx<'a> {
                     op,
                     BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Gt | BinOp::Le | BinOp::Ge
                 );
-                let (lhs, rhs) = if comparing && implicit(lhs) && !implicit(rhs) {
+                let (mut lhs, rhs) = if comparing && implicit(lhs) && !implicit(rhs) {
                     let rhs = self.value(rhs)?;
                     self.expected = Some(rhs.ty());
                     (self.value(lhs)?, rhs)
@@ -338,7 +341,7 @@ impl<'a> FnCx<'a> {
                         args: vec![lhs, rhs],
                     });
                 }
-                let rhs = if matches!(op, BinOp::Eq | BinOp::Ne)
+                let mut rhs = if matches!(op, BinOp::Eq | BinOp::Ne)
                     && self.sigs.tuple_elements(lhs.ty()).is_some()
                     && self.sigs.tuple_elements(rhs.ty()).is_some()
                     && lhs.ty() != rhs.ty()
@@ -347,6 +350,7 @@ impl<'a> FnCx<'a> {
                 } else {
                     rhs
                 };
+                double_literals(&mut lhs, &mut rhs);
                 self.operands(line, *op, lhs.ty(), rhs.ty())?;
                 if matches!(op, BinOp::Eq | BinOp::Ne) && lhs.ty().is_struct() {
                     return self.struct_equality(line, *op, lhs, rhs);
@@ -358,7 +362,7 @@ impl<'a> FnCx<'a> {
                     return self.array_equality(line, *op, lhs, rhs);
                 }
                 Ok(TExpr::Binary {
-                    op: *op,
+                    op: operator_for(*op, lhs.ty()),
                     lhs: Box::new(lhs),
                     rhs: Box::new(rhs),
                 })
@@ -528,5 +532,27 @@ impl<'a> FnCx<'a> {
             }
             ExprKind::Index { base, index } => self.subscript(line, base, index),
         }
+    }
+}
+
+#[inline(never)]
+fn double_literals(lhs: &mut TExpr, rhs: &mut TExpr) {
+    if let TExpr::Int(n) = lhs
+        && rhs.ty() == Ty::Double
+    {
+        *lhs = TExpr::Double(*n as f64);
+    } else if let TExpr::Int(n) = rhs
+        && lhs.ty() == Ty::Double
+    {
+        *rhs = TExpr::Double(*n as f64);
+    }
+}
+
+#[inline(never)]
+fn operator_for(op: BinOp, operand: Ty) -> BinOp {
+    if operand == Ty::Double {
+        op.for_double()
+    } else {
+        op
     }
 }

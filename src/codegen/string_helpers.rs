@@ -386,7 +386,7 @@ impl Emitter<'_, '_> {
         self.builder.ins().store(flags, one, block, 0);
         let bytes = self.builder.ins().iadd_imm_s(block, STRING_HEADER as i64);
         let mut sig = Signature::new(self.call_conv);
-        for _ in 0..(3 + SNPRINTF_PADDING + 1) {
+        for _ in 0..(3 + SNPRINTF_PADDING + 2) {
             sig.params.push(AbiParam::new(types::I64));
         }
         sig.returns.push(AbiParam::new(types::I32));
@@ -397,11 +397,59 @@ impl Emitter<'_, '_> {
         let mut args = vec![bytes, capacity, format];
         args.extend(std::iter::repeat_n(zero, SNPRINTF_PADDING));
         args.push(number);
+        args.push(zero);
         let call = self.builder.ins().call(snprintf, &args);
         let written = self.builder.inst_results(call)[0];
         let written = self.builder.ins().sextend(types::I64, written);
         self.builder.ins().store(flags, written, block, 8);
         bytes
+    }
+
+    pub(super) fn double_to_string(&mut self, number: Value, precision: Value) -> Value {
+        let flags = MemFlagsData::trusted();
+        let size = self
+            .builder
+            .ins()
+            .iconst(types::I64, STRING_HEADER as i64 + DOUBLE_BUFFER);
+        let mut sig = Signature::new(self.call_conv);
+        sig.params.push(AbiParam::new(types::I64));
+        sig.returns.push(AbiParam::new(types::I64));
+        let malloc = self.import_func("malloc", sig, false);
+        let call = self.builder.ins().call(malloc, &[size]);
+        let block = self.builder.inst_results(call)[0];
+        let one = self.builder.ins().iconst(types::I64, 1);
+        self.builder.ins().store(flags, one, block, 0);
+        let bytes = self.builder.ins().iadd_imm_s(block, STRING_HEADER as i64);
+        let mut sig = Signature::new(self.call_conv);
+        for _ in 0..(3 + SNPRINTF_PADDING + 2) {
+            sig.params.push(AbiParam::new(types::I64));
+        }
+        sig.returns.push(AbiParam::new(types::I32));
+        let snprintf = self.import_func("snprintf", sig, false);
+        let capacity = self.builder.ins().iconst(types::I64, DOUBLE_BUFFER);
+        let format = self.data_address(RUNTIME_FORMAT_EXP);
+        let zero = self.builder.ins().iconst(types::I64, 0);
+        let mut args = vec![bytes, capacity, format];
+        args.extend(std::iter::repeat_n(zero, SNPRINTF_PADDING));
+        args.push(precision);
+        args.push(number);
+        let call = self.builder.ins().call(snprintf, &args);
+        let written = self.builder.inst_results(call)[0];
+        let written = self.builder.ins().sextend(types::I64, written);
+        self.builder.ins().store(flags, written, block, 8);
+        bytes
+    }
+
+    pub(super) fn parse_double(&mut self, text: Value) -> Value {
+        let mut sig = Signature::new(self.call_conv);
+        sig.params.push(AbiParam::new(types::I64));
+        sig.params.push(AbiParam::new(types::I64));
+        sig.returns.push(AbiParam::new(types::F64));
+        let strtod = self.import_func("strtod", sig, false);
+        let end = self.builder.ins().iconst(types::I64, 0);
+        let call = self.builder.ins().call(strtod, &[text, end]);
+        let number = self.builder.inst_results(call)[0];
+        self.bits_of(number)
     }
 
     pub(super) fn string_order(&mut self, left: Value, right: Value) -> Value {

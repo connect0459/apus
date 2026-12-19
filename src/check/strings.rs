@@ -293,6 +293,46 @@ impl<'a> FnCx<'a> {
         Ok(any.unwrap_or(TExpr::Bool(false)))
     }
 
+    pub(super) fn number_conversion(
+        &mut self,
+        line: u32,
+        target: &str,
+        args: &[Arg],
+    ) -> CResult<TExpr> {
+        let [arg] = args else {
+            return Err(CheckError::at(
+                line,
+                format!("{target} takes exactly one unlabeled argument"),
+            ));
+        };
+        if arg.label().is_some() {
+            return Err(CheckError::at(
+                line,
+                format!("{target} takes exactly one unlabeled argument"),
+            ));
+        }
+        let value = self.value(arg.value())?;
+        let (want, op) = if target == "Double" {
+            (Ty::Double, UnaryOp::ToDouble)
+        } else {
+            (Ty::Int, UnaryOp::ToInt)
+        };
+        match (value.ty(), want) {
+            (found, wanted) if found == wanted => Ok(value),
+            (Ty::Int, Ty::Double) | (Ty::Double, Ty::Int) => Ok(TExpr::Unary {
+                op,
+                expr: Box::new(value),
+            }),
+            (found, _) => Err(CheckError::at(
+                line,
+                format!(
+                    "cannot convert a value of type {} to {target}",
+                    self.name_of(found)
+                ),
+            )),
+        }
+    }
+
     pub(super) fn string_conversion(&mut self, line: u32, args: &[Arg]) -> CResult<TExpr> {
         let usage = "String takes exactly one unlabeled argument";
         if let [value, radix, rest @ ..] = args
@@ -343,6 +383,7 @@ impl<'a> FnCx<'a> {
                 op: StrOp::FromInt,
                 args: vec![value],
             }),
+            Ty::Double => self.library_call(line, "_doubleText", "String", vec![value], &[]),
             Ty::Bool => Ok(TExpr::Select {
                 cond: Box::new(value),
                 then: Box::new(TExpr::Str("true".to_string())),
@@ -642,6 +683,7 @@ impl<'a> FnCx<'a> {
             };
             let shown = match *element {
                 Ty::Int => text_op(StrOp::FromInt, vec![field]),
+                Ty::Double => self.text_of(line, field)?,
                 Ty::Bool => TExpr::Select {
                     cond: Box::new(field),
                     then: Box::new(literal("true")),

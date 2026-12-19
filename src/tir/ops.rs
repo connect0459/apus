@@ -178,6 +178,8 @@ pub enum StrOp {
     ScalarAt,
     ScalarSlice,
     Hash,
+    DoubleExp,
+    ParseDouble,
 }
 
 impl StrOp {
@@ -185,6 +187,7 @@ impl StrOp {
         match self {
             StrOp::Concat
             | StrOp::FromInt
+            | StrOp::DoubleExp
             | StrOp::FromChar
             | StrOp::Reversed
             | StrOp::Uppercased
@@ -209,6 +212,7 @@ impl StrOp {
             | StrOp::CharFromInt
             | StrOp::CharFromString
             | StrOp::LastChar => Ty::Char,
+            StrOp::ParseDouble => Ty::Double,
             StrOp::IsEmpty | StrOp::HasPrefix | StrOp::HasSuffix | StrOp::Contains => Ty::Bool,
         }
     }
@@ -218,6 +222,7 @@ impl StrOp {
             self,
             StrOp::Concat
                 | StrOp::FromInt
+                | StrOp::DoubleExp
                 | StrOp::FromChar
                 | StrOp::Reversed
                 | StrOp::Uppercased
@@ -265,6 +270,8 @@ impl StrOp {
             StrOp::ScalarAt => 28,
             StrOp::ScalarSlice => 29,
             StrOp::Hash => 30,
+            StrOp::DoubleExp => 31,
+            StrOp::ParseDouble => 32,
         }
     }
 }
