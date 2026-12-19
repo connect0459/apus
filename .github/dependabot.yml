@@ -34,7 +34,7 @@ updates:
     labels:
       - "ci"
       - "dependencies"
-      - "github-actions"
+      - "github_actions"
     groups:
       actions:
         patterns:
