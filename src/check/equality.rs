@@ -355,6 +355,12 @@ impl<'a> FnCx<'a> {
             Ty::Struct(_) if self.sigs.enum_of(ty).is_none() => {
                 self.struct_equality(line, BinOp::Eq, lhs, rhs)
             }
+            _ if ty.is_class()
+                && let Some(function) = self.sigs.operator_function("==", &[ty, ty]) =>
+            {
+                let function = function.to_string();
+                self.operator_call(line, &function, vec![lhs, rhs], None)
+            }
             other => Err(CheckError::at(
                 line,
                 format!("equality is not supported for {}", self.name_of(other)),

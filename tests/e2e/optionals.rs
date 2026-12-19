@@ -851,3 +851,27 @@ fn a_switch_over_nested_optionals_matches_nil_and_nested_cases() {
     let source = "func show(_ y: Int??) {\n  switch y {\n  case nil: print(\"nil\")\n  case .some(nil): print(\"some nil\")\n  case .some(.some(let v)) where v > 5: print(\"big \\(v)\")\n  case .some(let v): print(\"some \\(v!)\")\n  }\n}\nfunc main() {\n  let a: Int?? = nil\n  let b: Int?? = .some(nil)\n  let c: Int?? = 3\n  let d: Int?? = 9\n  show(a)\n  show(b)\n  show(c)\n  show(d)\n}";
     assert_eq!(run(source), "nil\nsome nil\nsome 3\nbig 9\n");
 }
+
+#[test]
+fn a_class_conforms_to_equatable_through_its_equality_operator() {
+    let source = "class Foo: Equatable {\n  var id: Int\n}\nfunc ==(a: Foo, b: Foo) -> Bool { return a.id == b.id }\nclass Plain {}\nfunc main() {\n  let x: Foo? = Foo(id: 1)\n  let y: Foo? = Foo(id: 1)\n  let z: Foo? = Foo(id: 2)\n  let n: Foo? = nil\n  print(x == y)\n  print(x == z)\n  print(x == n)\n  print(n == nil)\n  let p: Plain? = Plain()\n  print(p == nil)\n  print(nil != p)\n}";
+    assert_eq!(run(source), "true\nfalse\nfalse\ntrue\nfalse\ntrue\n");
+}
+
+#[test]
+fn an_optional_of_a_subclass_converts_to_an_optional_of_its_superclass() {
+    let source = "class A {\n  var id: Int\n}\nclass B: A {}\nfunc show(_ x: A?) {\n  if let a = x { print(a.id) } else { print(0 - 1) }\n}\nfunc main() {\n  let b: B? = B(id: 4)\n  let n: B? = nil\n  show(b)\n  show(n)\n}";
+    assert_eq!(run(source), "4\n-1\n");
+}
+
+#[test]
+fn a_cast_to_a_class_looks_through_every_optional_layer_of_its_source() {
+    let source = "class A {}\nclass B: A {}\nfunc main() {\n  let deep: A??? = .some(.some(.some(B())))\n  let gone: A??? = .some(.none)\n  print(deep as? B == nil)\n  print(gone as? B == nil)\n  print(deep is B)\n  print(gone is B)\n}";
+    assert_eq!(run(source), "false\ntrue\ntrue\nfalse\n");
+}
+
+#[test]
+fn a_closure_without_parameters_takes_the_parameter_types_that_every_overload_agrees_on() {
+    let source = "func pick(_ v: Int, _ f: (Int) -> Int) { print(f(v)) }\nfunc pick(_ v: Int, _ f: (Int) -> String) { print(f(v)) }\nfunc main() {\n  pick(2, { $0 + 1 })\n  pick(2, { String($0) + \"!\" })\n}";
+    assert_eq!(run(source), "3\n2!\n");
+}

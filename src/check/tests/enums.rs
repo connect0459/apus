@@ -336,3 +336,21 @@ fn is_and_as_exclamation_accept_an_optional_target() {
     .unwrap();
     assert!(funcs.iter().any(|f| f.name() == "main"));
 }
+
+#[test]
+fn a_nested_pattern_needs_an_enum_payload_and_nil_needs_an_optional() {
+    let prelude = "enum In { case x }\nenum Out { case a(In)\ncase b(Int) }\n";
+    let (_, message) = rejected_at(&format!(
+        "{prelude}func main() {{\nlet o: Out = .b(1)\nswitch o {{\ncase .b(.x): print(1)\ndefault: print(2)\n}}\n}}"
+    ));
+    assert!(message.contains("cannot match"), "{message}");
+    let (_, message) = rejected_at(&format!(
+        "{prelude}func main() {{\nlet o: Out = .b(1)\nswitch o {{\ncase .a(nil): print(1)\ndefault: print(2)\n}}\n}}"
+    ));
+    assert!(message.contains("'nil' cannot match"), "{message}");
+    let funcs = check_all(&format!(
+        "{prelude}func main() {{\nlet o: Out = .a(.x)\nswitch o {{\ncase .a(.x): print(1)\ndefault: print(2)\n}}\n}}"
+    ))
+    .unwrap();
+    assert!(funcs.iter().any(|f| f.name() == "main"));
+}

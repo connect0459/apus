@@ -42,7 +42,7 @@ impl<'a> FnCx<'a> {
         let node_target = target;
         let (target, layers) = self.peeled_optionals(target);
         let target = self.class_bound(target).unwrap_or(target);
-        if layers > 0 {
+        if layers > 0 || self.peeled_optionals(value.ty()).1 > 1 {
             return self.cast_to_optional(
                 line,
                 value,
@@ -127,6 +127,16 @@ impl<'a> FnCx<'a> {
         } else {
             result
         })
+    }
+
+    fn optional_upcasts(&self, found: Ty, expected: Ty) -> bool {
+        match (self.sigs.unwrapped(found), self.sigs.unwrapped(expected)) {
+            (Some(from), Some(to)) => {
+                (from.is_class() && to.is_class() && self.sigs.is_subclass(from, to))
+                    || self.optional_upcasts(from, to)
+            }
+            _ => false,
+        }
     }
 
     fn peeled_optionals(&self, mut ty: Ty) -> (Ty, usize) {
@@ -661,6 +671,9 @@ impl<'a> FnCx<'a> {
             }
             let boxed = self.sigs.box_of(found, line)?;
             return Ok(self.sigs.construct(boxed, vec![value]));
+        }
+        if self.optional_upcasts(found, expected) {
+            return Ok(TExpr::Retag(Box::new(value), expected));
         }
         if let Some(inner) = self.sigs.unwrapped(expected)
             && self.convertible(inner, found)

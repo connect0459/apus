@@ -207,29 +207,31 @@ impl<'a> FnCx<'a> {
             {
                 self.expected = Some(*first);
             }
-            let implicit_arity = match arg.value().kind() {
+            let implicit_params = match arg.value().kind() {
                 ExprKind::Closure(closure) if closure.params().is_none() => {
-                    let arities: Vec<usize> = candidates
+                    let shapes: Vec<Vec<Ty>> = candidates
                         .iter()
                         .filter_map(|cand| cand.params.get(position))
                         .filter_map(|param| sigs.func_parts(param.ty()))
-                        .map(|(params, _)| params.len())
+                        .map(|(params, _)| params)
                         .collect();
-                    arities
+                    shapes
                         .first()
-                        .copied()
-                        .filter(|n| *n > 0 && arities.iter().all(|a| a == n))
+                        .filter(|first| !first.is_empty() && shapes.iter().all(|s| s == *first))
+                        .map(|first| {
+                            if first.iter().any(|ty| sigs.has_param(*ty)) {
+                                vec![Ty::Void; first.len()]
+                            } else {
+                                first.clone()
+                            }
+                        })
                 }
                 _ => None,
             };
-            match (arg.value().kind(), implicit_arity) {
-                (ExprKind::Closure(closure), Some(n)) => {
-                    let value = self.closure_value(
-                        arg.value().line(),
-                        closure,
-                        Some(vec![Ty::Void; n]),
-                        None,
-                    )?;
+            match (arg.value().kind(), implicit_params) {
+                (ExprKind::Closure(closure), Some(params)) => {
+                    let value =
+                        self.closure_value(arg.value().line(), closure, Some(params), None)?;
                     checked.push(value);
                 }
                 _ => checked.push(self.value(arg.value())?),

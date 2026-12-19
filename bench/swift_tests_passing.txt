@@ -40,6 +40,7 @@ nested_generics.swift
 nested_optional_multi_payload_enum_extra_inhabitant.swift
 object.swift
 opt_unowned.swift
+optional.swift
 optional_lvalues.swift
 properties.swift
 protocols.swift

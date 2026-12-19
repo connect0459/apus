@@ -432,10 +432,7 @@ impl Signatures {
             ));
         }
         if ty.is_class() {
-            return Err(CheckError::at(
-                line,
-                format!("the class '{name}' cannot conform to 'Equatable' yet"),
-            ));
+            return Ok(());
         }
         if matches!(ty, Ty::Enum(_)) {
             return Ok(());
