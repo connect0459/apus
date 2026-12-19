@@ -141,16 +141,10 @@ impl Parser<'_> {
                 ty = TypeRef::new("$Meta".to_string(), vec![ty]);
                 continue;
             }
-            let wraps = if self.eat_punct("??") {
-                2
-            } else if self.eat_punct("?") || self.eat_punct("!") {
-                1
-            } else {
+            if !(self.eat_punct("?") || self.eat_punct("!")) {
                 break;
-            };
-            for _ in 0..wraps {
-                ty = TypeRef::new("Optional".to_string(), vec![ty]);
             }
+            ty = TypeRef::new("Optional".to_string(), vec![ty]);
         }
         Ok(ty)
     }

@@ -678,3 +678,18 @@ fn an_unowned_modifier_wraps_a_local_declaration() {
         assert!(matches!(stmts[0].kind(), StmtKind::Unowned(_)), "{source}");
     }
 }
+
+#[test]
+fn a_cast_may_name_an_optional_type_and_a_spaced_question_mark_stays_a_ternary() {
+    let e = expr("a as? B??");
+    let ExprKind::Cast { ty, .. } = e.kind() else {
+        panic!("expected a cast");
+    };
+    assert_eq!(ty.name(), "Optional");
+    assert_eq!(ty.args()[0].name(), "Optional");
+    assert_eq!(ty.args()[0].args()[0].name(), "B");
+    assert!(matches!(
+        expr("a is B ? b : c").kind(),
+        ExprKind::Ternary { .. }
+    ));
+}

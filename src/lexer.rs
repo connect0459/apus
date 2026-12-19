@@ -620,6 +620,15 @@ fn lex_from(
             if text == "?" && i >= 2 && spaced(i - 2) && spaced(i) {
                 text = TERNARY.to_string();
             }
+            if text == "??" && !(i >= 3 && spaced(i - 3)) {
+                for _ in 0..2 {
+                    out.push(Spanned {
+                        token: Token::Punct("?".to_string()),
+                        line,
+                    });
+                }
+                continue;
+            }
             out.push(Spanned {
                 token: Token::Punct(text),
                 line,
@@ -863,6 +872,22 @@ mod tests {
     #[test]
     fn underscores_in_integer_literals_are_ignored() {
         assert_eq!(tokens("1_000"), vec![Token::Int(1000)]);
+    }
+
+    #[test]
+    fn a_glued_double_question_mark_is_two_optional_suffixes() {
+        assert_eq!(
+            tokens("a as? B?? c"),
+            vec![
+                ident("a"),
+                ident("as"),
+                punct("?"),
+                ident("B"),
+                punct("?"),
+                punct("?"),
+                ident("c")
+            ]
+        );
     }
 
     #[test]

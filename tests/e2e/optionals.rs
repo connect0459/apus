@@ -839,3 +839,9 @@ fn an_optional_local_let_without_a_value_is_rejected() {
         build_error("func main() {\n  let x: Int?\n  print(x == nil)\n}").contains("initialized")
     );
 }
+
+#[test]
+fn a_cast_to_an_optional_type_peels_the_layers_the_target_lacks() {
+    let source = "class A {}\nclass B: A {}\nfunc rank(_ r: B??) -> Int {\n  if r == nil { return 0 }\n  if r! == nil { return 1 }\n  return 2\n}\nfunc rank3(_ r: B???) -> Int {\n  if r == nil { return 0 }\n  if r! == nil { return 1 }\n  if r!! == nil { return 2 }\n  return 3\n}\nfunc main() {\n  let full: A???? = .some(.some(.some(.some(B()))))\n  let plain: A???? = .some(.some(.some(.some(A()))))\n  let n3: A???? = .some(.some(.some(.none)))\n  let n2: A???? = .some(.some(.none))\n  let n1: A???? = .some(.none)\n  let n0: A???? = .none\n  print(rank(full as? B?))\n  print(rank(plain as? B?))\n  print(rank(n3 as? B?))\n  print(rank(n2 as? B?))\n  print(rank(n1 as? B?))\n  print(rank(n0 as? B?))\n  print(rank3(full as? B??))\n  print(rank3(n3 as? B??))\n  print(rank3(n2 as? B??))\n  print(rank3(n1 as? B??))\n}";
+    assert_eq!(run(source), "2\n0\n1\n0\n0\n0\n3\n2\n1\n0\n");
+}

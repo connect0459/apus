@@ -315,3 +315,24 @@ fn a_payload_enum_can_be_a_parameter_a_result_and_an_annotation() {
     );
     assert!(check_all(&source).is_ok());
 }
+
+#[test]
+fn a_cast_to_an_optional_type_needs_a_class_source_with_enough_layers() {
+    let (_, message) = rejected_at(&zoo(
+        "func main() {\nlet a: Animal? = nil\nlet b = a as? Dog??\nprint(1)\n}",
+    ));
+    assert!(message.contains("cannot cast"), "{message}");
+    let (_, message) = rejected_at(&zoo(
+        "func main() {\nlet a: Dog? = nil\nlet b = a as? Cat?\nprint(1)\n}",
+    ));
+    assert!(message.contains("unrelated"), "{message}");
+}
+
+#[test]
+fn is_and_as_exclamation_accept_an_optional_target() {
+    let funcs = check_all(&zoo(
+        "func main() {\nlet a: Animal?? = nil\nprint(a is Dog?)\nlet d = a as! Dog?\nprint(1)\n}",
+    ))
+    .unwrap();
+    assert!(funcs.iter().any(|f| f.name() == "main"));
+}

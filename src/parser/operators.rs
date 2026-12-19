@@ -187,11 +187,15 @@ impl Parser<'_> {
             } else {
                 Vec::new()
             };
+            let mut ty = TypeRef::new(name, args);
+            while self.eat_punct("?") {
+                ty = TypeRef::new("Optional".to_string(), vec![ty]);
+            }
             lhs = Expr::new(
                 line,
                 ExprKind::Cast {
                     expr: Box::new(lhs),
-                    ty: TypeRef::new(name, args),
+                    ty,
                     forced,
                     checked,
                 },

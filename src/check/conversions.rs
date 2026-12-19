@@ -40,7 +40,19 @@ impl<'a> FnCx<'a> {
         let value = self.viewed_as_bound(value);
         let target = self.sigs.resolve_type(ty, &self.scope, line)?;
         let node_target = target;
+        let (target, layers) = self.peeled_optionals(target);
         let target = self.class_bound(target).unwrap_or(target);
+        if layers > 0 {
+            return self.cast_to_optional(
+                line,
+                value,
+                node_target,
+                target,
+                layers,
+                forced,
+                checked,
+            );
+        }
         if let Some(protocol) = self.sigs.existential_protocol(target) {
             return self.cast_protocol(line, value, target, &protocol, forced, checked);
         }
@@ -114,6 +126,136 @@ impl<'a> FnCx<'a> {
             }
         } else {
             result
+        })
+    }
+
+    fn peeled_optionals(&self, mut ty: Ty) -> (Ty, usize) {
+        let mut layers = 0;
+        while let Some(inner) = self.sigs.unwrapped(ty) {
+            ty = inner;
+            layers += 1;
+        }
+        (ty, layers)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn cast_to_optional(
+        &mut self,
+        line: u32,
+        value: TExpr,
+        node_target: Ty,
+        class: Ty,
+        layers: usize,
+        forced: bool,
+        checked: bool,
+    ) -> CResult<TExpr> {
+        let (base, depth) = self.peeled_optionals(value.ty());
+        if !class.is_class() || !base.is_class() || depth < layers {
+            return Err(CheckError::at(
+                line,
+                format!(
+                    "cannot cast {} to {}",
+                    self.name_of(value.ty()),
+                    self.name_of(node_target)
+                ),
+            ));
+        }
+        if !self.sigs.is_subclass(base, class) && !self.sigs.is_subclass(class, base) {
+            return Err(CheckError::at(
+                line,
+                format!(
+                    "cannot cast {} to {}: the classes are unrelated",
+                    self.name_of(base),
+                    self.name_of(class)
+                ),
+            ));
+        }
+        let result = self.sigs.optional_of(node_target)?;
+        let cast = self.peel_then_cast(value, depth - layers, layers, class, node_target)?;
+        if forced {
+            return Ok(TExpr::Unwrap {
+                base: Box::new(cast),
+                ty: node_target,
+            });
+        }
+        if checked {
+            return Ok(cast);
+        }
+        let held = self.temp(result);
+        Ok(Self::is_some(held, cast))
+    }
+
+    fn peel_then_cast(
+        &mut self,
+        subject: TExpr,
+        peel: usize,
+        layers: usize,
+        class: Ty,
+        target: Ty,
+    ) -> CResult<TExpr> {
+        if peel == 0 {
+            return self.cast_layers(subject, layers, class);
+        }
+        let source = subject.ty();
+        let inner = self.sigs.unwrapped(source).unwrap_or(source);
+        let result = self.sigs.optional_of(target)?;
+        let held = self.temp(source);
+        let payload = TExpr::Field {
+            base: Box::new(TExpr::Local(held, source)),
+            index: 1,
+            ty: inner,
+        };
+        let present = Self::is_some(held, subject);
+        let then = self.peel_then_cast(payload, peel - 1, layers, class, target)?;
+        Ok(TExpr::Select {
+            cond: Box::new(present),
+            then: Box::new(then),
+            otherwise: Box::new(self.none_of(result)),
+            ty: result,
+        })
+    }
+
+    fn cast_layers(&mut self, subject: TExpr, layers: usize, class: Ty) -> CResult<TExpr> {
+        if layers == 0 {
+            let optional = self.sigs.optional_of(class)?;
+            return Ok(self.cast_class(subject, class, optional, true));
+        }
+        let source = subject.ty();
+        let inner = self.sigs.unwrapped(source).unwrap_or(source);
+        let mut held_ty = class;
+        for _ in 0..layers {
+            held_ty = self.sigs.optional_of(held_ty)?;
+        }
+        let result = self.sigs.optional_of(held_ty)?;
+        let held = self.temp(source);
+        let payload = TExpr::Field {
+            base: Box::new(TExpr::Local(held, source)),
+            index: 1,
+            ty: inner,
+        };
+        let present = Self::is_some(held, subject);
+        let cast = self.cast_layers(payload, layers - 1, class)?;
+        let casted = self.temp(held_ty);
+        let succeeded = Self::is_some(casted, cast);
+        let wrapped = TExpr::StructInit {
+            ty: result,
+            args: vec![TExpr::Int(SOME_CASE as i64), TExpr::Local(casted, held_ty)],
+        };
+        let kept = TExpr::Select {
+            cond: Box::new(succeeded),
+            then: Box::new(wrapped),
+            otherwise: Box::new(self.none_of(result)),
+            ty: result,
+        };
+        let absent = TExpr::StructInit {
+            ty: result,
+            args: vec![TExpr::Int(SOME_CASE as i64), self.none_of(held_ty)],
+        };
+        Ok(TExpr::Select {
+            cond: Box::new(present),
+            then: Box::new(kept),
+            otherwise: Box::new(absent),
+            ty: result,
         })
     }
 
