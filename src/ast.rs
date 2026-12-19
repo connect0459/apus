@@ -17,6 +17,6 @@ mod nominal;
 pub use nominal::{EnumCaseDecl, EnumDecl, Field, ProtocolDecl, StructDecl};
 mod statements;
 pub use statements::{
-    CaseLabel, Catch, CatchKind, Condition, Pattern, Stmt, StmtKind, SwitchCase, TryKind,
-    TuplePart, TypeCase,
+    CaseLabel, Catch, CatchKind, Condition, NestedPattern, Pattern, Stmt, StmtKind, SwitchCase,
+    TryKind, TuplePart, TypeCase,
 };

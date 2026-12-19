@@ -542,3 +542,29 @@ fn a_switch_case_may_have_an_empty_body() {
 fn a_statement_directly_in_a_switch_body_is_an_error() {
     assert!(try_parse("func f() { switch c { print(1) } }").is_err());
 }
+
+#[test]
+fn a_case_may_be_nil_and_a_payload_may_hold_nil_or_a_nested_case() {
+    let stmts = body(
+        "switch y {\ncase nil:\nprint(1)\ncase .some(nil):\nprint(2)\ncase .some(.some(let v)):\nprint(v)\ndefault:\nprint(4)\n}",
+    );
+    let StmtKind::Switch { cases, .. } = stmts[0].kind() else {
+        panic!("expected a switch");
+    };
+    assert_eq!(
+        *cases[0].label(),
+        CaseLabel::Patterns(vec![Pattern::new(None, "none".into(), None)])
+    );
+    let CaseLabel::Patterns(second) = cases[1].label() else {
+        panic!("expected patterns");
+    };
+    assert_eq!(second[0].nested(0), Some(&NestedPattern::Nil));
+    let CaseLabel::Patterns(third) = cases[2].label() else {
+        panic!("expected patterns");
+    };
+    let Some(NestedPattern::Case(inner)) = third[0].nested(0) else {
+        panic!("expected a nested case");
+    };
+    assert_eq!(inner.case(), "some");
+    assert_eq!(third[0].bound_names(), vec!["v"]);
+}

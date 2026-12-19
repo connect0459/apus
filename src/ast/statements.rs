@@ -294,6 +294,13 @@ pub struct Pattern {
     bindings: Option<Vec<Option<String>>>,
     labels: Vec<Option<String>>,
     mutable: Vec<bool>,
+    nested: Vec<Option<NestedPattern>>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum NestedPattern {
+    Nil,
+    Case(Box<Pattern>),
 }
 
 impl Pattern {
@@ -309,7 +316,37 @@ impl Pattern {
             bindings,
             labels,
             mutable: Vec::new(),
+            nested: Vec::new(),
         }
+    }
+
+    pub fn with_nested(mut self, nested: Vec<Option<NestedPattern>>) -> Self {
+        self.nested = nested;
+        self
+    }
+
+    pub fn nested(&self, position: usize) -> Option<&NestedPattern> {
+        self.nested.get(position).and_then(Option::as_ref)
+    }
+
+    pub fn has_nested(&self) -> bool {
+        self.nested.iter().any(Option::is_some)
+    }
+
+    pub fn bound_names(&self) -> Vec<&str> {
+        let mut names: Vec<&str> = self
+            .bindings()
+            .unwrap_or_default()
+            .iter()
+            .flatten()
+            .map(String::as_str)
+            .collect();
+        for nested in self.nested.iter().flatten() {
+            if let NestedPattern::Case(inner) = nested {
+                names.extend(inner.bound_names());
+            }
+        }
+        names
     }
 
     pub fn with_mutable(mut self, mutable: Vec<bool>) -> Self {

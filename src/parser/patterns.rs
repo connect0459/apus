@@ -112,13 +112,29 @@ impl Parser<'_> {
         let case = self.name()?;
         let mut labels = Vec::new();
         let mut mutable = Vec::new();
+        let mut nested = Vec::new();
         let bindings = if self.eat_punct("(") {
             let mut bindings = Vec::new();
             loop {
                 labels.push(self.payload_label()?);
-                let (name, is_mutable) = self.binding(shared)?;
-                bindings.push(name);
-                mutable.push(is_mutable);
+                if self.is_keyword("nil") {
+                    self.pos += 1;
+                    nested.push(Some(NestedPattern::Nil));
+                    bindings.push(None);
+                    mutable.push(false);
+                } else if self.at_enum_pattern() {
+                    self.enter()?;
+                    let inner = self.pattern(shared);
+                    self.leave();
+                    nested.push(Some(NestedPattern::Case(Box::new(inner?))));
+                    bindings.push(None);
+                    mutable.push(false);
+                } else {
+                    let (name, is_mutable) = self.binding(shared)?;
+                    nested.push(None);
+                    bindings.push(name);
+                    mutable.push(is_mutable);
+                }
                 if !self.eat_punct(",") {
                     break;
                 }
@@ -130,7 +146,8 @@ impl Parser<'_> {
         };
         Ok(Pattern::new(type_name, case, bindings)
             .with_labels(labels)
-            .with_mutable(mutable))
+            .with_mutable(mutable)
+            .with_nested(nested))
     }
 
     pub(super) fn binding(&mut self, shared: Option<bool>) -> PResult<(Option<String>, bool)> {
@@ -179,6 +196,14 @@ impl Parser<'_> {
     pub(super) fn case_label(&mut self) -> PResult<CaseLabel> {
         if let Some(label) = self.type_case_label()? {
             return Ok(label);
+        }
+        if self.is_keyword("nil") {
+            self.pos += 1;
+            return Ok(CaseLabel::Patterns(vec![Pattern::new(
+                None,
+                "none".to_string(),
+                None,
+            )]));
         }
         Ok(if self.is_punct("(") {
             let mut alternatives = vec![self.tuple_pattern()?];

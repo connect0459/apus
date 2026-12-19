@@ -339,7 +339,7 @@ impl Scan<'_> {
         match part {
             TuplePart::Bind(name) => self.declare(name),
             TuplePart::Enum(pattern) => {
-                for name in pattern.bindings().unwrap_or_default().iter().flatten() {
+                for name in pattern.bound_names() {
                     self.declare(name);
                 }
             }
@@ -492,12 +492,7 @@ impl Scan<'_> {
                 self.locals.push(HashSet::new());
                 match label {
                     CaseLabel::Patterns(patterns) => {
-                        for name in patterns
-                            .iter()
-                            .filter_map(|p| p.bindings())
-                            .flatten()
-                            .flatten()
-                        {
+                        for name in patterns.iter().flat_map(|p| p.bound_names()) {
                             self.declare(name);
                         }
                     }
@@ -563,12 +558,7 @@ impl Scan<'_> {
                 for case in cases {
                     self.locals.push(HashSet::new());
                     if let CaseLabel::Patterns(patterns) = case.label() {
-                        for name in patterns
-                            .iter()
-                            .filter_map(|p| p.bindings())
-                            .flatten()
-                            .flatten()
-                        {
+                        for name in patterns.iter().flat_map(|p| p.bound_names()) {
                             self.declare(name);
                         }
                     }
@@ -602,12 +592,7 @@ impl Scan<'_> {
                     used |= self.expr_uses_self(subject);
                     match label {
                         CaseLabel::Patterns(patterns) => {
-                            for name in patterns
-                                .iter()
-                                .filter_map(|p| p.bindings())
-                                .flatten()
-                                .flatten()
-                            {
+                            for name in patterns.iter().flat_map(|p| p.bound_names()) {
                                 self.declare(name);
                             }
                         }

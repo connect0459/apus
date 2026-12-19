@@ -92,7 +92,10 @@ impl<'a> FnCx<'a> {
                         return Err(CheckError::at(case.line(), "a case needs a pattern"));
                     }
                     if let (Some(guard), Some(flag)) = (guard, flag) {
-                        for pattern in &patterns[..patterns.len() - 1] {
+                        for pattern in patterns[..patterns.len() - 1]
+                            .iter()
+                            .filter(|p| !p.has_nested())
+                        {
                             if let Some(index) = sig.case_index(pattern.case()) {
                                 covered[index] = true;
                             }

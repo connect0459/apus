@@ -1,4 +1,5 @@
 use super::*;
+use crate::ast::NestedPattern;
 
 impl<'a> FnCx<'a> {
     pub(super) fn case_condition(
@@ -380,35 +381,15 @@ impl<'a> FnCx<'a> {
         let mut first_names: Option<Vec<String>> = None;
         for pattern in patterns {
             let mut prelude = Vec::new();
-            if pattern.type_name().is_some_and(|n| n != sig.base_name()) {
-                return Err(CheckError::at(
-                    case.line(),
-                    format!("expected a case of '{}'", sig.base_name()),
-                ));
-            }
-            let index = sig.case_index(pattern.case()).ok_or_else(|| {
-                CheckError::at(
-                    case.line(),
-                    format!("'{}' has no case '{}'", sig.name(), pattern.case()),
-                )
-            })?;
-            covered[index] = true;
-            if pattern.bindings().is_some() {
-                self.bind_payload(
-                    case.line(),
-                    sig,
-                    index,
-                    (temporary, subject_ty),
-                    pattern,
-                    &mut prelude,
-                )?;
+            let base = TExpr::Local(temporary, subject_ty);
+            let (index, test) = self.pattern_test(case.line(), sig, base, pattern, &mut prelude)?;
+            if !pattern.has_nested() {
+                covered[index] = true;
             }
             let mut names: Vec<String> = pattern
-                .bindings()
-                .unwrap_or_default()
-                .iter()
-                .flatten()
-                .cloned()
+                .bound_names()
+                .into_iter()
+                .map(str::to_string)
                 .collect();
             names.sort();
             match &first_names {
@@ -421,23 +402,83 @@ impl<'a> FnCx<'a> {
                 }
                 Some(_) => {}
             }
-            let tag = if sig.has_payload() {
-                TExpr::Field {
-                    base: Box::new(TExpr::Local(temporary, subject_ty)),
-                    index: 0,
-                    ty: Ty::Int,
-                }
-            } else {
-                TExpr::Local(temporary, subject_ty)
-            };
-            let test = TExpr::Binary {
-                op: BinOp::Eq,
-                lhs: Box::new(tag),
-                rhs: Box::new(self.case_tag(sig, subject_ty, index)),
-            };
             tests.push((test, prelude));
         }
         Ok(tests)
+    }
+
+    fn pattern_test(
+        &mut self,
+        line: u32,
+        sig: &EnumSig,
+        base: TExpr,
+        pattern: &Pattern,
+        prelude: &mut Vec<TStmt>,
+    ) -> CResult<(usize, TExpr)> {
+        if pattern.type_name().is_some_and(|n| n != sig.base_name()) {
+            return Err(CheckError::at(
+                line,
+                format!("expected a case of '{}'", sig.base_name()),
+            ));
+        }
+        let index = sig.case_index(pattern.case()).ok_or_else(|| {
+            CheckError::at(
+                line,
+                format!("'{}' has no case '{}'", sig.name(), pattern.case()),
+            )
+        })?;
+        let extra = if pattern.bindings().is_some() {
+            self.bind_payload(line, sig, index, &base, pattern, prelude)?
+        } else {
+            None
+        };
+        let subject_ty = base.ty();
+        let tag = if sig.has_payload() {
+            TExpr::Field {
+                base: Box::new(base),
+                index: 0,
+                ty: Ty::Int,
+            }
+        } else {
+            base
+        };
+        let test = compare(BinOp::Eq, tag, self.case_tag(sig, subject_ty, index));
+        let test = match extra {
+            Some(extra) => compare(BinOp::And, test, extra),
+            None => test,
+        };
+        Ok((index, test))
+    }
+
+    fn nested_test(
+        &mut self,
+        line: u32,
+        place: TExpr,
+        nested: &NestedPattern,
+        prelude: &mut Vec<TStmt>,
+    ) -> CResult<TExpr> {
+        let ty = place.ty();
+        let Some(sig) = self.sigs.enum_of(ty) else {
+            return Err(CheckError::at(
+                line,
+                format!("an enum pattern cannot match a {}", self.name_of(ty)),
+            ));
+        };
+        match nested {
+            NestedPattern::Nil => {
+                if self.sigs.unwrapped(ty).is_none() {
+                    return Err(CheckError::at(
+                        line,
+                        format!("'nil' cannot match a {}", self.name_of(ty)),
+                    ));
+                }
+                let probe = Pattern::new(None, "none".to_string(), None);
+                Ok(self.pattern_test(line, &sig, place, &probe, prelude)?.1)
+            }
+            NestedPattern::Case(inner) => {
+                Ok(self.pattern_test(line, &sig, place, inner, prelude)?.1)
+            }
+        }
     }
 
     pub(super) fn case_tag(&self, sig: &EnumSig, ty: Ty, index: usize) -> TExpr {
@@ -453,10 +494,10 @@ impl<'a> FnCx<'a> {
         line: u32,
         sig: &EnumSig,
         index: usize,
-        subject: (LocalId, Ty),
+        base: &TExpr,
         pattern: &Pattern,
         prelude: &mut Vec<TStmt>,
-    ) -> CResult<()> {
+    ) -> CResult<Option<TExpr>> {
         let bindings = pattern.bindings().unwrap_or_default();
         let given = pattern.labels();
         let mutable = |position: usize| pattern.is_mutable(position);
@@ -488,9 +529,22 @@ impl<'a> FnCx<'a> {
                 ),
             ));
         }
-        let (temporary, subject_ty) = subject;
         let mut bound_here: Vec<&str> = Vec::new();
+        let mut condition: Option<TExpr> = None;
         for (position, (binding, ty)) in bindings.iter().zip(case.payload()).enumerate() {
+            if let Some(nested) = pattern.nested(position) {
+                let place = TExpr::Field {
+                    base: Box::new(base.clone()),
+                    index: case.slots()[position],
+                    ty: *ty,
+                };
+                let test = self.nested_test(line, place, nested, prelude)?;
+                condition = Some(match condition {
+                    Some(before) => compare(BinOp::And, before, test),
+                    None => test,
+                });
+                continue;
+            }
             let Some(name) = binding else { continue };
             if bound_here.contains(&name.as_str()) {
                 return Err(CheckError::at(
@@ -521,12 +575,12 @@ impl<'a> FnCx<'a> {
             prelude.push(TStmt::Let {
                 local,
                 init: TExpr::Field {
-                    base: Box::new(TExpr::Local(temporary, subject_ty)),
+                    base: Box::new(base.clone()),
                     index: case.slots()[position],
                     ty: *ty,
                 },
             });
         }
-        Ok(())
+        Ok(condition)
     }
 }
