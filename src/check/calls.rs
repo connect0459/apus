@@ -452,6 +452,13 @@ impl<'a> FnCx<'a> {
             }
             return self.meta_value(line, ty);
         }
+        if callee == "unsafeBitCast"
+            && explicit.is_none()
+            && self.lookup(callee, line).is_err()
+            && self.sigs.func(callee).is_none()
+        {
+            return self.bit_cast(line, args);
+        }
         if callee == "zip" && self.lookup(callee, line).is_err() && self.sigs.func(callee).is_none()
         {
             return self.zip_call(line, args);

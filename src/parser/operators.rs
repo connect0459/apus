@@ -181,16 +181,21 @@ impl Parser<'_> {
             } else {
                 break;
             };
-            let name = self.name()?;
-            let args = if self.is_punct("<") {
-                self.type_args()?
+            let ty = if self.is_punct("(") || self.is_punct("[") {
+                self.type_ref()?
             } else {
-                Vec::new()
+                let name = self.name()?;
+                let args = if self.is_punct("<") {
+                    self.type_args()?
+                } else {
+                    Vec::new()
+                };
+                let mut ty = TypeRef::new(name, args);
+                while self.eat_punct("?") {
+                    ty = TypeRef::new("Optional".to_string(), vec![ty]);
+                }
+                ty
             };
-            let mut ty = TypeRef::new(name, args);
-            while self.eat_punct("?") {
-                ty = TypeRef::new("Optional".to_string(), vec![ty]);
-            }
             lhs = Expr::new(
                 line,
                 ExprKind::Cast {

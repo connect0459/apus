@@ -237,3 +237,32 @@ impl<'a> FnCx<'a> {
         Some(self.sigs.resolve_type(&written, &self.scope, line))
     }
 }
+
+impl<'a> FnCx<'a> {
+    pub(super) fn bit_cast(&mut self, line: u32, args: &[Arg]) -> CResult<TExpr> {
+        let usage = "unsafeBitCast takes a value and 'to:' a metatype";
+        let [value, target] = args else {
+            return Err(CheckError::at(line, usage));
+        };
+        if value.label().is_some() || target.label() != Some("to") {
+            return Err(CheckError::at(line, usage));
+        }
+        let value = self.value(value.value())?;
+        let target = self.value(target.value())?;
+        let Some(to) = self.sigs.meta_target(target.ty()) else {
+            return Err(CheckError::at(line, usage));
+        };
+        let from = value.ty();
+        if from != to && !self.sigs.has_param(from) && !self.sigs.has_param(to) {
+            return Err(CheckError::at(
+                line,
+                format!(
+                    "unsafeBitCast cannot change {} to {}",
+                    self.name_of(from),
+                    self.name_of(to)
+                ),
+            ));
+        }
+        Ok(TExpr::Retag(Box::new(value), to))
+    }
+}

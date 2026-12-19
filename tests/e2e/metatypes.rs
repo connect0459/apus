@@ -156,3 +156,33 @@ fn a_plain_as_lets_a_literal_take_the_named_type() {
         "0\ntrue\n"
     );
 }
+
+#[test]
+fn a_function_held_in_any_is_cast_back_to_its_function_type() {
+    let source = "func main() {\n  let a: Any = { (x: Int) -> Int in x + 1 }\n  let f = a as! (Int) -> Int\n  print(f(4))\n}";
+    assert_eq!(run(source), "5\n");
+}
+
+#[test]
+fn a_function_held_in_any_does_not_cast_to_another_function_type() {
+    let source = "func main() {\n  let a: Any = { (x: Int) -> Int in x + 1 }\n  print((a as? (String) -> Int) == nil)\n  print((a as? (Int) -> Int) == nil)\n}";
+    assert_eq!(run(source), "true\nfalse\n");
+}
+
+#[test]
+fn a_tuple_type_in_parentheses_is_a_cast_target() {
+    let source = "func main() {\n  let a: Any = { (x: (Int, Int)) -> Int in x.0 + x.1 }\n  let f = a as! ((Int, Int)) -> Int\n  print(f((1, 2)))\n}";
+    assert_eq!(run(source), "3\n");
+}
+
+#[test]
+fn an_unsafe_bit_cast_to_a_type_parameter_keeps_the_value() {
+    let source = "func make<T>(_ t: T.Type) -> T {\n  return unsafeBitCast((8, 9), to: T.self)\n}\nfunc main() {\n  print(make((Int, Int).self))\n}";
+    assert_eq!(run(source), "(8, 9)\n");
+}
+
+#[test]
+fn an_unsafe_bit_cast_between_unrelated_types_is_rejected() {
+    let source = "func main() {\n  print(unsafeBitCast(1, to: String.self))\n}";
+    assert!(build_error(source).contains("unsafeBitCast cannot change"));
+}
