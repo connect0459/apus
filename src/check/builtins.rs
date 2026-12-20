@@ -350,6 +350,7 @@ impl<'a> FnCx<'a> {
                 Ty::Int | Ty::Double | Ty::Bool | Ty::Str | Ty::Char | Ty::Enum(_) | Ty::Void
             ) && self.sigs.tuple_elements(value.ty()).is_none()
                 && self.sigs.array_element(value.ty()).is_none()
+                && !value.ty().is_param_like()
                 && !self.is_describable(value.ty())
                 && !self.shows_by_default(value.ty())
             {
@@ -449,7 +450,7 @@ impl<'a> FnCx<'a> {
         if self.is_describable(value.ty()) {
             return Ok(TStmt::Print(self.description_of(line, value)?));
         }
-        if self.shows_by_default(value.ty()) {
+        if self.shows_by_default(value.ty()) || value.ty().is_param_like() {
             return Ok(TStmt::Print(self.text_of(line, value)?));
         }
         if !matches!(value.ty(), Ty::Int | Ty::Bool | Ty::Str) {

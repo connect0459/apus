@@ -120,7 +120,7 @@ impl SplitError {
     }
 }
 
-const ACCESS_MODIFIERS: [&str; 9] = [
+const ACCESS_MODIFIERS: [&str; 11] = [
     "public",
     "private",
     "internal",
@@ -130,6 +130,8 @@ const ACCESS_MODIFIERS: [&str; 9] = [
     "final",
     "convenience",
     "required",
+    "__consuming",
+    "__owned",
 ];
 
 const IGNORED_ATTRIBUTES: [&str; 14] = [

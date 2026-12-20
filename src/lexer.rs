@@ -626,7 +626,10 @@ fn lex_from(
             while i < chars.len() && (chars[i].is_alphanumeric() || chars[i] == '_') {
                 i += 1;
             }
-            let text: String = chars[start..i].iter().collect();
+            let mut text: String = chars[start..i].iter().collect();
+            if text == "ContiguousArray" {
+                text = "Array".to_string();
+            }
             out.push(Spanned {
                 token: Token::Ident(text),
                 line,
@@ -760,6 +763,11 @@ mod tests {
                 Token::Int(1)
             ]
         );
+    }
+
+    #[test]
+    fn contiguous_array_is_another_name_of_array() {
+        assert_eq!(tokens("ContiguousArray<Int>"), tokens("Array<Int>"));
     }
 
     #[test]

@@ -165,9 +165,10 @@ fn interpolating_in_a_loop_does_not_leak() {
 }
 
 #[test]
-fn a_value_that_cannot_become_a_string_cannot_be_interpolated() {
-    let source = "func show<T>(_ x: T) {\n  print(\"\\(x)\")\n}\nfunc main() {\n  show(1)\n}";
-    assert!(build_error(source).contains("cannot convert"));
+fn a_value_of_an_unconstrained_type_parameter_is_interpolated_as_its_text() {
+    let source =
+        "func show<T>(_ x: T) {\n  print(\"\\(x)\")\n}\nfunc main() {\n  show(1)\n  show(\"a\")\n}";
+    assert_eq!(run(source), "1\na\n");
 }
 
 #[test]

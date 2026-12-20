@@ -399,6 +399,10 @@ impl<'a> FnCx<'a> {
                 after: vec![TStmt::Eval(value)],
             }),
             Ty::Enum(_) if !self.is_describable(value.ty()) => Ok(self.enum_name(value)),
+            other if other.is_param_like() => {
+                let any = self.sigs.existential(ANY, line)?;
+                Ok(self.dynamic_text(TExpr::ToExistential(Box::new(value), any), SHOW))
+            }
             other if self.sigs.meta_target(other).is_some() => Ok(self.meta_text(value)),
             other if self.sigs.tuple_elements(other).is_some() => self.tuple_text(line, value),
             other if self.sigs.array_element(other).is_some() => Ok(self.array_text(value)),

@@ -672,3 +672,9 @@ fn an_array_reports_its_start_and_end_index() {
         "0\n3\n2\n"
     );
 }
+
+#[test]
+fn contiguous_array_is_another_name_of_array() {
+    let source = "func main() {\n  var c = ContiguousArray([1, 2, 3])\n  c.append(4)\n  let d: ContiguousArray<Int> = [9]\n  print(c.count, d[0])\n}";
+    assert_eq!(run(source), "4 9\n");
+}

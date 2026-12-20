@@ -383,8 +383,9 @@ fn a_value_of_a_type_parameter_can_only_be_passed_around() {
 }
 
 #[test]
-fn a_type_parameter_supports_no_operators_printing_or_literals() {
-    for body in ["return a == b", "print(a)\nreturn true", "return a < b"] {
+fn a_type_parameter_supports_no_operators_or_literals_but_can_be_printed() {
+    assert!(check_all("func f<T>(_ a: T) { print(a) }").is_ok());
+    for body in ["return a == b", "return a < b"] {
         let source = format!("func f<T>(_ a: T, _ b: T) -> Bool {{ {body} }}");
         assert!(check_all(&source).is_err(), "{body}");
     }

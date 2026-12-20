@@ -275,6 +275,10 @@ impl Parser<'_> {
             (None, false) => return self.fail("expected a parameter name after '_'"),
         };
         self.expect_punct(":")?;
+        while matches!(self.peek(), Some(Token::Ident(w)) if matches!(w.as_str(), "__owned" | "__shared"))
+        {
+            self.pos += 1;
+        }
         let inout = matches!(self.peek(), Some(Token::Ident(w)) if w == "inout")
             && !matches!(self.peek_at(1), Some(Token::Punct(p)) if p == "," || p == ")");
         if inout {

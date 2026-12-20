@@ -48,6 +48,10 @@ impl Parser<'_> {
     }
 
     pub(super) fn parameter_type_ref(&mut self) -> PResult<TypeRef> {
+        while matches!(self.peek(), Some(Token::Ident(w)) if matches!(w.as_str(), "__owned" | "__shared"))
+        {
+            self.pos += 1;
+        }
         if self.eat_keyword("inout") {
             return Ok(TypeRef::new("inout".to_string(), vec![self.type_ref()?]));
         }

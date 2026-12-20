@@ -27,12 +27,6 @@ fn print_arguments_are_checked() {
 }
 
 #[test]
-fn a_value_of_an_unconstrained_type_parameter_cannot_be_printed() {
-    let source = "func show<T>(_ x: T) {\n  print(x)\n}\nfunc main() {\n  show(1)\n}";
-    assert!(build_error(source).contains("cannot print"));
-}
-
-#[test]
 fn an_inout_parameter_changes_the_variable_that_the_caller_passes() {
     assert_eq!(
         run(

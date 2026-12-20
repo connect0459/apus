@@ -462,3 +462,15 @@ fn a_question_mark_pattern_binds_the_payload_of_an_optional() {
     let source = "func main() {\n  let o: Int? = 5\n  let n: Int? = nil\n  if case let i? = o { print(i) }\n  if case var j? = o { j += 1; print(j) }\n  if case let k? = n { print(k) } else { print(\"nil\") }\n}";
     assert_eq!(run(source), "5\n6\nnil\n");
 }
+
+#[test]
+fn nested_optional_patterns_that_cover_every_case_need_no_default() {
+    let source = "func d(_ v: Int??) -> String {\n  switch v {\n  case .some(.some(let b)): return \"some(some(\\(b)))\"\n  case .some(.none): return \"some(none)\"\n  case .none: return \"none\"\n  }\n}\nfunc main() {\n  let x: Int?? = 2\n  print(d(x))\n  print(d(.some(.none)))\n  print(d(.none))\n}";
+    assert_eq!(run(source), "some(some(2))\nsome(none)\nnone\n");
+}
+
+#[test]
+fn nested_optional_patterns_that_miss_a_case_are_not_exhaustive() {
+    let source = "func d(_ v: Int??) -> Int {\n  switch v {\n  case .some(.some(let b)): return b\n  case .none: return 0\n  }\n}\nfunc main() {\n  print(d(1))\n}";
+    assert!(build_error(source).contains("switch must be exhaustive"));
+}

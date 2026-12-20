@@ -302,3 +302,15 @@ fn a_default_value_that_names_a_type_parameter_ignores_the_name_at_the_call_site
     );
     assert_eq!(run(&source), "7\n");
 }
+
+#[test]
+fn a_value_of_an_unconstrained_type_parameter_can_be_printed() {
+    let source = "class Klass {}\nfunc show<T>(_ t: T) {\n  print(t)\n}\nfunc main() {\n  show(7)\n  show(\"x\")\n  show(true)\n}";
+    assert_eq!(run(source), "7\nx\ntrue\n");
+}
+
+#[test]
+fn an_owned_or_shared_parameter_is_an_ordinary_parameter() {
+    let source = "func take<T>(_ t: __owned T) -> Int { return 1 }\nfunc keep(_ x: __shared Int) -> Int { return x + 1 }\nfunc main() {\n  print(take(5), keep(2))\n}";
+    assert_eq!(run(source), "1 3\n");
+}

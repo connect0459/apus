@@ -53,6 +53,7 @@ impl<'a> FnCx<'a> {
             });
         }
         let mut covered = vec![false; sig.cases().len()];
+        let mut unguarded: Vec<&Pattern> = Vec::new();
         let mut default_body: Option<Vec<TStmt>> = None;
         let mut branches: Vec<(TExpr, Vec<TStmt>)> = Vec::new();
         for (position, case) in cases.iter().enumerate() {
@@ -73,6 +74,9 @@ impl<'a> FnCx<'a> {
                     ));
                 }
                 CaseLabel::Patterns(patterns) => {
+                    if case.guard().is_none() {
+                        unguarded.extend(patterns.iter());
+                    }
                     self.scopes.push(HashMap::new());
                     let mut scratch = covered.clone();
                     let target = if case.guard().is_some() {
@@ -134,6 +138,12 @@ impl<'a> FnCx<'a> {
             }
         }
 
+        if default_body.is_none() {
+            let nested = self.nested_cover(&sig, &unguarded);
+            for (slot, now) in covered.iter_mut().zip(nested) {
+                *slot |= now;
+            }
+        }
         let missing = covered.iter().position(|c| !c);
         if let (None, Some(missing)) = (&default_body, missing) {
             return Err(CheckError::at(
@@ -149,6 +159,40 @@ impl<'a> FnCx<'a> {
             None => chain_branches(branches, default_body),
         });
         Ok(())
+    }
+
+    fn nested_cover(&self, sig: &EnumSig, patterns: &[&Pattern]) -> Vec<bool> {
+        sig.cases()
+            .iter()
+            .map(|case| {
+                let mine: Vec<&&Pattern> = patterns
+                    .iter()
+                    .filter(|p| p.case() == case.name())
+                    .collect();
+                if mine.is_empty() {
+                    return false;
+                }
+                if mine.iter().any(|p| !p.has_nested()) {
+                    return true;
+                }
+                let [payload] = case.payload() else {
+                    return false;
+                };
+                let Some(inner_sig) = self.sigs.enum_of(*payload) else {
+                    return false;
+                };
+                let nil = Pattern::new(None, "none".to_string(), None);
+                let mut inner: Vec<&Pattern> = Vec::new();
+                for pattern in mine {
+                    match pattern.nested(0) {
+                        Some(crate::ast::NestedPattern::Nil) => inner.push(&nil),
+                        Some(crate::ast::NestedPattern::Case(deeper)) => inner.push(deeper),
+                        None => return false,
+                    }
+                }
+                self.nested_cover(&inner_sig, &inner).iter().all(|c| *c)
+            })
+            .collect()
     }
 
     pub(super) fn value_switch(
