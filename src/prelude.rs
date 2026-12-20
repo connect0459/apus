@@ -5,6 +5,7 @@ const LAZY: &str = include_str!("lazy_prelude.swift");
 const DESCRIBABLE: &str = include_str!("describable_prelude.swift");
 const SEQUENCE: &str = include_str!("sequence_prelude.swift");
 const DOUBLE: &str = include_str!("double_prelude.swift");
+const UNITTEST: &str = include_str!("unittest_prelude.swift");
 const RADIX: &str = include_str!("radix_prelude.swift");
 const MANAGED: &str = include_str!("managed_prelude.swift");
 
@@ -24,6 +25,7 @@ pub fn extras(tokens: &[Spanned]) -> String {
     let mut sequence = false;
     let mut managed = false;
     let mut radix = false;
+    let mut unittest = false;
     let mut double = false;
     for spanned in tokens {
         double |= matches!(spanned.token(), Token::Double(_));
@@ -36,6 +38,7 @@ pub fn extras(tokens: &[Spanned]) -> String {
                 "Sequence" | "IteratorProtocol" | "Collection"
             );
             radix |= word == "radix";
+            unittest |= word == "StdlibUnittest";
             double |= word == "Double";
             managed |= matches!(word.as_str(), "ManagedBuffer" | "ManagedBufferPointer");
         }
@@ -58,6 +61,9 @@ pub fn extras(tokens: &[Spanned]) -> String {
     }
     if radix {
         text.push_str(RADIX);
+    }
+    if unittest {
+        text.push_str(UNITTEST);
     }
     if double {
         text.push_str(DOUBLE);

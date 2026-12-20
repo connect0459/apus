@@ -178,7 +178,7 @@ def classify_text(text):
         return "run", reason
     code = strip_comments(text)
     for m in re.finditer(r"^\s*(?:@testable\s+|@_exported\s+)?import\s+(\w+)", code, re.M):
-        if m.group(1) != "Swift":
+        if m.group(1) not in ("Swift", "StdlibUnittest"):
             return "run", f"imports {m.group(1)}"
     if form[1]:
         for kind, pattern in check_directives(text):

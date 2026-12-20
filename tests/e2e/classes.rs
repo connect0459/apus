@@ -801,3 +801,9 @@ fn a_trailing_closure_fills_the_last_parameter_whatever_its_label() {
         "2\n6\n4\n"
     );
 }
+
+#[test]
+fn a_static_property_can_be_read_inside_a_string_interpolation() {
+    let source = "final class Counter {\n  static var n = 3\n}\nfunc main() {\n  Counter.n += 1\n  print(\"n=\\(Counter.n)\")\n}";
+    assert_eq!(run(source), "n=4\n");
+}

@@ -125,9 +125,29 @@ pub(super) fn hoist_static_properties(
         }
         None
     };
+    let rewritten = rewrite_static_uses(&kept, &declaring);
+    Ok((rewritten, hoisted))
+}
+
+fn rewrite_static_uses(
+    kept: &[Spanned],
+    declaring: &dyn Fn(&str, &str) -> Option<String>,
+) -> Vec<Spanned> {
     let mut rewritten: Vec<Spanned> = Vec::with_capacity(kept.len());
     let mut k = 0;
     while k < kept.len() {
+        if let Token::Interp(pieces) = kept[k].token() {
+            let pieces = pieces
+                .iter()
+                .map(|piece| match piece {
+                    Piece::Code(code) => Piece::Code(rewrite_static_uses(code, declaring)),
+                    other => other.clone(),
+                })
+                .collect();
+            rewritten.push(Spanned::new(Token::Interp(pieces), kept[k].line()));
+            k += 1;
+            continue;
+        }
         if let Token::Ident(owner) = kept[k].token()
             && !rewritten.last().is_some_and(|t| is_punct(t.token(), "."))
         {
@@ -161,7 +181,7 @@ pub(super) fn hoist_static_properties(
         rewritten.push(kept[k].clone());
         k += 1;
     }
-    Ok((rewritten, hoisted))
+    rewritten
 }
 
 pub(super) fn hoist_global_properties(tokens: &[Spanned]) -> Result<Vec<Spanned>, SplitError> {
