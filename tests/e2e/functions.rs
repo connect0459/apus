@@ -334,3 +334,9 @@ fn overloads_that_take_variadic_or_array_parameters_are_chosen_by_how_the_argume
         "one\ntwo\nthree\n"
     );
 }
+
+#[test]
+fn a_function_with_a_symbol_name_attribute_is_called_by_its_swift_name() {
+    let source = "@_silgen_name(\"c_start\")\nfunc start() {\n  print(\"start\")\n}\n@_eagerMove class C {\n  init() { start() }\n  deinit { print(\"end\") }\n}\nfunc main() {\n  C()\n  print(\"after\")\n}";
+    assert_eq!(run(source), "start\nend\nafter\n");
+}

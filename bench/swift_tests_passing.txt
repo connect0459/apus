@@ -48,6 +48,7 @@ optional_lvalues.swift
 properties.swift
 protocols.swift
 rdar108705703.swift
+rdar149782365.swift
 rdar15674812.swift
 selector_arguments.swift
 simple.swift

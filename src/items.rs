@@ -132,7 +132,7 @@ const ACCESS_MODIFIERS: [&str; 9] = [
     "required",
 ];
 
-const IGNORED_ATTRIBUTES: [&str; 13] = [
+const IGNORED_ATTRIBUTES: [&str; 14] = [
     "inline",
     "inlinable",
     "usableFromInline",
@@ -146,9 +146,16 @@ const IGNORED_ATTRIBUTES: [&str; 13] = [
     "_semantics",
     "_effects",
     "_noAllocation",
+    "_silgen_name",
 ];
 
-const ATTRIBUTES_WITH_ARGUMENTS: [&str; 4] = ["inline", "_optimize", "_semantics", "_effects"];
+const ATTRIBUTES_WITH_ARGUMENTS: [&str; 5] = [
+    "inline",
+    "_optimize",
+    "_semantics",
+    "_effects",
+    "_silgen_name",
+];
 const DECLARATION_WORDS: [&str; 21] = [
     "func",
     "var",

@@ -871,6 +871,15 @@ fn access_modifiers_and_ignorable_attributes_before_a_declaration_are_dropped() 
 }
 
 #[test]
+fn a_symbol_name_attribute_with_its_string_argument_is_dropped() {
+    let plain = items("func start() { }\nfunc end() { }");
+    let named =
+        items("@_silgen_name(\"start\")\nfunc start() { }\n@_silgen_name(\"end\") func end() { }");
+    let hashes = |found: &[Item]| found.iter().map(Item::hash).collect::<Vec<_>>();
+    assert_eq!(hashes(&plain), hashes(&named));
+}
+
+#[test]
 fn a_modifier_word_used_as_a_name_is_kept() {
     let found = items("var open = 1\nopen = 2");
     let main = found.iter().find(|i| i.is_top_level()).unwrap();
