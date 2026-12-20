@@ -43,25 +43,29 @@ impl Parser<'_> {
         }
     }
 
-    pub(super) fn tuple_pattern(&mut self) -> PResult<Vec<TuplePart>> {
+    pub(super) fn tuple_pattern_binding(&mut self, binds: bool) -> PResult<Vec<TuplePart>> {
         self.expect_punct("(")?;
         let mut parts = Vec::new();
         while !self.is_punct(")") {
             if !parts.is_empty() {
                 self.expect_punct(",")?;
             }
+            let plain_name = binds
+                && self.peek_name().is_some()
+                && !matches!(self.peek(), Some(Token::Ident(w)) if matches!(w.as_str(), "true" | "false" | "nil"))
+                && !matches!(self.peek_at(1), Some(Token::Punct(p)) if p == "." || p == "(" || p == "..." || p == "..<");
             if self.is_keyword("_") {
                 self.pos += 1;
                 parts.push(TuplePart::Wild);
-            } else if self.eat_keyword("let") {
+            } else if self.eat_keyword("let") || plain_name {
                 parts.push(TuplePart::Bind(self.name()?));
             } else if self.is_punct("(") {
                 self.enter()?;
-                let nested = self.tuple_pattern();
+                let nested = self.tuple_pattern_binding(binds);
                 self.leave();
                 parts.push(TuplePart::Tuple(nested?));
             } else if self.at_enum_pattern() {
-                parts.push(TuplePart::Enum(self.pattern(None)?));
+                parts.push(TuplePart::Enum(self.pattern(binds.then_some(false))?));
             } else {
                 parts.push(TuplePart::Value(self.range_expr()?));
             }
@@ -205,10 +209,16 @@ impl Parser<'_> {
                 None,
             )]));
         }
-        Ok(if self.is_punct("(") {
-            let mut alternatives = vec![self.tuple_pattern()?];
-            while self.eat_punct(",") {
-                alternatives.push(self.tuple_pattern()?);
+        let shared_tuple = (self.is_keyword("let") || self.is_keyword("var"))
+            && matches!(self.peek_at(1), Some(Token::Punct(p)) if p == "(");
+        Ok(if self.is_punct("(") || shared_tuple {
+            let mut alternatives = Vec::new();
+            loop {
+                let binds = self.eat_keyword("let") || self.eat_keyword("var");
+                alternatives.push(self.tuple_pattern_binding(binds)?);
+                if !self.eat_punct(",") {
+                    break;
+                }
             }
             CaseLabel::Tuples(alternatives)
         } else if self.at_value_pattern() {
@@ -238,7 +248,14 @@ impl Parser<'_> {
             };
             let mut patterns = vec![first];
             while self.eat_punct(",") {
-                patterns.push(self.pattern(None)?);
+                let shared = if self.eat_keyword("let") {
+                    Some(false)
+                } else if self.eat_keyword("var") {
+                    Some(true)
+                } else {
+                    None
+                };
+                patterns.push(self.pattern(shared)?);
             }
             CaseLabel::Patterns(patterns)
         })

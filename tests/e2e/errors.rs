@@ -185,3 +185,21 @@ fn calling_a_function_of_a_throwing_type_without_try_is_rejected() {
     let source = "func run(_ f: () throws -> Int) -> Int {\n  return f()\n}\nfunc main() { print(run { 1 }) }";
     assert!(build_error(source).contains("mark it with 'try'"));
 }
+
+#[test]
+fn a_catch_may_list_several_patterns_each_with_its_own_where_clause() {
+    let source = "enum Foo: Error { case a(Int), b(Int), c }\nfunc baz(_ x: Foo, _ ok: (Int) -> Bool) -> String {\n  do {\n    throw x\n  } catch Foo.a(let n) where ok(n), Foo.b(let n) where ok(n) {\n    return \"guarded \\(n)\"\n  } catch Foo.c, is Int {\n    return \"c\"\n  } catch {\n    return \"other\"\n  }\n}\nfunc main() {\n  print(baz(.a(1), { _ in true }), baz(.b(2), { _ in true }))\n  print(baz(.a(3), { _ in false }), baz(.c, { _ in true }))\n}";
+    assert_eq!(run(source), "guarded 1 guarded 2\nother c\n");
+}
+
+#[test]
+fn a_catch_may_bind_with_let_or_var_in_front_of_each_case_pattern() {
+    let source = "enum A: Error { case left(Int, Int), right(Int, Int), other }\nfunc g(_ e: A) -> Int {\n  do { throw e } catch let A.left(a, b), let A.right(a, b) { return a + b } catch { return -1 }\n}\nfunc h(_ e: A) -> Int {\n  do { throw e } catch var A.left(a, b), var A.right(a, b) { a += 1; return a + b } catch { return -1 }\n}\nfunc main() {\n  print(g(.left(1, 2)), g(.right(3, 4)), g(.other))\n  print(h(.left(1, 2)))\n}";
+    assert_eq!(run(source), "3 7 -1\n4\n");
+}
+
+#[test]
+fn an_enum_value_with_a_payload_can_be_thrown_inside_a_do_block() {
+    let source = "enum Foo: Error { case a(Int), c }\nfunc f(_ x: Foo) -> String {\n  do { throw x } catch Foo.a(let n) { return \"a\\(n)\" } catch { return \"other\" }\n}\nfunc main() {\n  print(f(.a(1)), f(.c))\n}";
+    assert_eq!(run(source), "a1 other\n");
+}

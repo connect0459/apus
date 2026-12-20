@@ -293,7 +293,7 @@ fn a_tuple_switch_is_checked() {
         ),
         (
             "switch (1, 2) {\n  case (let a, 1), (2, 2):\n    print(a)\n  default:\n    break\n  }",
-            "cannot bind names",
+            "must bind the same names",
         ),
         (
             "switch 5 {\n  case (1, 2):\n    break\n  default:\n    break\n  }",

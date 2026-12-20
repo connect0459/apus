@@ -378,10 +378,6 @@ fn nested_tuple_patterns_are_checked() {
             "cannot match",
         ),
         (
-            "let t = ((1, 2), 3)\n  switch t {\n  case ((let a, _), _), (_, let a): print(a)\n  default: print(0)\n  }",
-            "cannot bind names",
-        ),
-        (
             "let t = ((1, 2), 3)\n  switch t {\n  case ((let a, _, _), _): print(a)\n  default: print(0)\n  }",
             "element(s)",
         ),
@@ -473,4 +469,40 @@ fn nested_optional_patterns_that_cover_every_case_need_no_default() {
 fn nested_optional_patterns_that_miss_a_case_are_not_exhaustive() {
     let source = "func d(_ v: Int??) -> Int {\n  switch v {\n  case .some(.some(let b)): return b\n  case .none: return 0\n  }\n}\nfunc main() {\n  print(d(1))\n}";
     assert!(build_error(source).contains("switch must be exhaustive"));
+}
+
+#[test]
+fn each_pattern_of_a_case_may_carry_its_own_let() {
+    let source = "enum A<K> {\n  case left(a: K, b: K)\n  case right(a: K, b: K)\n  var pair: [K] {\n    switch self {\n    case let .left(a, b), let .right(a, b):\n      return [a, b]\n    }\n  }\n}\nfunc main() {\n  print(A.left(a: 1, b: 2).pair, A.right(a: 3, b: 4).pair)\n}";
+    assert_eq!(run(source), "[1, 2] [3, 4]\n");
+}
+
+#[test]
+fn several_tuple_patterns_of_a_case_may_bind_the_same_names() {
+    let source = "enum Foo { case a(Int), b(Int) }\nfunc bar(_ x: Foo, _ y: Foo) -> Int {\n  switch (x, y) {\n  case (.a(let n), .b(let m)), (.b(let n), .a(let m)):\n    return n * 10 + m\n  default:\n    return -1\n  }\n}\nfunc main() {\n  print(bar(.a(1), .b(2)), bar(.b(3), .a(4)), bar(.a(1), .a(2)))\n}";
+    assert_eq!(run(source), "12 34 -1\n");
+}
+
+#[test]
+fn a_where_clause_after_several_tuple_patterns_applies_to_the_last_one() {
+    let source = "enum Foo { case a(Int), b(Int) }\nfunc foo(_ x: Foo, _ y: Foo, _ ok: (Int) -> Bool) -> String {\n  switch (x, y) {\n  case (.a(let n), _), (_, .a(let n)) where ok(n):\n    return \"hit \\(n)\"\n  default:\n    return \"miss\"\n  }\n}\nfunc main() {\n  print(foo(.a(1), .a(2), { _ in false }))\n  print(foo(.b(3), .a(4), { $0 > 3 }))\n  print(foo(.b(3), .a(4), { $0 > 5 }))\n  print(foo(.b(1), .b(2), { _ in true }))\n}";
+    assert_eq!(run(source), "hit 1\nhit 4\nmiss\nmiss\n");
+}
+
+#[test]
+fn tuple_patterns_that_bind_different_names_are_rejected() {
+    let source = "enum Foo { case a(Int), b(Int) }\nfunc f(_ x: Foo, _ y: Foo) -> Int {\n  switch (x, y) {\n  case (.a(let n), _), (_, .b(let m)):\n    return 1\n  default:\n    return 0\n  }\n}\nfunc main() { }";
+    assert!(build_error(source).contains("same names"));
+}
+
+#[test]
+fn a_let_before_a_tuple_pattern_binds_every_plain_name_in_it() {
+    let source = "func f(_ p: (Int, Int)) -> Int {\n  switch p {\n  case let (x, 0): return x\n  case let (x, y): return x * 100 + y\n  }\n}\nfunc main() {\n  print(f((5, 0)), f((2, 3)))\n}";
+    assert_eq!(run(source), "5 203\n");
+}
+
+#[test]
+fn nested_tuple_patterns_may_bind_the_same_name_of_the_same_type_in_each_alternative() {
+    let source = "func main() {\n  let t = ((1, 2), 3)\n  switch t {\n  case ((let a, _), _), (_, let a): print(a)\n  default: print(0)\n  }\n}";
+    assert_eq!(run(source), "1\n");
 }

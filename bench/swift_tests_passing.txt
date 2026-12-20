@@ -62,6 +62,7 @@ statements.swift
 strong_retain_unowned_mispairing.swift
 subscripting.swift
 super_constructor.swift
+switch_where_clause.swift
 ternary_expr.swift
 tuples.swift
 unowned_unsafe_optional_extra_inhabitants.swift

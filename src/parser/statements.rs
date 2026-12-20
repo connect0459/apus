@@ -103,36 +103,53 @@ impl Parser<'_> {
         let body = self.block()?;
         let mut catches = Vec::new();
         while self.eat_keyword("catch") {
-            let kind = if self.is_punct("{") || self.is_keyword("where") {
-                CatchKind::All(None)
-            } else if self.eat_keyword("is") {
-                CatchKind::Is(self.type_ref()?, None)
-            } else if self.eat_keyword("let") {
-                let name = self.name()?;
-                if self.eat_keyword("as") {
-                    CatchKind::Is(self.type_ref()?, Some(name))
+            let mut alternatives: Vec<(CatchKind, Option<Expr>)> = Vec::new();
+            loop {
+                let kind = if self.is_punct("{") || self.is_keyword("where") {
+                    CatchKind::All(None)
+                } else if self.eat_keyword("is") {
+                    CatchKind::Is(self.type_ref()?, None)
+                } else if (self.is_keyword("let") || self.is_keyword("var"))
+                    && (matches!(self.peek_at(2), Some(Token::Punct(p)) if p == "." || p == "(")
+                        || matches!(self.peek_at(1), Some(Token::Punct(p)) if p == "."))
+                {
+                    let mutable = self.is_keyword("var");
+                    self.pos += 1;
+                    CatchKind::Case(self.pattern(Some(mutable))?)
+                } else if self.eat_keyword("let") {
+                    let name = self.name()?;
+                    if self.eat_keyword("as") {
+                        CatchKind::Is(self.type_ref()?, Some(name))
+                    } else {
+                        CatchKind::All(Some(name))
+                    }
                 } else {
-                    CatchKind::All(Some(name))
-                }
-            } else {
-                let pattern = self.pattern(None)?;
-                if self.eat_keyword("as") {
-                    let ty = self.name()?;
-                    CatchKind::Case(pattern.with_type_name(ty))
+                    let pattern = self.pattern(None)?;
+                    if self.eat_keyword("as") {
+                        let ty = self.name()?;
+                        CatchKind::Case(pattern.with_type_name(ty))
+                    } else {
+                        CatchKind::Case(pattern)
+                    }
+                };
+                let guard = if self.eat_keyword("where") {
+                    Some(self.header_expr()?)
                 } else {
-                    CatchKind::Case(pattern)
+                    None
+                };
+                alternatives.push((kind, guard));
+                if !self.eat_punct(",") {
+                    break;
                 }
-            };
-            let guard = if self.eat_keyword("where") {
-                Some(self.header_expr()?)
-            } else {
-                None
-            };
-            let mut catch = Catch::new(kind, self.block()?);
-            if let Some(guard) = guard {
-                catch = catch.with_guard(guard);
             }
-            catches.push(catch);
+            let body = self.block()?;
+            for (kind, guard) in alternatives {
+                let mut catch = Catch::new(kind, body.clone());
+                if let Some(guard) = guard {
+                    catch = catch.with_guard(guard);
+                }
+                catches.push(catch);
+            }
         }
         Ok(StmtKind::Do { body, catches })
     }

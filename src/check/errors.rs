@@ -74,6 +74,11 @@ impl<'a> FnCx<'a> {
         let error_ty = self.sigs.existential(ERROR, line)?;
         let thrown = self.value(value)?;
         let thrown = self.coerce(line, error_ty, thrown)?;
+        let thrown = if thrown.ty() != error_ty && thrown.ty().is_class() {
+            TExpr::Retag(Box::new(thrown), error_ty)
+        } else {
+            thrown
+        };
         match self.handlers.last().copied() {
             Some(Handler::Block { err, target }) => {
                 let optional = self.locals[err.index()];

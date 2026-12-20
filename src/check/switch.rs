@@ -322,10 +322,7 @@ impl<'a> FnCx<'a> {
         let nodes = self.explode_tuple(subject, out);
         let flag = cases
             .iter()
-            .any(|case| {
-                case.guard().is_some()
-                    && matches!(case.label(), CaseLabel::Tuples(alternatives) if alternatives.len() == 1)
-            })
+            .any(|case| case.guard().is_some() && matches!(case.label(), CaseLabel::Tuples(_)))
             .then(|| self.temp(Ty::Bool));
         if let Some(flag) = flag {
             out.push(TStmt::Let {
@@ -350,7 +347,7 @@ impl<'a> FnCx<'a> {
                     self.scopes.push(HashMap::new());
                     let checked = self.tuple_case(case, alternatives, &nodes, flag);
                     self.scopes.pop();
-                    branches.push(checked?);
+                    branches.extend(checked?);
                 }
                 _ => {
                     return Err(CheckError::at(
@@ -427,26 +424,81 @@ impl<'a> FnCx<'a> {
         alternatives: &[Vec<TuplePart>],
         nodes: &[PartNode],
         flag: Option<LocalId>,
-    ) -> CResult<(TExpr, Vec<TStmt>)> {
+    ) -> CResult<Vec<(TExpr, Vec<TStmt>)>> {
         let line = case.line();
-        let (condition, mut body) = self.tuple_bindings(line, alternatives, nodes)?;
-        let Some(guard) = case.guard() else {
-            body.extend(self.block(case.body())?);
-            return Ok((condition, body));
-        };
-        if let (1, Some(flag)) = (alternatives.len(), flag) {
-            let guard = self.condition(guard)?;
-            let inner = self.block(case.body())?;
-            body.push(guarded(guard, flag, inner));
-            return Ok((condition, body));
+        let mut names: Option<Vec<String>> = None;
+        let mut checked: Vec<(TExpr, Vec<TStmt>)> = Vec::with_capacity(alternatives.len());
+        for alternative in alternatives {
+            let mut bound = Vec::new();
+            part_names(alternative, &mut bound);
+            bound.sort();
+            if let Some(twice) = bound.windows(2).find(|pair| pair[0] == pair[1]) {
+                return Err(CheckError::at(
+                    line,
+                    format!("'{}' is already declared in this scope", twice[0]),
+                ));
+            }
+            match &names {
+                None => names = Some(bound),
+                Some(expected) if *expected != bound => {
+                    return Err(CheckError::at(
+                        line,
+                        "the patterns of a case must bind the same names",
+                    ));
+                }
+                Some(_) => {}
+            }
+            let mut tests = Vec::new();
+            let mut prelude = Vec::new();
+            self.match_parts(line, alternative, nodes, (&mut tests, &mut prelude))?;
+            let test = tests
+                .into_iter()
+                .reduce(|before, test| compare(BinOp::And, before, test))
+                .unwrap_or(TExpr::Bool(true));
+            checked.push((test, prelude));
         }
-        let split = alternatives.len() - 1;
-        let (head, _) = self.tuple_bindings(line, &alternatives[..split], nodes)?;
-        let (last, _) = self.tuple_bindings(line, &alternatives[split..], nodes)?;
-        let guard = self.condition(guard)?;
-        body.extend(self.block(case.body())?);
-        let condition = compare(BinOp::Or, head, compare(BinOp::And, last, guard));
-        Ok((condition, body))
+        let binds = checked.iter().any(|(_, prelude)| !prelude.is_empty());
+        let guard = match case.guard() {
+            Some(guard) => Some(self.condition(guard)?),
+            None => None,
+        };
+        let body = self.block(case.body())?;
+        let last = checked.len() - 1;
+        if !binds {
+            let tail = checked.pop().map_or(TExpr::Bool(true), |(test, _)| test);
+            let head = checked
+                .into_iter()
+                .map(|(test, _)| test)
+                .reduce(|before, test| compare(BinOp::Or, before, test));
+            let mut inner = body;
+            let tail = match (guard, flag, last) {
+                (Some(guard), Some(flag), 0) => {
+                    inner = vec![guarded(guard, flag, inner)];
+                    tail
+                }
+                (Some(guard), _, _) => compare(BinOp::And, tail, guard),
+                (None, _, _) => tail,
+            };
+            let condition = match head {
+                Some(head) => compare(BinOp::Or, head, tail),
+                None => tail,
+            };
+            return Ok(vec![(condition, inner)]);
+        }
+        let mut branches = Vec::with_capacity(checked.len());
+        for (position, (test, mut prelude)) in checked.into_iter().enumerate() {
+            match (position == last, &guard, flag) {
+                (true, Some(guard), Some(flag)) => {
+                    prelude.push(guarded(guard.clone(), flag, body.clone()));
+                }
+                (true, Some(_), None) => {
+                    return Err(CheckError::at(line, "internal error: a guard needs a flag"));
+                }
+                _ => prelude.extend(body.iter().cloned()),
+            }
+            branches.push((test, prelude));
+        }
+        Ok(branches)
     }
 
     pub(super) fn tuple_bindings(
@@ -459,13 +511,13 @@ impl<'a> FnCx<'a> {
         let mut body = Vec::new();
         for alternative in alternatives {
             let mut tests = Vec::new();
-            self.match_parts(
-                line,
-                alternative,
-                nodes,
-                alternatives.len() == 1,
-                (&mut tests, &mut body),
-            )?;
+            self.match_parts(line, alternative, nodes, (&mut tests, &mut body))?;
+            if alternatives.len() > 1 && !body.is_empty() {
+                return Err(CheckError::at(
+                    line,
+                    "a condition with several tuple patterns cannot bind names",
+                ));
+            }
             let test = tests
                 .into_iter()
                 .reduce(|before, test| compare(BinOp::And, before, test))
@@ -483,7 +535,6 @@ impl<'a> FnCx<'a> {
         line: u32,
         parts: &[TuplePart],
         nodes: &[PartNode],
-        may_bind: bool,
         found: (&mut Vec<TExpr>, &mut Vec<TStmt>),
     ) -> CResult<()> {
         let (tests, body) = found;
@@ -497,15 +548,29 @@ impl<'a> FnCx<'a> {
                 ),
             ));
         }
-        let no_names = "a case with several tuple patterns cannot bind names";
         for (part, node) in parts.iter().zip(nodes) {
             match part {
                 TuplePart::Wild => {}
                 TuplePart::Bind(name) => {
-                    if !may_bind {
-                        return Err(CheckError::at(line, no_names));
-                    }
-                    let local = self.declare(line, name, node.ty, false)?;
+                    let shared = self
+                        .scopes
+                        .last()
+                        .and_then(|scope| scope.get(name))
+                        .copied();
+                    let local = match shared {
+                        Some(existing) if existing.ty == node.ty => existing.local,
+                        Some(existing) => {
+                            return Err(CheckError::at(
+                                line,
+                                format!(
+                                    "'{name}' is bound with the types {} and {} by the patterns of one case",
+                                    self.name_of(existing.ty),
+                                    self.name_of(node.ty)
+                                ),
+                            ));
+                        }
+                        None => self.declare(line, name, node.ty, false)?,
+                    };
                     body.push(TStmt::Let {
                         local,
                         init: TExpr::Local(node.local, node.ty),
@@ -522,7 +587,7 @@ impl<'a> FnCx<'a> {
                             format!("a tuple pattern cannot match a {}", self.name_of(node.ty)),
                         ));
                     }
-                    self.match_parts(line, inner, &node.children, may_bind, (tests, body))?;
+                    self.match_parts(line, inner, &node.children, (tests, body))?;
                 }
                 TuplePart::Enum(pattern) => {
                     let Some(sig) = self.sigs.enum_of(node.ty) else {
@@ -540,9 +605,6 @@ impl<'a> FnCx<'a> {
                         &mut covered,
                     )?;
                     let (test, prelude) = checked.remove(0);
-                    if !prelude.is_empty() && !may_bind {
-                        return Err(CheckError::at(line, no_names));
-                    }
                     tests.push(test);
                     body.extend(prelude);
                 }
@@ -701,5 +763,18 @@ impl<'a> FnCx<'a> {
             None => chain_branches(branches, default_body),
         });
         Ok(())
+    }
+}
+
+fn part_names(parts: &[TuplePart], found: &mut Vec<String>) {
+    for part in parts {
+        match part {
+            TuplePart::Bind(name) => found.push(name.clone()),
+            TuplePart::Tuple(inner) => part_names(inner, found),
+            TuplePart::Enum(pattern) => {
+                found.extend(pattern.bound_names().into_iter().map(str::to_string));
+            }
+            TuplePart::Wild | TuplePart::Value(_) => {}
+        }
     }
 }
