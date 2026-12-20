@@ -387,6 +387,11 @@ impl Signatures {
             } else {
                 self.resolve_result(requirement.ret(), &scope, requirement.line())?
             };
+            let ret = if requirement.is_throwing() {
+                self.result_of(ret, requirement.line())?
+            } else {
+                ret
+            };
             if let Some((base, _)) = requirement.name().split_once('(')
                 && !requirement.is_init()
             {

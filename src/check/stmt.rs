@@ -181,6 +181,9 @@ impl<'a> FnCx<'a> {
             StmtKind::Expr(expr) if self.is_super_init(expr) => {
                 self.super_init(stmt.line(), expr, out)
             }
+            StmtKind::Expr(expr) if self.is_delegation_with_try(expr) => {
+                self.delegation_with_try(stmt.line(), expr, out)
+            }
             StmtKind::Expr(_) => {
                 self.cell_call.allowed = true;
                 let checked = self.stmt(stmt);

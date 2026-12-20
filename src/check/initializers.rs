@@ -61,7 +61,7 @@ pub(super) fn init_prelude(
 pub(super) fn with_member_defaults(sigs: &Signatures, func: &FuncDecl, ty: Ty) -> Vec<Stmt> {
     let delegates = func.body().iter().any(|stmt| {
         matches!(stmt.kind(), StmtKind::Expr(expr)
-            if matches!(expr.kind(), ExprKind::MemberCall { base, name, .. }
+            if matches!(peeled_try(expr).kind(), ExprKind::MemberCall { base, name, .. }
                 if name == "init" && matches!(base.kind(), ExprKind::Ident(n) if n == "self")))
     });
     let (Ty::Struct(id) | Ty::Class(id)) = ty else {
@@ -117,7 +117,7 @@ pub(super) fn with_implicit_super_init(
     let call = |base: &str| {
         body.iter().any(|stmt| {
             matches!(stmt.kind(), StmtKind::Expr(expr)
-                if matches!(expr.kind(), ExprKind::MemberCall { base: receiver, name, .. }
+                if matches!(peeled_try(expr).kind(), ExprKind::MemberCall { base: receiver, name, .. }
                     if name == "init" && matches!(receiver.kind(), ExprKind::Ident(n) if n == base)))
         })
     };
@@ -152,6 +152,13 @@ pub(super) fn with_implicit_super_init(
     body
 }
 
+fn peeled_try(expr: &Expr) -> &Expr {
+    match expr.kind() {
+        ExprKind::Try { expr: inner, .. } => inner,
+        _ => expr,
+    }
+}
+
 pub(super) fn zero_struct(cx: &FnCx, func: &FuncDecl, id: StructId, ty: Ty) -> CResult<TExpr> {
     let sig = cx
         .sigs
@@ -167,6 +174,33 @@ impl<'a> FnCx<'a> {
             expr.kind(),
             ExprKind::MemberCall { base, name, .. } if name == "init" && self.is_super(base)
         )
+    }
+
+    pub(super) fn is_delegation_with_try(&self, expr: &Expr) -> bool {
+        matches!(
+            expr.kind(),
+            ExprKind::Try { kind: TryKind::Propagate, expr: inner }
+                if self.is_self_init(inner) || self.is_super_init(inner)
+        )
+    }
+
+    pub(super) fn delegation_with_try(
+        &mut self,
+        line: u32,
+        expr: &Expr,
+        out: &mut Vec<TStmt>,
+    ) -> CResult<()> {
+        let ExprKind::Try { expr: inner, .. } = expr.kind() else {
+            return Err(CheckError::at(line, "internal error: not a try"));
+        };
+        self.try_depth += 1;
+        let result = if self.is_self_init(inner) {
+            self.self_init(line, inner, out)
+        } else {
+            self.super_init(line, inner, out)
+        };
+        self.try_depth -= 1;
+        result
     }
 
     pub(super) fn super_init(
@@ -194,6 +228,8 @@ impl<'a> FnCx<'a> {
         let sigs = self.sigs;
         let parent_name = sigs.owner_name(parent).unwrap_or_default();
         let built = self.call(line, &parent_name, args, Some(parent))?;
+        let shared = self.sigs.is_result(built.ty());
+        let built = self.unwrap_thrown(line, built)?;
         self.expect(line, parent, built.ty())?;
         let Ty::Class(parent_id) = parent else {
             return Err(CheckError::at(
@@ -201,7 +237,7 @@ impl<'a> FnCx<'a> {
                 "internal error: a superclass is a class",
             ));
         };
-        self.adopt_members(line, target, parent_id, built, out)
+        self.adopt_members(line, target, parent_id, built, shared, out)
     }
 
     pub(super) fn adopt_members(
@@ -210,6 +246,7 @@ impl<'a> FnCx<'a> {
         target: LocalId,
         source_id: StructId,
         built: TExpr,
+        shared: bool,
         out: &mut Vec<TStmt>,
     ) -> CResult<()> {
         let source = built.ty();
@@ -224,17 +261,33 @@ impl<'a> FnCx<'a> {
             init: built,
         });
         for (index, field) in layout.members() {
-            out.push(TStmt::AssignField {
-                local: target,
+            let member = TExpr::Field {
+                base: Box::new(TExpr::Local(temporary, source)),
                 index,
-                value: TExpr::Moved(Box::new(TExpr::Field {
-                    base: Box::new(TExpr::Local(temporary, source)),
+                ty: field.ty(),
+            };
+            if shared {
+                out.push(TStmt::AssignField {
+                    local: target,
                     index,
-                    ty: field.ty(),
-                })),
-            });
+                    value: member,
+                });
+                out.push(TStmt::AssignField {
+                    local: temporary,
+                    index,
+                    value: TExpr::Zero(field.ty()),
+                });
+            } else {
+                out.push(TStmt::AssignField {
+                    local: target,
+                    index,
+                    value: TExpr::Moved(Box::new(member)),
+                });
+            }
         }
-        out.push(TStmt::Free(TExpr::Local(temporary, source)));
+        if !shared {
+            out.push(TStmt::Free(TExpr::Local(temporary, source)));
+        }
         Ok(())
     }
 
@@ -269,6 +322,8 @@ impl<'a> FnCx<'a> {
             .owner_name(ty)
             .ok_or_else(|| CheckError::at(line, "internal error: an initializer needs a type"))?;
         let built = self.call(line, &owner, args, None)?;
+        let shared = self.sigs.is_result(built.ty());
+        let built = self.unwrap_thrown(line, built)?;
         if let TExpr::Call { callee, .. } = &built
             && *callee == self.name
         {
@@ -279,7 +334,7 @@ impl<'a> FnCx<'a> {
         }
         self.expect(line, ty, built.ty())?;
         match ty {
-            Ty::Class(id) => self.adopt_members(line, target, id, built, out),
+            Ty::Class(id) => self.adopt_members(line, target, id, built, shared, out),
             _ => {
                 out.push(TStmt::Assign {
                     local: target,

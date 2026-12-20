@@ -248,13 +248,18 @@ impl<'a> FnCx<'a> {
             let value = self.value(arg.value())?;
             checked.push(self.coerce(line, wanted, value)?);
         }
+        let ret = if sigs.is_result(requirement.ret()) {
+            sigs.result_of(ty, line)?
+        } else {
+            ty
+        };
         Ok(TExpr::Witness {
             protocol: protocol.name().to_string(),
             method: requirement.name().to_string(),
             self_ty: ty,
             method_args: Vec::new(),
             args: checked,
-            ret: ty,
+            ret,
         })
     }
 

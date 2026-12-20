@@ -231,9 +231,7 @@ impl Parser<'_> {
             params.push(self.param(params.len())?);
         }
         self.expect_punct(")")?;
-        if self.is_keyword("throws") {
-            return self.fail("a throwing initializer is not supported yet");
-        }
+        let throwing = self.eat_keyword("throws");
         let context = self.where_clause(&generics, &mut bounds)?;
         let outer = self
             .function_name
@@ -246,11 +244,12 @@ impl Parser<'_> {
         };
         self.function_name = outer;
         let body = body?;
-        Ok(FuncDecl::new(line, "init".to_string(), params, None, body)
+        let decl = FuncDecl::new(line, "init".to_string(), params, None, body)
             .with_generics(generics)
             .with_bounds(bounds)
             .with_context(context)
-            .as_init())
+            .as_init();
+        Ok(if throwing { decl.as_throwing() } else { decl })
     }
 
     pub(super) fn param(&mut self, position: usize) -> PResult<Param> {

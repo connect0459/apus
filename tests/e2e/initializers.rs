@@ -265,3 +265,56 @@ fn an_initializer_declared_twice_with_the_same_where_clause_is_still_a_duplicate
     let source = "struct Box<T> {\n  init(_ x: Int) where T == Int { }\n  init(_ x: Int) where T == Int { }\n}\nfunc main() { }";
     assert!(build_error(source).contains("duplicate"));
 }
+
+const BEAR: &str = "import StdlibUnittest\nenum E: Error { case x }\nfunc unwrap(_ b: Bool) throws -> Int {\n  if b { throw E.x }\n  return 0\n}\nclass Bear {\n  let x: LifetimeTracked\n  init(n: Int) { x = LifetimeTracked(0) }\n  init(n: Int, before: Bool) throws {\n    if before { throw E.x }\n    self.x = LifetimeTracked(0)\n  }\n  init(n: Int, after: Bool) throws {\n    self.x = LifetimeTracked(0)\n    if after { throw E.x }\n  }\n  convenience init(before: Bool) throws {\n    try unwrap(before)\n    self.init(n: 0)\n  }\n  convenience init(before2: Bool) throws {\n    try self.init(n: unwrap(before2))\n  }\n  convenience init(during: Bool) throws {\n    try self.init(n: 0, after: during)\n  }\n}\nclass Cub: Bear {\n  let y: LifetimeTracked\n  init(d: Bool, before: Bool) throws {\n    if before { throw E.x }\n    self.y = LifetimeTracked(0)\n    try super.init(n: 0, after: d)\n  }\n}\n";
+
+#[test]
+fn a_throwing_class_initializer_frees_what_it_built_when_it_fails_at_any_point() {
+    let source = format!(
+        "{BEAR}var Tests = TestSuite(\"T\")\nTests.test(\"bear\") {{\n  do {{ _ = try Bear(n: 0, before: true); expectUnreachable() }} catch {{}}\n  do {{ _ = try Bear(n: 0, before: false) }} catch {{ expectUnreachable() }}\n  do {{ _ = try Bear(n: 0, after: true); expectUnreachable() }} catch {{}}\n  expectEqual(0, LifetimeTracked.instances)\n}}\nrunAllTests()"
+    );
+    assert_eq!(run(&source), "[ RUN      ] T.bear\n[       OK ] T.bear\n");
+}
+
+#[test]
+fn a_convenience_initializer_may_throw_before_or_while_it_delegates() {
+    let source = format!(
+        "{BEAR}var Tests = TestSuite(\"T\")\nTests.test(\"convenience\") {{\n  do {{ _ = try Bear(before: true); expectUnreachable() }} catch {{}}\n  do {{ _ = try Bear(before: false) }} catch {{ expectUnreachable() }}\n  do {{ _ = try Bear(before2: true); expectUnreachable() }} catch {{}}\n  do {{ _ = try Bear(during: true); expectUnreachable() }} catch {{}}\n  do {{ _ = try Bear(during: false) }} catch {{ expectUnreachable() }}\n  expectEqual(0, LifetimeTracked.instances)\n}}\nrunAllTests()"
+    );
+    assert_eq!(
+        run(&source),
+        "[ RUN      ] T.convenience\n[       OK ] T.convenience\n"
+    );
+}
+
+#[test]
+fn a_subclass_initializer_may_throw_before_or_through_a_throwing_super_init() {
+    let source = format!(
+        "{BEAR}var Tests = TestSuite(\"T\")\nTests.test(\"cub\") {{\n  do {{ _ = try Cub(d: false, before: true); expectUnreachable() }} catch {{}}\n  do {{ _ = try Cub(d: true, before: false); expectUnreachable() }} catch {{}}\n  do {{ _ = try Cub(d: false, before: false) }} catch {{ expectUnreachable() }}\n  expectEqual(0, LifetimeTracked.instances)\n}}\nrunAllTests()"
+    );
+    assert_eq!(run(&source), "[ RUN      ] T.cub\n[       OK ] T.cub\n");
+}
+
+const THROWING_VALUES: &str = "enum E: Error { case x }\nprotocol Made {\n  init(v: Int) throws\n}\nstruct S: Made {\n  var v: Int\n  init(v: Int) throws {\n    if v < 0 { throw E.x }\n    self.v = v\n  }\n}\nclass C: Made {\n  var v: Int\n  required init(v: Int) throws {\n    if v < 0 { throw E.x }\n    self.v = v\n  }\n}\nfunc make<T: Made>(_ type: T.Type, _ v: Int) throws -> T {\n  return try T(v: v)\n}\nenum Level {\n  case low, high\n  init(n: Int) throws {\n    if n < 0 { throw E.x }\n    self = n > 5 ? .high : .low\n  }\n}\n";
+
+#[test]
+fn structs_and_enums_may_have_throwing_initializers() {
+    let source = format!(
+        "{THROWING_VALUES}func main() {{\n  do {{ print(try S(v: 1).v, try Level(n: 9)) }} catch {{ print(\"no\") }}\n  do {{ _ = try S(v: -1) }} catch {{ print(\"s caught\") }}\n  do {{ _ = try Level(n: -1) }} catch {{ print(\"l caught\") }}\n}}"
+    );
+    assert_eq!(run(&source), "1 high\ns caught\nl caught\n");
+}
+
+#[test]
+fn a_throwing_initializer_requirement_is_called_through_a_type_parameter() {
+    let source = format!(
+        "{THROWING_VALUES}func main() {{\n  do {{ print(try make(S.self, 3).v, try make(C.self, 4).v) }} catch {{ print(\"no\") }}\n  do {{ _ = try make(C.self, -1) }} catch {{ print(\"caught\") }}\n}}"
+    );
+    assert_eq!(run(&source), "3 4\ncaught\n");
+}
+
+#[test]
+fn calling_a_throwing_initializer_without_try_is_rejected() {
+    let source = format!("{THROWING_VALUES}func main() {{\n  let s = S(v: 1)\n}}");
+    assert!(build_error(&source).contains("mark it with 'try'"));
+}

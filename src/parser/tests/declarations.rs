@@ -841,3 +841,11 @@ fn a_function_type_may_throw() {
     assert_eq!(f.params()[0].ty().args().len(), 1);
     assert_eq!(f.params()[1].ty().args().len(), 3);
 }
+
+#[test]
+fn an_initializer_may_throw() {
+    let throwing = func("init(v: Int) throws { }");
+    let plain = func("init(v: Int) { }");
+    assert!(throwing.is_init() && throwing.is_throwing());
+    assert!(plain.is_init() && !plain.is_throwing());
+}

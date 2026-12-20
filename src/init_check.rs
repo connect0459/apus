@@ -154,7 +154,7 @@ impl Scan<'_> {
         matches!(
             stmt.kind(),
             StmtKind::Expr(expr) if matches!(
-                expr.kind(),
+                peeled(expr).kind(),
                 ExprKind::MemberCall { base, name, args }
                     if name == "init"
                         && matches!(base.kind(), ExprKind::Ident(n) if n == SELF)
@@ -167,7 +167,7 @@ impl Scan<'_> {
         matches!(
             stmt.kind(),
             StmtKind::Expr(expr) if matches!(
-                expr.kind(),
+                peeled(expr).kind(),
                 ExprKind::MemberCall { base, name, .. }
                     if name == "init" && matches!(base.kind(), ExprKind::Ident(n) if n == SELF)
             )
@@ -268,7 +268,7 @@ impl Scan<'_> {
         matches!(
             stmt.kind(),
             StmtKind::Expr(expr) if matches!(
-                expr.kind(),
+                peeled(expr).kind(),
                 ExprKind::MemberCall { base, name, args }
                     if name == "init"
                         && matches!(base.kind(), ExprKind::Ident(n) if n == "super")
@@ -705,6 +705,13 @@ impl Scan<'_> {
                 self.expr_uses_self(base) || args.iter().any(|a| self.expr_uses_self(a.value()))
             }
         }
+    }
+}
+
+fn peeled(expr: &Expr) -> &Expr {
+    match expr.kind() {
+        ExprKind::Try { expr: inner, .. } => inner,
+        _ => expr,
     }
 }
 

@@ -170,13 +170,14 @@ pub fn check_func(func: &FuncDecl, sigs: &Signatures) -> CResult<TFunc> {
             }
         }
     }
+    let init_ty = sig.throws().unwrap_or(sig.ret());
     let init_body = func.is_init().then(|| {
-        let body = with_member_defaults(sigs, func, sig.ret());
-        with_implicit_super_init(sigs, func, sig.ret(), body)
+        let body = with_member_defaults(sigs, func, init_ty);
+        with_implicit_super_init(sigs, func, init_ty, body)
     });
     let statements: &[Stmt] = init_body.as_deref().unwrap_or(func.body());
     let prelude = if func.is_init() {
-        init_prelude(&mut cx, func, sig.ret(), statements)?
+        init_prelude(&mut cx, func, init_ty, statements)?
     } else if let Some((cell, enum_ty)) = cell_enum {
         let value = cx.declare(func.line(), "self", enum_ty, true)?;
         cx.cell_self = Some(CellSelf {
@@ -216,7 +217,12 @@ pub fn check_func(func: &FuncDecl, sigs: &Signatures) -> CResult<TFunc> {
         body.push(cell_self.write_back());
     } else if let Some(local) = cx.init_self {
         body.splice(0..0, prelude);
-        body.push(TStmt::Return(Some(TExpr::Local(local, sig.ret()))));
+        let made = TExpr::Local(local, init_ty);
+        if sig.throws().is_some() {
+            cx.success_return(func.line(), Some(made), &mut body)?;
+        } else {
+            body.push(TStmt::Return(Some(made)));
+        }
     }
     let declared = sig.throws().unwrap_or(sig.ret());
     if declared != Ty::Void && !func.is_init() && !always_returns(func.body()) {

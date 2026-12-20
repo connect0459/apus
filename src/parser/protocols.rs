@@ -244,11 +244,13 @@ impl Parser<'_> {
             params.push(self.param(params.len())?);
         }
         self.expect_punct(")")?;
+        let throwing = self.eat_keyword("throws");
         if self.is_punct("{") {
             return self.fail("a protocol requirement cannot have a body");
         }
         let name = init_shape(&params);
-        Ok(FuncDecl::new(line, name, params, None, Vec::new()).as_init())
+        let decl = FuncDecl::new(line, name, params, None, Vec::new()).as_init();
+        Ok(if throwing { decl.as_throwing() } else { decl })
     }
 
     pub(super) fn requirement(&mut self, line: u32, is_static: bool) -> PResult<FuncDecl> {
