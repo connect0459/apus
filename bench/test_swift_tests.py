@@ -55,6 +55,18 @@ class FileCheckTests(unittest.TestCase):
     def test_a_test_without_checks_passes_on_any_output(self):
         self.assertTrue(self.check("print(1)", "whatever"))
 
+    def test_checks_in_a_dag_group_match_in_any_order(self):
+        source = "// CHECK-DAG: b\n// CHECK-DAG: a\n// CHECK: c"
+        self.assertTrue(self.check(source, "a\nb\nc\n"))
+        self.assertTrue(self.check(source, "b\nx\na\nc\n"))
+        self.assertFalse(self.check(source, "a\nc\nb\n"))
+        self.assertFalse(self.check(source, "a\nc\n"))
+
+    def test_two_dag_checks_cannot_match_the_same_text(self):
+        source = "// CHECK-DAG: a\n// CHECK-DAG: a"
+        self.assertFalse(self.check(source, "a\n"))
+        self.assertTrue(self.check(source, "a\na\n"))
+
     def test_a_label_is_matched_like_a_check(self):
         self.assertTrue(self.check("// CHECK-LABEL: start", "x\nstart\n"))
 
@@ -76,11 +88,19 @@ class ClassifyTests(unittest.TestCase):
         )
         self.assertTrue(self.applicable(text))
 
-    def test_run_lines_with_flags_are_not_applicable(self):
-        text = "// RUN: %target-run-simple-swift(-O) | %FileCheck %s\n"
+    def test_run_lines_with_flags_that_change_the_meaning_are_not_applicable(self):
+        text = "// RUN: %target-run-simple-swift(-enable-experimental-feature Foo) | %FileCheck %s\n"
         self.assertEqual(classify(text)[1], "compile flags")
-        text = "// RUN: %target-build-swift -O %s -o %t/a.out\n// RUN: %target-run %t/a.out\n"
+        text = "// RUN: %target-build-swift -parse-as-library %s -o %t/a.out\n// RUN: %target-run %t/a.out\n"
         self.assertEqual(classify(text)[1], "compile flags")
+
+    def test_flags_that_only_change_optimization_or_verification_are_accepted(self):
+        text = "// RUN: %target-run-simple-swift(-O -Xfrontend -sil-verify-all) | %FileCheck %s\n"
+        self.assertIsNone(classify(text)[1])
+        text = "// RUN: %target-build-swift -Onone %s -o %t/a.out -swift-version 5\n// RUN: %target-run %t/a.out\n"
+        self.assertIsNone(classify(text)[1])
+        text = "// RUN: %target-run-simple-swift(-target %target-swift-5.9-abi-triple)\n"
+        self.assertIsNone(classify(text)[1])
 
     def test_other_run_lines_are_not_applicable(self):
         self.assertEqual(classify("// RUN: %swift -frontend %s\n")[1], "other RUN line")
@@ -104,18 +124,19 @@ class ClassifyTests(unittest.TestCase):
 
     def test_unsupported_features_are_reported_by_name(self):
         base = "// RUN: %target-run-simple-swift\n"
-        self.assertEqual(classify(base + "let x: Double = 1\n")[1], "numeric types")
+        self.assertEqual(classify(base + "let x: Float = 1\n")[1], "numeric types")
+        self.assertEqual(classify(base + "let x: UInt8 = 1\n")[1], "numeric types")
         self.assertEqual(classify(base + "func f() async {}\n")[1], "concurrency")
         self.assertEqual(classify(base + "#if os(macOS)\n#endif\n")[1], "#if")
         self.assertEqual(classify(base + "@available(macOS 11, *) func f() {}\n")[1], "@available")
 
     def test_words_in_comments_do_not_count(self):
         base = "// RUN: %target-run-simple-swift\n"
-        self.assertIsNone(classify(base + "// Double is not used here\nprint(1)\n")[1])
+        self.assertIsNone(classify(base + "// Float is not used here\nprint(1)\n")[1])
 
     def test_unsupported_filecheck_syntax_is_not_applicable(self):
         base = "// RUN: %target-run-simple-swift | %FileCheck %s\n"
-        self.assertEqual(classify(base + "// CHECK-DAG: a\n")[1], "FileCheck directive CHECK-DAG")
+        self.assertEqual(classify(base + "// CHECK-FIXME: a\n")[1], "FileCheck directive CHECK-FIXME")
         self.assertEqual(classify(base + "// CHECK: [[X:a+]]\n")[1], "FileCheck variables")
 
 

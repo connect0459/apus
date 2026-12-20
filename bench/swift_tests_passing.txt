@@ -23,6 +23,7 @@ error_self_conformance.swift
 extended_existential_copying.swift
 external_key_path_ref.swift
 field_offset_generic.swift
+for_each_any_collection_opaque_values.swift
 function_metatypes.swift
 functions.swift
 generalized_accessors.swift
@@ -54,6 +55,7 @@ selector_arguments.swift
 simple.swift
 slices.swift
 statements.swift
+strong_retain_unowned_mispairing.swift
 subscripting.swift
 super_constructor.swift
 ternary_expr.swift

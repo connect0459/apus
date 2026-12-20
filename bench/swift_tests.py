@@ -10,7 +10,7 @@ after `cargo build --release`.
 A test is applicable when its RUN lines are the plain forms (`%target-run-simple-swift`, or `%target-build-swift %s
 -o %t/x` followed by `%target-run %t/x`, optionally piped into `%FileCheck %s`), its REQUIRES / UNSUPPORTED / XFAIL
 lines do not exclude this platform, it imports nothing but Swift, and it uses none of the features the dialect cannot
-express (numeric types other than Int, concurrency, `#if`, `@available`, noncopyable types, macros, unsafe pointers).
+express (numeric types other than Int and Double, concurrency, `#if`, `@available`, noncopyable types, macros, unsafe pointers).
 Every other test is counted as not applicable, with its reason, and is never a failure.
 
 A test passes when apus builds it, the program exits with 0, and its standard output satisfies the CHECK lines
@@ -29,11 +29,11 @@ from concurrent.futures import ThreadPoolExecutor
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 COMMIT = "fb5b4b0a959e61020193cc0bad376d65279385d9"
 SUITE = "test/Interpreter"
-OK_REQUIREMENTS = {"executable_test", "OS=macosx", "CPU=arm64"}
+OK_REQUIREMENTS = {"executable_test", "OS=macosx", "CPU=arm64", "asserts", "swift_test_mode_optimize_none"}
 PLATFORM_WORDS = ("macosx", "macos", "arm64", "*")
-CHECK_KINDS = {"CHECK", "CHECK-NEXT", "CHECK-SAME", "CHECK-NOT", "CHECK-LABEL"}
+CHECK_KINDS = {"CHECK", "CHECK-NEXT", "CHECK-SAME", "CHECK-NOT", "CHECK-LABEL", "CHECK-DAG"}
 FEATURES = [
-    ("numeric types", r"\b(Double|Float|Float16|Float80|CGFloat|U?Int(8|16|32|64)|UInt)\b"),
+    ("numeric types", r"\b(Float|Float16|Float80|CGFloat|U?Int(8|16|32|64)|UInt)\b"),
     ("concurrency", r"\b(async|await|actor|Task|MainActor|Sendable)\b"),
     ("#if", r"^\s*#if\b"),
     ("@available", r"@available\b"),
@@ -68,6 +68,38 @@ def run_lines(text):
     return lines
 
 
+HARMLESS_FLAGS = {
+    "-O",
+    "-Onone",
+    "-Osize",
+    "-g",
+    "-Xfrontend -sil-verify-all",
+    "-Xfrontend -disable-availability-checking",
+    "-Xfrontend -enable-sil-opaque-values",
+}
+HARMLESS_PATTERNS = (
+    r"-swift-version \d",
+    r"-target %target-swift-\d(?:\.\d)*-abi-triple",
+)
+
+
+def harmless_flags(text):
+    """True when every flag only changes how swiftc optimizes or verifies, not what a program means"""
+    words = text.split()
+    index = 0
+    while index < len(words):
+        pair = " ".join(words[index : index + 2])
+        if words[index] in HARMLESS_FLAGS:
+            index += 1
+        elif pair in HARMLESS_FLAGS:
+            index += 2
+        elif any(re.fullmatch(p, pair) for p in HARMLESS_PATTERNS):
+            index += 2
+        else:
+            return False
+    return True
+
+
 def run_form(lines):
     """(form, reason): form is 'simple' or 'build-run' with whether FileCheck is used, or a reason"""
     if not lines:
@@ -79,12 +111,16 @@ def run_form(lines):
         head = stages[0]
         if head in ("%empty-directory(%t)", "mkdir -p %t", "rm -rf %t"):
             continue
-        if re.match(r"%target-run-simple-swift\(", head):
-            return None, "compile flags"
-        if head == "%target-run-simple-swift":
+        flagged = re.fullmatch(r"%target-run-simple-swift\((.*)\)", head)
+        if flagged:
+            if not harmless_flags(flagged.group(1)):
+                return None, "compile flags"
+            simple = True
+        elif head == "%target-run-simple-swift":
             simple = True
         elif head.startswith("%target-build-swift"):
-            if not re.fullmatch(r"%target-build-swift %s -o %t/[\w.-]+", head):
+            built = re.fullmatch(r"%target-build-swift (.*?)\s*%s -o %t/[\w.-]+(.*)", head)
+            if not built or not harmless_flags(built.group(1) + " " + built.group(2)):
                 return None, "compile flags"
             build = True
         elif re.fullmatch(r"%target-codesign %t/[\w.-]+", head):
@@ -168,11 +204,44 @@ def pattern_regex(pattern):
     return re.compile("".join(out))
 
 
+def dag_group(directives, start, output, position):
+    """match the consecutive CHECK-DAG directives from `start` in any order: (first start, end, next index) or None"""
+    stop = start
+    while stop < len(directives) and directives[stop][0] == "CHECK-DAG":
+        stop += 1
+    taken = []
+    for _, pattern in directives[start:stop]:
+        regex = pattern_regex(pattern)
+        found = None
+        for candidate in regex.finditer(output, position):
+            if all(candidate.end() <= a or candidate.start() >= b for a, b in taken):
+                found = candidate
+                break
+        if not found:
+            return None
+        taken.append((found.start(), found.end()))
+    return min(a for a, _ in taken), max(b for _, b in taken), stop
+
+
 def filecheck(directives, output):
     position = 0
     previous_end = 0
     pending_not = []
-    for kind, pattern in directives:
+    index = 0
+    while index < len(directives):
+        kind, pattern = directives[index]
+        if kind == "CHECK-DAG":
+            group = dag_group(directives, index, output, position)
+            if not group:
+                return False
+            first, end, index = group
+            between = output[previous_end:first]
+            if any(n.search(between) for n in pending_not):
+                return False
+            pending_not = []
+            position = previous_end = end
+            continue
+        index += 1
         regex = pattern_regex(pattern)
         if kind == "CHECK-NOT":
             pending_not.append(regex)
