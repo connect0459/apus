@@ -49,6 +49,8 @@ optional.swift
 optional_lvalues.swift
 optional_reference_ptr.swift
 properties.swift
+protocol_initializers.swift
+protocol_initializers_class.swift
 protocols.swift
 rdar108705703.swift
 rdar149782365.swift

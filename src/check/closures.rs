@@ -561,14 +561,52 @@ impl<'a> FnCx<'a> {
         };
         let mut last = None;
         for inner in candidates {
-            let outcome =
-                self.throwing_closure_as(line, closure, parameters.clone(), held.clone(), inner);
+            let outcome = match inner {
+                Some(_) => self.throwing_closure_as(
+                    line,
+                    closure,
+                    parameters.clone(),
+                    held.clone(),
+                    inner,
+                    None,
+                ),
+                None => self.throwing_closure_inferred(line, closure, &parameters, &held),
+            };
             match outcome {
                 Ok(value) => return Ok(value),
                 Err(error) => last = Some(error),
             }
         }
         Err(last.unwrap_or_else(|| CheckError::at(line, "internal error: a closure")))
+    }
+
+    fn throwing_closure_inferred(
+        &mut self,
+        line: u32,
+        closure: &ClosureExpr,
+        parameters: &[(String, Ty)],
+        held: &[bool],
+    ) -> CResult<TExpr> {
+        let found = std::rc::Rc::new(std::cell::Cell::new(None));
+        let probe = self.throwing_closure_as(
+            line,
+            closure,
+            parameters.to_vec(),
+            held.to_vec(),
+            None,
+            Some(std::rc::Rc::clone(&found)),
+        )?;
+        match found.get() {
+            Some(payload) => self.throwing_closure_as(
+                line,
+                closure,
+                parameters.to_vec(),
+                held.to_vec(),
+                Some(payload),
+                None,
+            ),
+            None => Ok(probe),
+        }
     }
 
     fn throwing_closure_as(
@@ -578,6 +616,7 @@ impl<'a> FnCx<'a> {
         parameters: Vec<(String, Ty)>,
         held: Vec<bool>,
         inner: Option<Ty>,
+        probe: Option<std::rc::Rc<std::cell::Cell<Option<Ty>>>>,
     ) -> CResult<TExpr> {
         let ret = self.sigs.result_of(inner.unwrap_or(Ty::Void), line)?;
         let names = crate::free::names_in(closure.body());
@@ -609,6 +648,9 @@ impl<'a> FnCx<'a> {
                             Err(error) => return Err(error),
                         };
                         let held = value.ty();
+                        if let Some(probe) = &probe {
+                            probe.set(Some(held));
+                        }
                         let result = cx.sigs.result_of(held, line)?;
                         cx.ret = result;
                         cx.thrown = Some(held);

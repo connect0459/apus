@@ -13,6 +13,7 @@ pub(super) fn init_prelude(
         || (matches!(ty, Ty::Struct(_)) && assigns_whole_self(body))
         || cx.sigs.array_element(ty).is_some()
         || cx.sigs.table_parts(ty).is_some()
+        || ty.is_param_like()
         || crate::sigs::is_basic(ty);
     let init = if whole_value {
         let scope = InitScope::new(&[], &methods, &params);
@@ -364,6 +365,16 @@ impl<'a> FnCx<'a> {
             ));
         };
         let ty = self.locals[target.index()];
+        if ty.is_param_like() {
+            let built = self.param_init(line, ty, args)?;
+            let built = self.unwrap_thrown(line, built)?;
+            let (built, _) = self.failable_built(line, ty, built, false, out)?;
+            out.push(TStmt::Assign {
+                local: target,
+                value: built,
+            });
+            return Ok(());
+        }
         let owner = self
             .sigs
             .owner_name(ty)

@@ -1222,3 +1222,27 @@ fn a_struct_is_not_an_any_object() {
     let source = "struct S {}\nfunc take(_ x: AnyObject) -> Int { return 1 }\nfunc main() {\n  print(take(S()))\n}";
     assert!(!build_error(source).is_empty());
 }
+
+const EXTENDED_INIT: &str = "import StdlibUnittest\nenum E: Error { case x }\nprotocol Made {\n  init(v: LifetimeTracked)\n  init?(w: LifetimeTracked)\n}\nextension Made {\n  init(v: LifetimeTracked, plus: Int) {\n    self.init(v: v)\n  }\n  init(v: LifetimeTracked, fail: Bool) throws {\n    if fail { throw E.x }\n    self.init(v: v)\n  }\n  init(v: LifetimeTracked, failAfter: Bool) throws {\n    self.init(v: v)\n    if failAfter { throw E.x }\n  }\n  init?(w: LifetimeTracked, bad: Bool) {\n    if bad { return nil }\n    self.init(w: w)\n  }\n}\nstruct S: Made {\n  var v: LifetimeTracked\n  init(v: LifetimeTracked) { self.v = v }\n  init?(w: LifetimeTracked) { self.v = w }\n}\nclass C: Made {\n  var v: LifetimeTracked\n  required init(v: LifetimeTracked) { self.v = v }\n  required init?(w: LifetimeTracked) { self.v = w }\n}\n";
+
+#[test]
+fn an_initializer_in_a_protocol_extension_delegates_to_a_requirement_of_a_struct_or_class() {
+    let source = format!(
+        "{EXTENDED_INIT}var Tests = TestSuite(\"P\")\nTests.test(\"ok\") {{\n  do {{ _ = S(v: LifetimeTracked(1), plus: 2) }}\n  do {{ _ = C(v: LifetimeTracked(1), plus: 2) }}\n  do {{ _ = try! S(v: LifetimeTracked(1), fail: false) }}\n  do {{ _ = try! C(v: LifetimeTracked(1), failAfter: false) }}\n  do {{ expectNotNil(S(w: LifetimeTracked(1), bad: false)) }}\n  do {{ expectNotNil(C(w: LifetimeTracked(1), bad: false)) }}\n  expectEqual(0, LifetimeTracked.instances)\n}}\nrunAllTests()"
+    );
+    assert_eq!(run(&source), "[ RUN      ] P.ok\n[       OK ] P.ok\n");
+}
+
+#[test]
+fn a_protocol_extension_initializer_may_throw_or_fail_before_or_after_it_delegates() {
+    let source = format!(
+        "{EXTENDED_INIT}func mustThrow<T>(_ f: () throws -> T) {{\n  do {{\n    _ = try f()\n    preconditionFailure(\"Didn't throw\")\n  }} catch {{}}\n}}\nvar Tests = TestSuite(\"P\")\nTests.test(\"fail\") {{\n  mustThrow {{ try C(v: LifetimeTracked(0), fail: true) }}\n  mustThrow {{ try C(v: LifetimeTracked(0), fail: true) }}\n  mustThrow {{ try C(v: LifetimeTracked(0), failAfter: true) }}\n  mustThrow {{ try S(v: LifetimeTracked(0), failAfter: true) }}\n  expectNil(C(w: LifetimeTracked(0), bad: true))\n  expectNil(S(w: LifetimeTracked(0), bad: true))\n  expectEqual(0, LifetimeTracked.instances)\n}}\nrunAllTests()"
+    );
+    assert_eq!(run(&source), "[ RUN      ] P.fail\n[       OK ] P.fail\n");
+}
+
+#[test]
+fn a_closure_that_throws_a_class_from_a_generic_helper_is_typed_before_it_is_lowered() {
+    let source = "enum E: Error { case x }\nclass K { var n = 1 }\nfunc mk() throws -> K { throw E.x }\nfunc mustThrow<T>(_ f: () throws -> T) {\n  do {\n    _ = try f()\n    preconditionFailure(\"Didn't throw\")\n  } catch {}\n}\nfunc main() {\n  mustThrow { try mk() }\n  mustThrow { try mk() }\n  print(\"done\")\n}";
+    assert_eq!(run(source), "done\n");
+}

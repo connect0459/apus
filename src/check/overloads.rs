@@ -13,7 +13,10 @@ impl<'a> FnCx<'a> {
     ) -> CResult<TExpr> {
         let sigs = self.sigs;
         let names = sigs.initializers(owner);
-        let candidates: Vec<&String> = if names.len() == 1 {
+        let has_extension_inits = sigs
+            .plain_owner_ty(owner)
+            .is_some_and(|ty| !sigs.extension_initializers(ty).is_empty());
+        let candidates: Vec<&String> = if names.len() == 1 && !has_extension_inits {
             names.iter().collect()
         } else {
             names
@@ -42,7 +45,12 @@ impl<'a> FnCx<'a> {
             .collect();
         let candidates = if exact.is_empty() { candidates } else { exact };
         let (name, checked) = match candidates.as_slice() {
-            [] => return Err(self.no_initializer(line, owner)),
+            [] => {
+                if let Some(built) = self.extension_init_call(line, owner, args, expected)? {
+                    return Ok(built);
+                }
+                return Err(self.no_initializer(line, owner));
+            }
             [only] => {
                 let sig = sigs
                     .func(only)
@@ -65,6 +73,43 @@ impl<'a> FnCx<'a> {
             None => None,
         };
         self.finish_call(line, &name, sig, checked, expected, explicit)
+    }
+
+    fn extension_init_call(
+        &mut self,
+        line: u32,
+        owner: &str,
+        args: &[Arg],
+        expected: Option<Ty>,
+    ) -> CResult<Option<TExpr>> {
+        let sigs = self.sigs;
+        let Some(ty) = sigs.plain_owner_ty(owner) else {
+            return Ok(None);
+        };
+        let fits: Vec<String> = sigs
+            .extension_initializers(ty)
+            .into_iter()
+            .filter(|name| {
+                sigs.func(name).is_some_and(|sig| {
+                    let completed = complete_arguments(sig.params(), args);
+                    completed.len() == sig.params().len()
+                        && sig
+                            .params()
+                            .iter()
+                            .zip(completed.iter())
+                            .all(|(param, arg)| arg.fits(param.label()))
+                })
+            })
+            .collect();
+        let [name] = fits.as_slice() else {
+            return Ok(None);
+        };
+        let sig = sigs
+            .func(name)
+            .ok_or_else(|| CheckError::at(line, "internal error: unknown initializer"))?;
+        let checked = self.check_arguments(line, name, sig, args)?;
+        self.finish_call(line, name, sig, checked, expected, Some(vec![ty]))
+            .map(Some)
     }
 
     pub(super) fn no_initializer(&self, line: u32, owner: &str) -> CheckError {

@@ -241,6 +241,36 @@ impl Signatures {
         self.inits.get(owner).map_or(&[], Vec::as_slice)
     }
 
+    pub fn plain_owner_ty(&self, owner: &str) -> Option<Ty> {
+        if let Some(def) = self.struct_def_ids.get(owner).copied() {
+            if !self.struct_defs[def].generics().is_empty() {
+                return None;
+            }
+            let id = self.instantiate_struct(def, Vec::new(), &[], 0).ok()?;
+            return Some(self.struct_ty(def, id));
+        }
+        let def = self.enum_def_ids.get(owner).copied()?;
+        if !self.enum_defs[def].generics().is_empty() {
+            return None;
+        }
+        let id = self.instantiate_enum(def, Vec::new(), &[], 0).ok()?;
+        Some(self.enum_ty(id))
+    }
+
+    pub fn extension_initializers(&self, ty: Ty) -> Vec<String> {
+        let mut names: Vec<String> = Vec::new();
+        for (owner, inits) in &self.inits {
+            if self.protocols.contains_key(owner)
+                && !self.struct_def_ids.contains_key(owner)
+                && self.conforms(ty, owner)
+            {
+                names.extend(inits.iter().cloned());
+            }
+        }
+        names.sort();
+        names
+    }
+
     pub fn has_init_in_body(&self, owner: &str) -> bool {
         self.body_inits.contains(owner)
     }
@@ -519,11 +549,11 @@ impl Signatures {
             && !self.struct_def_ids.contains_key(owner)
             && !self.enum_def_ids.contains_key(owner)
         {
-            if func.is_mutating() || func.is_init() || func.is_deinit() || func.is_override() {
+            if func.is_mutating() || func.is_deinit() || func.is_override() {
                 return Err(CheckError::at(
                     line,
                     format!(
-                        "a method of the protocol '{owner}' cannot be mutating, an initializer or a deinit yet"
+                        "a method of the protocol '{owner}' cannot be mutating or a deinit yet"
                     ),
                 ));
             }
