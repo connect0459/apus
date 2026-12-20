@@ -39,7 +39,7 @@ impl Signatures {
         {
             return Ok(self.cell_of(self.resolve_type(inner, scope, line)?));
         }
-        if name == "->" {
+        if name == "->" || name == "->throws" {
             let Some((ret, params)) = tr.args().split_last() else {
                 return Err(CheckError::at(line, "a function type needs a result type"));
             };
@@ -51,6 +51,11 @@ impl Signatures {
                 Ty::Void
             } else {
                 self.resolve_type(ret, scope, line)?
+            };
+            let ret = if name == "->throws" {
+                self.result_of(ret, line)?
+            } else {
+                ret
             };
             return Ok(self.func_ty(params, ret));
         }

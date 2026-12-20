@@ -788,6 +788,62 @@ impl<'a> FnCx<'a> {
         Ok(copy)
     }
 
+    #[inline(never)]
+    fn throwing_adapter(
+        &mut self,
+        line: u32,
+        written: &Expr,
+        wanted: Ty,
+    ) -> CResult<Option<TExpr>> {
+        let sigs = self.sigs;
+        let ExprKind::Ident(name) = written.kind() else {
+            return Ok(None);
+        };
+        if sigs.has_param(wanted) {
+            return Ok(None);
+        }
+        let Some((wanted_params, wanted_ret)) = sigs.func_parts(wanted) else {
+            return Ok(None);
+        };
+        let Some(payload) = sigs.result_payload(wanted_ret) else {
+            return Ok(None);
+        };
+        if self
+            .lookup(name, line)
+            .is_ok_and(|binding| binding.ty == wanted)
+        {
+            return Ok(None);
+        }
+        let candidates = if payload == Ty::Bool {
+            vec![Ty::Bool, Ty::Void]
+        } else {
+            vec![payload]
+        };
+        for candidate in candidates {
+            let plain = sigs.func_ty(wanted_params.clone(), candidate);
+            self.expected = Some(plain);
+            let Ok(value) = self.value(written) else {
+                continue;
+            };
+            if value.ty() != plain {
+                continue;
+            }
+            let at = |kind| Expr::new(line, kind);
+            let args: Vec<Arg> = (0..wanted_params.len())
+                .map(|index| Arg::new(None, at(ExprKind::Ident(format!("${index}")))))
+                .collect();
+            let call = at(ExprKind::Call {
+                callee: name.clone(),
+                args,
+            });
+            let closure = ClosureExpr::new(None, None, vec![Stmt::new(line, StmtKind::Expr(call))]);
+            return self
+                .closure_value(line, &closure, Some(wanted_params), Some(wanted_ret))
+                .map(Some);
+        }
+        Ok(None)
+    }
+
     fn autoclosure_arguments(params: &[ParamSig], args: &[Arg]) -> Vec<Arg> {
         args.iter()
             .enumerate()
@@ -850,6 +906,10 @@ impl<'a> FnCx<'a> {
             if !sigs.has_param(param.ty()) {
                 self.expected = Some(param.ty());
             }
+            if let Some(adapted) = self.throwing_adapter(line, arg.value(), param.ty())? {
+                checked.push(Some(adapted));
+                continue;
+            }
             checked.push(Some(self.value(arg.value())?));
         }
         if !deferred.is_empty() {
@@ -891,7 +951,8 @@ impl<'a> FnCx<'a> {
                     .collect();
                 let ret = sigs
                     .subst_known(pattern_ret, &bound)
-                    .map(|ty| Signatures::rewritten(ty, &self.rewrites));
+                    .map(|ty| Signatures::rewritten(ty, &self.rewrites))
+                    .or_else(|| sigs.is_result(pattern_ret).then_some(pattern_ret));
                 let value = self.closure_value(line, closure, known, ret)?;
                 checked[offset + index] = Some(value);
             }

@@ -832,3 +832,12 @@ fn an_inout_parameter_and_an_ampersand_argument_are_parsed() {
     assert!(matches!(args[0].value().kind(), ExprKind::InOut(_)));
     assert!(matches!(args[1].value().kind(), ExprKind::Ident(_)));
 }
+
+#[test]
+fn a_function_type_may_throw() {
+    let f = func("func run(_ f: () throws -> Int, _ g: (Int, Int) throws -> ()) { }");
+    let names: Vec<&str> = f.params().iter().map(|p| p.ty().name()).collect();
+    assert_eq!(names, ["->throws", "->throws"]);
+    assert_eq!(f.params()[0].ty().args().len(), 1);
+    assert_eq!(f.params()[1].ty().args().len(), 3);
+}

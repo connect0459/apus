@@ -1,13 +1,12 @@
 use super::*;
 
+type ClosureSignature = (Vec<ClosureParam>, Option<TypeRef>, bool);
+
 impl Parser<'_> {
-    pub(super) fn closure_signature(
-        &mut self,
-        allow_empty: bool,
-    ) -> Option<(Vec<ClosureParam>, Option<TypeRef>)> {
+    pub(super) fn closure_signature(&mut self, allow_empty: bool) -> Option<ClosureSignature> {
         let start = self.pos;
         if allow_empty && self.eat_keyword("in") {
-            return Some((Vec::new(), None));
+            return Some((Vec::new(), None, false));
         }
         let parsed = self.try_closure_signature();
         if parsed.is_none() {
@@ -16,9 +15,10 @@ impl Parser<'_> {
         parsed
     }
 
-    pub(super) fn try_closure_signature(&mut self) -> Option<(Vec<ClosureParam>, Option<TypeRef>)> {
+    pub(super) fn try_closure_signature(&mut self) -> Option<ClosureSignature> {
         let mut params = Vec::new();
         let mut ret = None;
+        let mut throwing = false;
         if self.eat_punct("(") {
             while !self.is_punct(")") {
                 if !params.is_empty() && !self.eat_punct(",") {
@@ -34,6 +34,7 @@ impl Parser<'_> {
                 params.push(ClosureParam::new(name, ty));
             }
             self.pos += 1;
+            throwing = self.eat_keyword("throws");
             if self.eat_punct("->") {
                 ret = Some(self.type_ref().ok()?);
             }
@@ -47,7 +48,7 @@ impl Parser<'_> {
                 }
             }
         }
-        self.eat_keyword("in").then_some((params, ret))
+        self.eat_keyword("in").then_some((params, ret, throwing))
     }
 
     pub(super) fn capture_list(&mut self) -> Option<Vec<CaptureEntry>> {
@@ -108,14 +109,16 @@ impl Parser<'_> {
         self.depth -= 1;
         self.leave();
         let body = body?;
-        let (params, ret) = match signature {
-            Some((params, ret)) => (Some(params), ret),
-            None => (None, None),
+        let (params, ret, throwing) = match signature {
+            Some((params, ret, throwing)) => (Some(params), ret, throwing),
+            None => (None, None, false),
         };
         Ok(Expr::new(
             line,
             ExprKind::Closure(Box::new(
-                ClosureExpr::new(params, ret, body).with_captures(captures),
+                ClosureExpr::new(params, ret, body)
+                    .with_captures(captures)
+                    .with_throws(throwing),
             )),
         ))
     }

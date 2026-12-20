@@ -693,3 +693,24 @@ fn a_cast_may_name_an_optional_type_and_a_spaced_question_mark_stays_a_ternary()
         ExprKind::Ternary { .. }
     ));
 }
+
+#[test]
+fn a_closure_signature_may_say_throws() {
+    let found = func(
+        "func f() {\n  let a = { () throws -> Int in return 1 }\n  let b = { () throws in }\n  let c = { 1 }\n}",
+    );
+    let throwing: Vec<bool> = found
+        .body()
+        .iter()
+        .map(|stmt| match stmt.kind() {
+            StmtKind::Let {
+                init: Some(init), ..
+            } => match init.kind() {
+                ExprKind::Closure(closure) => closure.is_throwing(),
+                other => panic!("expected a closure, got {other:?}"),
+            },
+            other => panic!("expected a let, got {other:?}"),
+        })
+        .collect();
+    assert_eq!(throwing, [true, true, false]);
+}

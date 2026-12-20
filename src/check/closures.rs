@@ -345,6 +345,17 @@ impl<'a> FnCx<'a> {
                 args,
             },
         );
+        let call = if sigs.is_result(ret) {
+            Expr::new(
+                line,
+                ExprKind::Try {
+                    kind: TryKind::Propagate,
+                    expr: Box::new(call),
+                },
+            )
+        } else {
+            call
+        };
         let closure = ClosureExpr::new(None, None, vec![Stmt::new(line, StmtKind::Expr(call))]);
         self.closure_value(line, &closure, Some(params), Some(ret))
             .map(Some)
@@ -430,6 +441,10 @@ impl<'a> FnCx<'a> {
                     tys.len()
                 ),
             ));
+        }
+        let throwing = closure.is_throwing() || expected_ret.is_some_and(|ty| sigs.is_result(ty));
+        if throwing {
+            return self.throwing_closure(line, closure, parameters, held, expected_ret);
         }
         let annotated = match closure.ret() {
             Some(tr) if tr.name() == "Void" && tr.args().is_empty() => Some(Ty::Void),
@@ -517,6 +532,127 @@ impl<'a> FnCx<'a> {
                 error
             }
         })
+    }
+
+    #[inline(never)]
+    fn throwing_closure(
+        &mut self,
+        line: u32,
+        closure: &ClosureExpr,
+        parameters: Vec<(String, Ty)>,
+        held: Vec<bool>,
+        expected_ret: Option<Ty>,
+    ) -> CResult<TExpr> {
+        let sigs = self.sigs;
+        let declared = match closure.ret() {
+            Some(tr) if tr.name() == "Void" && tr.args().is_empty() => Some(Ty::Void),
+            Some(tr) => Some(sigs.resolve_type(tr, &self.scope, line)?),
+            None => None,
+        };
+        let payload = expected_ret.and_then(|ty| sigs.result_payload(ty));
+        let single = matches!(closure.body(), [only] if matches!(only.kind(), StmtKind::Expr(_)));
+        let candidates: Vec<Option<Ty>> = match (declared, payload) {
+            (Some(ty), _) => vec![Some(ty)],
+            (None, Some(ty)) if sigs.has_param(ty) => vec![None],
+            (None, Some(Ty::Bool)) if single => vec![Some(Ty::Bool), Some(Ty::Void)],
+            (None, Some(Ty::Bool)) => vec![Some(Ty::Void), Some(Ty::Bool)],
+            (None, Some(ty)) => vec![Some(ty)],
+            (None, None) => vec![None],
+        };
+        let mut last = None;
+        for inner in candidates {
+            let outcome =
+                self.throwing_closure_as(line, closure, parameters.clone(), held.clone(), inner);
+            match outcome {
+                Ok(value) => return Ok(value),
+                Err(error) => last = Some(error),
+            }
+        }
+        Err(last.unwrap_or_else(|| CheckError::at(line, "internal error: a closure")))
+    }
+
+    fn throwing_closure_as(
+        &mut self,
+        line: u32,
+        closure: &ClosureExpr,
+        parameters: Vec<(String, Ty)>,
+        held: Vec<bool>,
+        inner: Option<Ty>,
+    ) -> CResult<TExpr> {
+        let ret = self.sigs.result_of(inner.unwrap_or(Ty::Void), line)?;
+        let names = crate::free::names_in(closure.body());
+        let statements = closure.body();
+        let listed = self.capture_list(line, closure)?;
+        self.lift(
+            line,
+            &names,
+            &parameters,
+            ret,
+            None,
+            &listed,
+            &held,
+            move |cx| {
+                cx.handlers = vec![Handler::Function];
+                let mut body: Vec<TStmt>;
+                let Some(inner) = inner else {
+                    cx.thrown = Some(Ty::Void);
+                    if let [only] = statements
+                        && let StmtKind::Expr(expr) = only.kind()
+                    {
+                        let value = match cx.expr(expr) {
+                            Ok(value) => value,
+                            Err(error) if error.message().contains("does not produce a value") => {
+                                let mut body = vec![cx.expr_stmt(expr)?];
+                                cx.success_return(line, None, &mut body)?;
+                                return Ok(body);
+                            }
+                            Err(error) => return Err(error),
+                        };
+                        let held = value.ty();
+                        let result = cx.sigs.result_of(held, line)?;
+                        cx.ret = result;
+                        cx.thrown = Some(held);
+                        body = std::mem::take(&mut cx.prelude);
+                        if held == Ty::Void {
+                            body.push(TStmt::Eval(value));
+                            cx.success_return(line, None, &mut body)?;
+                        } else {
+                            cx.success_return(line, Some(value), &mut body)?;
+                        }
+                        return Ok(body);
+                    }
+                    body = cx.block(statements)?;
+                    if !always_returns(statements) {
+                        cx.success_return(line, None, &mut body)?;
+                    }
+                    return Ok(body);
+                };
+                cx.thrown = Some(inner);
+                let last_is_value = inner != Ty::Void
+                    && matches!(statements.last().map(Stmt::kind), Some(StmtKind::Expr(_)));
+                if last_is_value {
+                    let (init, last) = statements.split_at(statements.len() - 1);
+                    body = cx.block(init)?;
+                    if let Some(StmtKind::Expr(expr)) = last.first().map(Stmt::kind) {
+                        let returned = Stmt::new(line, StmtKind::Return(Some(expr.clone())));
+                        cx.lower_stmt(&returned, &mut body)?;
+                    }
+                } else {
+                    body = cx.block(statements)?;
+                    if !always_returns(statements) {
+                        if inner == Ty::Void {
+                            cx.success_return(line, None, &mut body)?;
+                        } else {
+                            return Err(CheckError::at(
+                                line,
+                                "this closure must return a value on every path",
+                            ));
+                        }
+                    }
+                }
+                Ok(body)
+            },
+        )
     }
 
     pub(super) fn closure_into(

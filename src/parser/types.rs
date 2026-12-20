@@ -33,6 +33,12 @@ impl Parser<'_> {
         }
         self.leave();
         self.expect_punct(")")?;
+        if self.is_keyword("throws")
+            && matches!(self.peek_at(1), Some(Token::Punct(p)) if p == "->")
+        {
+            self.pos += 1;
+            return self.throwing_function_type(parts);
+        }
         if !self.is_punct("->") && parts.is_empty() {
             return Ok(TypeRef::from("Void"));
         }
@@ -45,6 +51,12 @@ impl Parser<'_> {
         self.expect_punct("->")?;
         parts.push(self.type_ref()?);
         Ok(TypeRef::new("->".to_string(), parts))
+    }
+
+    fn throwing_function_type(&mut self, mut parts: Vec<TypeRef>) -> PResult<TypeRef> {
+        self.expect_punct("->")?;
+        parts.push(self.type_ref()?);
+        Ok(TypeRef::new("->throws".to_string(), parts))
     }
 
     pub(super) fn parameter_type_ref(&mut self) -> PResult<TypeRef> {

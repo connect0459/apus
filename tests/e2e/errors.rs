@@ -149,3 +149,39 @@ fn a_do_block_at_the_top_level_catches_what_a_call_throws() {
         "caught\n"
     );
 }
+
+const ATTEMPT: &str = "enum E: Error { case x }\nfunc attempt<T>(_ f: () throws -> T) -> String {\n  do { _ = try f(); return \"ok\" } catch { return \"threw\" }\n}\nfunc bad() throws -> Int { throw E.x }\nfunc fine() throws -> Int { return 2 }\n";
+
+#[test]
+fn a_closure_passed_where_a_throwing_function_is_wanted_may_throw() {
+    let source = format!(
+        "{ATTEMPT}func main() {{\n  print(attempt {{ throw E.x }})\n  print(attempt {{ 5 }})\n  print(attempt {{ () throws -> Int in return 7 }})\n  print(attempt {{ print(\"side\") }})\n}}"
+    );
+    assert_eq!(run(&source), "threw\nok\nok\nside\nok\n");
+}
+
+#[test]
+fn try_inside_a_throwing_closure_rethrows_the_error_of_the_call() {
+    let source = format!(
+        "{ATTEMPT}func main() {{\n  print(attempt {{ try bad() }})\n  print(attempt {{ try fine() }})\n  print(attempt {{ 1 + (try fine()) }})\n}}"
+    );
+    assert_eq!(run(&source), "threw\nok\nok\n");
+}
+
+#[test]
+fn a_function_value_of_a_throwing_type_is_called_with_try() {
+    let source = "enum E: Error { case x }\nfunc main() {\n  let h: () throws -> Int = { 3 }\n  do { print(try h()) } catch { print(\"no\") }\n  let k: (Int) throws -> Int = { n in\n    if n < 0 { throw E.x }\n    return n * 2\n  }\n  print((try? k(4)) ?? -1, (try? k(-4)) ?? -1)\n}";
+    assert_eq!(run(source), "3\n8 -1\n");
+}
+
+#[test]
+fn a_function_that_does_not_throw_is_accepted_where_a_throwing_one_is_wanted() {
+    let source = "enum E: Error { case x }\nfunc run(_ f: () throws -> Int) -> String {\n  do { let v = try f(); return \"ok \\(v)\" } catch { return \"threw\" }\n}\nfunc plain() -> Int { return 4 }\nfunc bad() throws -> Int { throw E.x }\nfunc main() {\n  let g: () -> Int = { 9 }\n  print(run(plain))\n  print(run(g))\n  print(run(bad))\n}";
+    assert_eq!(run(source), "ok 4\nok 9\nthrew\n");
+}
+
+#[test]
+fn calling_a_function_of_a_throwing_type_without_try_is_rejected() {
+    let source = "func run(_ f: () throws -> Int) -> Int {\n  return f()\n}\nfunc main() { print(run { 1 }) }";
+    assert!(build_error(source).contains("mark it with 'try'"));
+}

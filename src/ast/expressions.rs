@@ -156,6 +156,7 @@ pub struct ClosureExpr {
     params: Option<Vec<ClosureParam>>,
     ret: Option<TypeRef>,
     body: Vec<Stmt>,
+    throwing: bool,
 }
 
 impl ClosureExpr {
@@ -165,7 +166,17 @@ impl ClosureExpr {
             params,
             ret,
             body,
+            throwing: false,
         }
+    }
+
+    pub fn with_throws(mut self, throwing: bool) -> Self {
+        self.throwing = throwing;
+        self
+    }
+
+    pub fn is_throwing(&self) -> bool {
+        self.throwing
     }
 
     pub fn with_captures(mut self, captures: Vec<CaptureEntry>) -> Self {
