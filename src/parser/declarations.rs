@@ -221,6 +221,7 @@ impl Parser<'_> {
     }
 
     pub(super) fn init_decl(&mut self, line: u32) -> PResult<FuncDecl> {
+        let failable = self.eat_punct("?");
         let (generics, mut bounds) = self.generic_params()?;
         self.expect_punct("(")?;
         let mut params = Vec::new();
@@ -249,7 +250,8 @@ impl Parser<'_> {
             .with_bounds(bounds)
             .with_context(context)
             .as_init();
-        Ok(if throwing { decl.as_throwing() } else { decl })
+        let decl = if throwing { decl.as_throwing() } else { decl };
+        Ok(if failable { decl.as_failable() } else { decl })
     }
 
     pub(super) fn param(&mut self, position: usize) -> PResult<Param> {

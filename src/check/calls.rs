@@ -248,11 +248,7 @@ impl<'a> FnCx<'a> {
             let value = self.value(arg.value())?;
             checked.push(self.coerce(line, wanted, value)?);
         }
-        let ret = if sigs.is_result(requirement.ret()) {
-            sigs.result_of(ty, line)?
-        } else {
-            ty
-        };
+        let ret = sigs.subst_with(requirement.ret(), &[ty], &self.scope, &self.rewrites, line)?;
         Ok(TExpr::Witness {
             protocol: protocol.name().to_string(),
             method: requirement.name().to_string(),

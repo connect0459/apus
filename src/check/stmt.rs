@@ -576,8 +576,17 @@ impl<'a> FnCx<'a> {
 
     pub(super) fn return_stmt(&mut self, line: u32, value: Option<&Expr>) -> CResult<TStmt> {
         if let Some(local) = self.init_self {
+            let built = self.locals[local.index()];
+            let failable = built != self.ret && self.sigs.unwrapped(self.ret).is_some();
             return match value {
+                None if failable => {
+                    let made = self.coerce(line, self.ret, TExpr::Local(local, built))?;
+                    Ok(TStmt::Return(Some(made)))
+                }
                 None => Ok(TStmt::Return(Some(TExpr::Local(local, self.ret)))),
+                Some(expr) if failable && matches!(expr.kind(), ExprKind::Nil) => {
+                    Ok(TStmt::Return(Some(self.none_of(self.ret))))
+                }
                 Some(_) => Err(CheckError::at(
                     line,
                     "an initializer does not return a value",

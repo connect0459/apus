@@ -849,3 +849,11 @@ fn an_initializer_may_throw() {
     assert!(throwing.is_init() && throwing.is_throwing());
     assert!(plain.is_init() && !plain.is_throwing());
 }
+
+#[test]
+fn an_initializer_may_be_failable() {
+    let failable = func("init?(v: Int) { }");
+    let plain = func("init(v: Int) { }");
+    assert!(failable.is_init() && failable.is_failable());
+    assert!(!plain.is_failable());
+}

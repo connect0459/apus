@@ -235,6 +235,7 @@ impl Parser<'_> {
     }
 
     pub(super) fn init_requirement(&mut self, line: u32) -> PResult<FuncDecl> {
+        let failable = self.eat_punct("?");
         self.expect_punct("(")?;
         let mut params = Vec::new();
         while !self.is_punct(")") {
@@ -250,7 +251,8 @@ impl Parser<'_> {
         }
         let name = init_shape(&params);
         let decl = FuncDecl::new(line, name, params, None, Vec::new()).as_init();
-        Ok(if throwing { decl.as_throwing() } else { decl })
+        let decl = if throwing { decl.as_throwing() } else { decl };
+        Ok(if failable { decl.as_failable() } else { decl })
     }
 
     pub(super) fn requirement(&mut self, line: u32, is_static: bool) -> PResult<FuncDecl> {

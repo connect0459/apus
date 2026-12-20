@@ -718,6 +718,7 @@ fn peeled(expr: &Expr) -> &Expr {
 fn returns(stmt: &Stmt) -> bool {
     let any_returns = |stmts: &[Stmt]| stmts.iter().any(returns);
     match stmt.kind() {
+        StmtKind::Return(Some(value)) if matches!(value.kind(), ExprKind::Nil) => false,
         StmtKind::Return(_) => true,
         StmtKind::If {
             then_body,

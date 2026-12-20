@@ -387,6 +387,11 @@ impl Signatures {
             } else {
                 self.resolve_result(requirement.ret(), &scope, requirement.line())?
             };
+            let ret = if requirement.is_failable() {
+                self.optional_of(ret)?
+            } else {
+                ret
+            };
             let ret = if requirement.is_throwing() {
                 self.result_of(ret, requirement.line())?
             } else {

@@ -318,3 +318,50 @@ fn calling_a_throwing_initializer_without_try_is_rejected() {
     let source = format!("{THROWING_VALUES}func main() {{\n  let s = S(v: 1)\n}}");
     assert!(build_error(&source).contains("mark it with 'try'"));
 }
+
+const FAILABLE: &str = "import StdlibUnittest\nclass Base {\n  let t: LifetimeTracked\n  init?(n: Int) {\n    self.t = LifetimeTracked(n)\n    if n < 0 { return nil }\n  }\n  init(plain: Int) { self.t = LifetimeTracked(plain) }\n  convenience init?(viaSelf: Int) {\n    self.init(n: viaSelf)\n  }\n  init?(early: Bool) {\n    if early { return nil }\n    self.t = LifetimeTracked(0)\n  }\n}\nclass Derived: Base {\n  let u: LifetimeTracked\n  init?(m: Int) {\n    self.u = LifetimeTracked(1)\n    super.init(n: m)\n  }\n  init?(nilFirst: Bool) {\n    if nilFirst { return nil }\n    self.u = LifetimeTracked(2)\n    super.init(plain: 0)\n  }\n}\n";
+
+#[test]
+fn a_failable_class_initializer_returns_nil_and_frees_what_it_built() {
+    let source = format!(
+        "{FAILABLE}var Tests = TestSuite(\"F\")\nTests.test(\"base\") {{\n  expectNotNil(Base(n: 1))\n  expectNil(Base(n: -1))\n  expectNil(Base(early: true))\n  expectNotNil(Base(early: false))\n  expectEqual(0, LifetimeTracked.instances)\n}}\nrunAllTests()"
+    );
+    assert_eq!(run(&source), "[ RUN      ] F.base\n[       OK ] F.base\n");
+}
+
+#[test]
+fn a_failable_initializer_may_delegate_to_another_one_and_nil_passes_through() {
+    let source = format!(
+        "{FAILABLE}var Tests = TestSuite(\"F\")\nTests.test(\"via\") {{\n  expectNotNil(Base(viaSelf: 3))\n  expectNil(Base(viaSelf: -3))\n  expectEqual(0, LifetimeTracked.instances)\n}}\nrunAllTests()"
+    );
+    assert_eq!(run(&source), "[ RUN      ] F.via\n[       OK ] F.via\n");
+}
+
+#[test]
+fn a_failable_subclass_initializer_may_fail_before_or_through_super_init() {
+    let source = format!(
+        "{FAILABLE}var Tests = TestSuite(\"F\")\nTests.test(\"derived\") {{\n  expectNotNil(Derived(m: 1))\n  expectNil(Derived(m: -1))\n  expectNil(Derived(nilFirst: true))\n  expectNotNil(Derived(nilFirst: false))\n  expectEqual(0, LifetimeTracked.instances)\n}}\nrunAllTests()"
+    );
+    assert_eq!(
+        run(&source),
+        "[ RUN      ] F.derived\n[       OK ] F.derived\n"
+    );
+}
+
+#[test]
+fn structs_and_enums_may_have_failable_initializers() {
+    let source = "struct P {\n  var a: Int\n  init?(a: Int) {\n    if a == 0 { return nil }\n    self.a = a\n  }\n}\nenum Level {\n  case low, high\n  init?(n: Int) {\n    if n < 0 { return nil }\n    self = n > 5 ? .high : .low\n  }\n}\nfunc main() {\n  print(P(a: 5)?.a ?? -1, P(a: 0)?.a ?? -1)\n  print(Level(n: 9) ?? .low, Level(n: -1) == nil)\n}";
+    assert_eq!(run(source), "5 -1\nhigh true\n");
+}
+
+#[test]
+fn a_failable_initializer_requirement_is_called_through_a_type_parameter() {
+    let source = "protocol Maker {\n  init?(v: Int)\n}\nstruct S: Maker {\n  var v: Int\n  init?(v: Int) {\n    if v < 0 { return nil }\n    self.v = v\n  }\n}\nfunc make<T: Maker>(_ t: T.Type, _ v: Int) -> T? { return T(v: v) }\nfunc main() {\n  print(make(S.self, 4)?.v ?? -1, make(S.self, -4)?.v ?? -1)\n}";
+    assert_eq!(run(source), "4 -1\n");
+}
+
+#[test]
+fn a_plain_initializer_cannot_delegate_to_a_failable_one() {
+    let source = "class A {\n  var n: Int\n  init?(n: Int) {\n    if n < 0 { return nil }\n    self.n = n\n  }\n  convenience init(plain: Int) {\n    self.init(n: plain)\n  }\n}\nfunc main() { }";
+    assert!(build_error(source).contains("can fail"));
+}

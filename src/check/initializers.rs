@@ -230,6 +230,7 @@ impl<'a> FnCx<'a> {
         let built = self.call(line, &parent_name, args, Some(parent))?;
         let shared = self.sigs.is_result(built.ty());
         let built = self.unwrap_thrown(line, built)?;
+        let (built, shared) = self.failable_built(line, parent, built, shared, out)?;
         self.expect(line, parent, built.ty())?;
         let Ty::Class(parent_id) = parent else {
             return Err(CheckError::at(
@@ -238,6 +239,52 @@ impl<'a> FnCx<'a> {
             ));
         };
         self.adopt_members(line, target, parent_id, built, shared, out)
+    }
+
+    fn failable_built(
+        &mut self,
+        line: u32,
+        expected: Ty,
+        built: TExpr,
+        shared: bool,
+        out: &mut Vec<TStmt>,
+    ) -> CResult<(TExpr, bool)> {
+        let optional = built.ty();
+        if self.sigs.unwrapped(optional) != Some(expected) {
+            return Ok((built, shared));
+        }
+        if self.sigs.unwrapped(self.ret) != self.init_self.map(|local| self.locals[local.index()]) {
+            return Err(CheckError::at(
+                line,
+                "an initializer that can fail can only be delegated to from an initializer that can fail",
+            ));
+        }
+        let held = self.temp(optional);
+        out.push(TStmt::Let {
+            local: held,
+            init: built,
+        });
+        let missing = TExpr::Binary {
+            op: BinOp::Eq,
+            lhs: Box::new(TExpr::Field {
+                base: Box::new(TExpr::Local(held, optional)),
+                index: 0,
+                ty: Ty::Int,
+            }),
+            rhs: Box::new(TExpr::Int(NONE_CASE as i64)),
+        };
+        out.push(TStmt::If {
+            cond: missing,
+            then_body: vec![TStmt::Return(Some(self.none_of(self.ret)))],
+            else_body: Vec::new(),
+        });
+        Ok((
+            TExpr::Unwrap {
+                base: Box::new(TExpr::Local(held, optional)),
+                ty: expected,
+            },
+            true,
+        ))
     }
 
     pub(super) fn adopt_members(
@@ -324,6 +371,7 @@ impl<'a> FnCx<'a> {
         let built = self.call(line, &owner, args, None)?;
         let shared = self.sigs.is_result(built.ty());
         let built = self.unwrap_thrown(line, built)?;
+        let (built, shared) = self.failable_built(line, ty, built, shared, out)?;
         if let TExpr::Call { callee, .. } = &built
             && *callee == self.name
         {

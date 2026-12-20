@@ -660,6 +660,11 @@ impl Signatures {
             (_, Some(ty)) if func.is_init() => ty,
             (ty, _) => self.resolve_result(ty, &scope, func.line())?,
         };
+        let ret = if func.is_failable() {
+            self.optional_of(ret)?
+        } else {
+            ret
+        };
         let (ret, thrown) = if func.is_throwing() {
             (self.result_of(ret, func.line())?, Some(ret))
         } else {

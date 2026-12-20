@@ -170,7 +170,14 @@ pub fn check_func(func: &FuncDecl, sigs: &Signatures) -> CResult<TFunc> {
             }
         }
     }
-    let init_ty = sig.throws().unwrap_or(sig.ret());
+    let init_ty = {
+        let declared = sig.throws().unwrap_or(sig.ret());
+        if func.is_failable() {
+            sigs.unwrapped(declared).unwrap_or(declared)
+        } else {
+            declared
+        }
+    };
     let init_body = func.is_init().then(|| {
         let body = with_member_defaults(sigs, func, init_ty);
         with_implicit_super_init(sigs, func, init_ty, body)
@@ -217,7 +224,11 @@ pub fn check_func(func: &FuncDecl, sigs: &Signatures) -> CResult<TFunc> {
         body.push(cell_self.write_back());
     } else if let Some(local) = cx.init_self {
         body.splice(0..0, prelude);
-        let made = TExpr::Local(local, init_ty);
+        let mut made = TExpr::Local(local, init_ty);
+        if func.is_failable() {
+            let held = sig.throws().unwrap_or(sig.ret());
+            made = cx.coerce(func.line(), held, made)?;
+        }
         if sig.throws().is_some() {
             cx.success_return(func.line(), Some(made), &mut body)?;
         } else {

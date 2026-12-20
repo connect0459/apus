@@ -205,10 +205,20 @@ pub struct FuncDecl {
     deinit: bool,
     top_level: bool,
     throwing: bool,
+    failable: bool,
     in_extension: bool,
 }
 
 impl FuncDecl {
+    pub fn is_failable(&self) -> bool {
+        self.failable
+    }
+
+    pub fn as_failable(mut self) -> Self {
+        self.failable = true;
+        self
+    }
+
     pub fn is_throwing(&self) -> bool {
         self.throwing
     }
@@ -242,6 +252,7 @@ impl FuncDecl {
             in_extension: false,
             top_level: false,
             throwing: false,
+            failable: false,
         }
     }
 
