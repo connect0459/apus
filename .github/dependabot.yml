@@ -1,5 +1,5 @@
 # Dependabot configuration for automated dependency updates
-# Groups development and production deps of each ecosystem into a single PR
+# Groups minor and patch updates of each ecosystem into a single PR
 # https://docs.github.com/github/administering-a-repository/configuration-options-for-dependency-updates
 
 version: 2
@@ -18,6 +18,9 @@ updates:
       deps:
         patterns:
           - "*"
+        update-types:
+          - "minor"
+          - "patch"
     commit-message:
       prefix: "chore"
       include: "scope"
@@ -37,6 +40,9 @@ updates:
       actions:
         patterns:
           - "*"
+        update-types:
+          - "minor"
+          - "patch"
     commit-message:
       prefix: "ci"
       include: "scope"
