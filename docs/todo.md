@@ -188,7 +188,7 @@ A rough count with these rules on the pinned commit is 53 of 435 files. About 50
 
 ## Open decisions
 
-- A value of a type parameter that is an array or a tuple interpolates as an empty string (`func f<T>(_ x: T) { "\(x)" }` with `f([2])`), found on 2026-12-26; an ordinary generic function and a loop over a pack behave the same.
+- A collection or a tuple held in `Any` does not print as itself (`let a: Any = [1, 2]; print(a)`), found on 2026-12-26: the dispatch of `Any` lists neither, so the output is empty or, when the program has another listed type such as an `Int?`, another value (`Optional(2)` for the array, an address for a tuple).
 - Rebuild timings were last measured on 2026-11-27 with `just bench-vs-swiftc` (10 cores; the load average was 6.6 because of the endpoint security daemons of the machine, so the figures are indicative; best of 5 runs for apus and 3 for `swiftc -Onone`; wall ms):
 
   | | gen1000 apus | gen1000 swiftc | gen5000 apus | gen5000 swiftc |
@@ -207,6 +207,16 @@ A rough count with these rules on the pinned commit is 53 of 435 files. About 50
 - Known gaps in the M2 language: `String` has no `split(maxSplits:)`, no `omittingEmptySubsequences:` and no open-ended range subscript, `append`, `insert` and `removeAll` are statements of their own and produce no value, an array has no slicing, a struct with an array member cannot be `Equatable`, a closure that captures strongly the variable that holds it is a reference cycle that leaks, an operator is not a function, its `count` is the number of UTF-8 bytes while its character operations count scalars, a `Character` is a Unicode scalar and not a grapheme cluster, its tests and case changes know only ASCII, a value of a struct, a class or an optional cannot be converted to `String`, an enum with payloads cannot be printed, `switch` works only on enums, `Int`, `Bool` and `String` and a case value must be a literal, generic arguments cannot be structs or enums with payloads where they end up as a struct field or a payload, a value of a type parameter without a constraint can only be copied, passed, returned and stored, an expected type reaches only the top expression of a `let` initializer or a `return`, payloads at the same position of different cases must have one type when it is a class or a struct, an initializer cannot be overridden or inherited so a subclass of a class with an `init` must declare its own, `super.init` builds a separate superclass instance and copies its members so a method called from a superclass initializer dispatches on the superclass, `super` is accepted only as `super.method(...)` and `super.init(...)`, implicit `self` applies to a name only inside a method or an initializer and not to a member of another value, an initializer cannot have type parameters, a mutating method of an enum without payloads must be called as a statement of its own, once per statement, on a variable, an initializer counts only top-level `self.member = value` statements whose value does not mention `self`, a member path that crosses an `unowned` or `weak` member cannot be assigned through, `unowned` applies only to a class member and not to a local, a parameter or a struct member, `weak` applies only to a `var` class member of an optional class type, a cycle of strong references leaks, a variable is released at the end of its scope and not after its last use, an argument is borrowed for the call so a callee that drops the last other reference to it is undefined behavior, and a `case` may repeat a pattern without a warning.
 
 ## Decisions
+### A value of a type parameter is shown by its concrete type (2026-12-26)
+
+**Problem.** A value of a type parameter was converted to text by boxing it into `Any` and dispatching at run time. The dispatch lists declared types only, so `[2]` printed as `Optional(1)` and a tuple as an address, without an error. A `String` inside an optional in generic code also lost its quotes.
+
+**Options.** Add arrays, tables and tuples to the conformers of `Any`; or decide the text when the generic function is instantiated, where the type is known. The first depends on which instances exist when the chain is built. The second was chosen.
+
+**Decision.** The checker emits a call of `$genericText<T>` (`$genericElementText<T>` inside another value, which quotes a `String` and a `Character`), and monomorphization synthesizes it for the concrete type: the text of that type, except for an instance of a declared class, which may be of a subclass and is still shown by its descriptor.
+
+**Consequences.** Interpolation, `String(x)` and `print` of a value of a type parameter agree with the concrete type. A value already held in `Any` is not affected and is still wrong for collections and tuples (see the open decisions). A tuple that holds a value of a type parameter is still rejected.
+
 ### A parameter pack is a type argument that monomorphization expands (2026-12-26)
 
 **Problem.** `each T` is the most frequent first error of the upstream tests (five of them).
