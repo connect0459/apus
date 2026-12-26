@@ -542,6 +542,7 @@ impl<'a> FnCx<'a> {
                 Ok(TStmt::While { cond, body })
             }
             StmtKind::For { var, iter, body } => self.for_stmt(line, var, iter, body),
+            StmtKind::ForPack { var, pack, body } => self.for_pack(line, var, pack, body),
             StmtKind::ForPair {
                 key,
                 value,
@@ -718,6 +719,41 @@ impl<'a> FnCx<'a> {
             then_body: lowered,
             else_body: Vec::new(),
         })
+    }
+
+    fn for_pack(&mut self, line: u32, var: &str, pack: &Expr, body: &[Stmt]) -> CResult<TStmt> {
+        let pack = self.value(pack)?;
+        let element = self
+            .pack_parameters
+            .iter()
+            .find_map(|(index, element)| (pack.ty() == Ty::Param(*index)).then_some(*element));
+        let Some(element) = element else {
+            return Err(CheckError::at(line, "'repeat each' needs a parameter pack"));
+        };
+        if self.open_packs.contains(&element) {
+            return Err(CheckError::at(
+                line,
+                "a pack cannot be iterated inside a loop over the same pack",
+            ));
+        }
+        self.scopes.push(HashMap::new());
+        self.open_packs.push(element);
+        let result = self
+            .declare(line, var, Ty::Param(element), false)
+            .and_then(|local| {
+                let body = self.in_target(TargetKind::Loop, |cx| cx.block(body))?;
+                Ok(TStmt::ForPack {
+                    pack,
+                    element,
+                    local,
+                    locals_start: local.index(),
+                    locals_end: self.locals.len(),
+                    body,
+                })
+            });
+        self.open_packs.pop();
+        self.scopes.pop();
+        result
     }
 
     pub(super) fn for_stmt(

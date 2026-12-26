@@ -668,9 +668,32 @@ impl<'a> FnCx<'a> {
                 context,
             )?
         };
-        if let Some((ty, protocol)) =
-            sigs.unsatisfied_bound(sig.bounds(), &type_args, &self.bounds, &self.extra_bounds)
-        {
+        for (pack, element) in sig.packs() {
+            let elements = type_args
+                .get(*pack)
+                .and_then(|ty| sigs.pack_elements(*ty))
+                .unwrap_or_default();
+            for ty in elements {
+                let bound = std::slice::from_ref(&sig.bounds()[*element]);
+                if let Some((ty, protocol)) =
+                    sigs.unsatisfied_bound(bound, &[ty], &self.bounds, &self.extra_bounds)
+                {
+                    return Err(CheckError::at(
+                        line,
+                        format!(
+                            "type '{}' does not conform to the protocol '{protocol}' required by '{callee}'",
+                            self.name_of(ty)
+                        ),
+                    ));
+                }
+            }
+        }
+        if let Some((ty, protocol)) = sigs.unsatisfied_bound(
+            &sig.caller_bounds(),
+            &type_args,
+            &self.bounds,
+            &self.extra_bounds,
+        ) {
             return Err(CheckError::at(
                 line,
                 format!(

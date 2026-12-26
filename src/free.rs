@@ -133,6 +133,10 @@ fn statement(stmt: &Stmt, found: &mut Vec<String>) {
             expression(iter, found);
             statements(body, found);
         }
+        StmtKind::ForPack { pack, body, .. } => {
+            expression(pack, found);
+            statements(body, found);
+        }
         StmtKind::LocalFunc(func) => statements(func.body(), found),
         StmtKind::LetTuple { init, .. } => expression(init, found),
         StmtKind::Switch { subject, cases } => {

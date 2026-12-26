@@ -207,9 +207,19 @@ pub struct FuncDecl {
     throwing: bool,
     failable: bool,
     in_extension: bool,
+    packs: Vec<String>,
 }
 
 impl FuncDecl {
+    pub fn with_packs(mut self, packs: Vec<String>) -> Self {
+        self.packs = packs;
+        self
+    }
+
+    pub fn packs(&self) -> &[String] {
+        &self.packs
+    }
+
     pub fn is_failable(&self) -> bool {
         self.failable
     }
@@ -236,6 +246,7 @@ impl FuncDecl {
         body: Vec<Stmt>,
     ) -> Self {
         Self {
+            packs: Vec::new(),
             line,
             name,
             generics: Vec::new(),
@@ -605,6 +616,7 @@ pub struct Param {
     autoclosure: bool,
     default: Option<Expr>,
     variadic: bool,
+    pack: bool,
 }
 
 impl Param {
@@ -617,6 +629,7 @@ impl Param {
             autoclosure: false,
             default: None,
             variadic: false,
+            pack: false,
         }
     }
 
@@ -632,6 +645,15 @@ impl Param {
 
     pub fn is_variadic(&self) -> bool {
         self.variadic
+    }
+
+    pub fn as_pack(mut self) -> Self {
+        self.pack = true;
+        self
+    }
+
+    pub fn is_pack(&self) -> bool {
+        self.pack
     }
 
     pub fn with_default(mut self, default: Expr) -> Self {

@@ -688,6 +688,10 @@ impl<'a> Instantiator<'a> {
         } else {
             (self.provider)(callee)?
         };
+        let generic = match sigs.func(callee).filter(|sig| !sig.packs().is_empty()) {
+            Some(sig) => Rc::new(expand_packs(sigs, sig.packs(), args, &generic)?),
+            None => generic,
+        };
         let mut ty = |t: Ty| {
             sigs.subst(t, args, &[], 0)
                 .map_err(|e| e.message().to_string())
@@ -716,4 +720,28 @@ impl<'a> Instantiator<'a> {
         self.deps[id] = direct;
         Ok(id)
     }
+}
+
+fn expand_packs(
+    sigs: &Signatures,
+    packs: &[(usize, usize)],
+    args: &[Ty],
+    generic: &TFunc,
+) -> Result<TFunc, String> {
+    let elements = |element: usize| {
+        packs
+            .iter()
+            .find(|(_, held)| *held == element)
+            .and_then(|(pack, _)| sigs.pack_elements(*args.get(*pack)?))
+            .unwrap_or_default()
+    };
+    let substitute = |ty: Ty, element: usize, concrete: Ty| {
+        let mut identity: Vec<Ty> = (0..args.len()).map(Ty::Param).collect();
+        if let Some(slot) = identity.get_mut(element) {
+            *slot = concrete;
+        }
+        sigs.subst(ty, &identity, &[], 0)
+            .map_err(|e| e.message().to_string())
+    };
+    generic.expand_packs(&elements, &substitute)
 }

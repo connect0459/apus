@@ -14,8 +14,30 @@ pub enum Witnessed {
     Slot(usize),
 }
 
+#[derive(Clone, Copy)]
+struct Remap {
+    start: usize,
+    end: usize,
+    base: usize,
+    bound: (LocalId, LocalId),
+}
+
+impl Remap {
+    fn apply(self, local: LocalId) -> LocalId {
+        let index = local.index();
+        if local == self.bound.0 {
+            self.bound.1
+        } else if (self.start..self.end).contains(&index) {
+            LocalId::new(index - self.start + self.base)
+        } else {
+            local
+        }
+    }
+}
+
 pub(super) struct Rewriter<'a, E> {
     hook: Option<&'a mut dyn LocalHook>,
+    remap: Option<Remap>,
     ty: TyMap<'a, E>,
     call: CallMap<'a, E>,
     witness: WitnessMap<'a, E>,
@@ -38,6 +60,7 @@ impl TFunc {
     ) -> Result<TFunc, E> {
         let mut rewriter = Rewriter {
             hook: None,
+            remap: None,
             ty,
             call,
             witness,
@@ -72,6 +95,7 @@ impl TFunc {
         let mut keep_convert = |_: TExpr, _: Conversion| Ok::<_, std::convert::Infallible>(None);
         let mut rewriter = Rewriter {
             hook: Some(hook),
+            remap: None,
             ty: &mut keep_ty,
             call: &mut keep_call,
             witness: &mut keep_witness,
@@ -89,6 +113,10 @@ impl TFunc {
 }
 
 impl<E> Rewriter<'_, E> {
+    fn local(&self, local: LocalId) -> LocalId {
+        self.remap.map_or(local, |remap| remap.apply(local))
+    }
+
     pub(super) fn stmts(&mut self, stmts: &[TStmt]) -> Result<Vec<TStmt>, E> {
         stmts.iter().map(|s| self.stmt(s)).collect()
     }
@@ -98,11 +126,11 @@ impl<E> Rewriter<'_, E> {
         let stmt = hooked.as_ref().unwrap_or(stmt);
         Ok(match stmt {
             TStmt::Let { local, init } => TStmt::Let {
-                local: *local,
+                local: self.local(*local),
                 init: self.expr(init)?,
             },
             TStmt::Assign { local, value } => TStmt::Assign {
-                local: *local,
+                local: self.local(*local),
                 value: self.expr(value)?,
             },
             TStmt::AssignField {
@@ -110,7 +138,7 @@ impl<E> Rewriter<'_, E> {
                 index,
                 value,
             } => TStmt::AssignField {
-                local: *local,
+                local: self.local(*local),
                 index: *index,
                 value: self.expr(value)?,
             },
@@ -146,7 +174,7 @@ impl<E> Rewriter<'_, E> {
                 inclusive,
                 body,
             } => TStmt::ForRange {
-                local: *local,
+                local: self.local(*local),
                 lo: self.expr(lo)?,
                 hi: self.expr(hi)?,
                 inclusive: *inclusive,
@@ -158,7 +186,28 @@ impl<E> Rewriter<'_, E> {
             TStmt::FatalText(expr) => TStmt::FatalText(self.expr(expr)?),
             TStmt::Eval(expr) => TStmt::Eval(self.expr(expr)?),
             TStmt::Release(expr) => TStmt::Release(self.expr(expr)?),
-            TStmt::Clear(local) => TStmt::Clear(*local),
+            TStmt::Clear(local) => TStmt::Clear(self.local(*local)),
+            TStmt::ForPack {
+                pack,
+                element,
+                local,
+                locals_start,
+                locals_end,
+                body,
+            } => {
+                let moved = self
+                    .remap
+                    .filter(|remap| (remap.start..remap.end).contains(locals_start))
+                    .map_or(0, |remap| remap.base.wrapping_sub(remap.start));
+                TStmt::ForPack {
+                    pack: self.expr(pack)?,
+                    element: *element,
+                    local: self.local(*local),
+                    locals_start: locals_start.wrapping_add(moved),
+                    locals_end: locals_end.wrapping_add(moved),
+                    body: self.stmts(body)?,
+                }
+            }
             TStmt::Free(expr) => TStmt::Free(self.expr(expr)?),
             TStmt::ReleaseUnowned(expr) => TStmt::ReleaseUnowned(self.expr(expr)?),
             TStmt::SetGlobal { name, value } => TStmt::SetGlobal {
@@ -387,7 +436,7 @@ impl<E> Rewriter<'_, E> {
             TExpr::Int(_) | TExpr::Double(_) | TExpr::Bool(_) | TExpr::Str(_) | TExpr::Char(_) => {
                 expr.clone()
             }
-            TExpr::Local(local, ty) => TExpr::Local(*local, (self.ty)(*ty)?),
+            TExpr::Local(local, ty) => TExpr::Local(self.local(*local), (self.ty)(*ty)?),
             TExpr::Unary { op, expr } => TExpr::Unary {
                 op: *op,
                 expr: Box::new(self.expr(expr)?),
@@ -491,7 +540,7 @@ impl<E> Rewriter<'_, E> {
             TExpr::Retain(inner) => TExpr::Retain(Box::new(self.expr(inner)?)),
             TExpr::Moved(inner) => TExpr::Moved(Box::new(self.expr(inner)?)),
             TExpr::Bind { local, init } => TExpr::Bind {
-                local: *local,
+                local: self.local(*local),
                 init: Box::new(self.expr(init)?),
             },
             TExpr::FuncAddr(_) => expr.clone(),
@@ -576,7 +625,7 @@ impl<E> Rewriter<'_, E> {
                 name: name.clone(),
                 ty: (self.ty)(*ty)?,
             },
-            TExpr::Capture(local, ty) => TExpr::Capture(*local, (self.ty)(*ty)?),
+            TExpr::Capture(local, ty) => TExpr::Capture(self.local(*local), (self.ty)(*ty)?),
             TExpr::HashMix { acc, value } => TExpr::HashMix {
                 acc: Box::new(self.expr(acc)?),
                 value: Box::new(self.expr(value)?),
@@ -631,5 +680,167 @@ impl<E> Rewriter<'_, E> {
             TExpr::RetainWeak(inner) => TExpr::RetainWeak(Box::new(self.expr(inner)?)),
             TExpr::LoadWeak(inner) => TExpr::LoadWeak(Box::new(self.expr(inner)?)),
         })
+    }
+}
+
+/// The concrete types behind one element parameter of a pack, and how a type that
+/// mentions the parameter reads for each of them.
+pub type ElementTypes<'a> = &'a dyn Fn(usize) -> Vec<Ty>;
+
+/// Replaces the parameter `element` by the given type.
+pub type ElementSubstitution<'a> = &'a dyn Fn(Ty, usize, Ty) -> Result<Ty, String>;
+
+struct PackUnroll<'a> {
+    locals: Vec<Ty>,
+    elements: ElementTypes<'a>,
+    substitute: ElementSubstitution<'a>,
+    failure: Option<String>,
+}
+
+impl PackUnroll<'_> {
+    fn copy(
+        &mut self,
+        element: usize,
+        ty: Ty,
+        local: LocalId,
+        range: (usize, usize),
+        body: &[TStmt],
+    ) -> Result<(LocalId, Vec<TStmt>), String> {
+        let (start, end) = range;
+        let base = self.locals.len();
+        for index in start..end {
+            let local = (self.substitute)(self.locals[index], element, ty)?;
+            self.locals.push(local);
+        }
+        let bound = if (start..end).contains(&local.index()) {
+            LocalId::new(local.index() - start + base)
+        } else {
+            let held = (self.substitute)(self.locals[local.index()], element, ty)?;
+            self.locals.push(held);
+            LocalId::new(self.locals.len() - 1)
+        };
+        let substitute = self.substitute;
+        let mut map_ty = |t: Ty| substitute(t, element, ty);
+        let mut call = |callee: String, args: Vec<Ty>| {
+            let args = args
+                .into_iter()
+                .map(|arg| substitute(arg, element, ty))
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok::<_, String>((callee, args))
+        };
+        let mut witness = |_: &str, _: &str, _: Ty, _: &[Ty]| Ok::<_, String>(Witnessed::Keep);
+        let mut dispatch = |_: &str, _: &str| Ok::<_, String>(None);
+        let mut describe = |_: Ty| Ok::<_, String>(None);
+        let mut convert = |_: TExpr, _: Conversion| Ok::<_, String>(None);
+        let remap = Remap {
+            start,
+            end,
+            base,
+            bound: (local, bound),
+        };
+        let mut rewriter = Rewriter {
+            hook: None,
+            remap: Some(remap),
+            ty: &mut map_ty,
+            call: &mut call,
+            witness: &mut witness,
+            dispatch: &mut dispatch,
+            describe: &mut describe,
+            convert: &mut convert,
+        };
+        Ok((bound, rewriter.stmts(body)?))
+    }
+
+    fn unroll(&mut self, stmt: &TStmt) -> Result<Option<TStmt>, String> {
+        let TStmt::ForPack {
+            pack,
+            element,
+            local,
+            locals_start,
+            locals_end,
+            body,
+        } = stmt
+        else {
+            return Ok(None);
+        };
+        let counter = LocalId::new(self.locals.len());
+        self.locals.push(Ty::Int);
+        let types = (self.elements)(*element);
+        let count = types.len();
+        let mut chain = Vec::new();
+        for (index, ty) in types.into_iter().enumerate().rev() {
+            let range = (*locals_start, *locals_end);
+            let (bound, copied) = self.copy(*element, ty, *local, range, body)?;
+            let value = TStmt::Let {
+                local: bound,
+                init: TExpr::Field {
+                    base: Box::new(pack.clone()),
+                    index,
+                    ty,
+                },
+            };
+            let position = i64::try_from(index).map_err(|e| e.to_string())?;
+            chain = vec![TStmt::If {
+                cond: TExpr::Binary {
+                    op: BinOp::Eq,
+                    lhs: Box::new(TExpr::Local(counter, Ty::Int)),
+                    rhs: Box::new(TExpr::Int(position)),
+                },
+                then_body: std::iter::once(value).chain(copied).collect(),
+                else_body: chain,
+            }];
+        }
+        self.locals[*locals_start..*locals_end].fill(Ty::Int);
+        self.locals[local.index()] = Ty::Int;
+        Ok(Some(TStmt::ForRange {
+            local: counter,
+            lo: TExpr::Int(0),
+            hi: TExpr::Int(i64::try_from(count).map_err(|e| e.to_string())?),
+            inclusive: false,
+            body: chain,
+        }))
+    }
+}
+
+impl LocalHook for PackUnroll<'_> {
+    fn expr(&mut self, _: &TExpr) -> Option<TExpr> {
+        None
+    }
+
+    fn stmt(&mut self, stmt: &TStmt) -> Option<TStmt> {
+        match self.unroll(stmt) {
+            Ok(replacement) => replacement,
+            Err(failure) => {
+                self.failure = Some(failure);
+                None
+            }
+        }
+    }
+}
+
+impl TFunc {
+    /// Replaces every loop over a parameter pack by one copy of its body per element.
+    pub fn expand_packs(
+        &self,
+        elements: ElementTypes<'_>,
+        substitute: ElementSubstitution<'_>,
+    ) -> Result<TFunc, String> {
+        let mut unroll = PackUnroll {
+            locals: self.locals.clone(),
+            elements,
+            substitute,
+            failure: None,
+        };
+        let expanded = self.rewrite_locals(&mut unroll, Vec::new(), Vec::new());
+        match unroll.failure {
+            Some(failure) => Err(failure),
+            None => Ok(TFunc::new(
+                expanded.name,
+                expanded.param_count,
+                expanded.ret,
+                unroll.locals,
+                expanded.body,
+            )),
+        }
     }
 }

@@ -124,6 +124,8 @@ pub fn check_func(func: &FuncDecl, sigs: &Signatures) -> CResult<TFunc> {
         handlers: vec![Handler::Function],
         rewrites: sig.rewrites().to_vec(),
         extra_bounds: sig.projected_bounds().to_vec(),
+        pack_parameters: sig.packs().to_vec(),
+        open_packs: Vec::new(),
         defers: Vec::new(),
     };
     if func.is_top_level() {
@@ -322,6 +324,8 @@ enum Choice {
     Nothing,
 }
 
+const PACK_LITERAL: &str = "$pack";
+
 const CALL_AS_FUNCTION: &str = "callAsFunction";
 
 const CUSTOM_STRING_CONVERTIBLE: &str = "CustomStringConvertible";
@@ -329,7 +333,7 @@ const CUSTOM_STRING_CONVERTIBLE: &str = "CustomStringConvertible";
 fn complete_arguments<'a>(params: &[ParamSig], args: &'a [Arg]) -> std::borrow::Cow<'a, [Arg]> {
     if params
         .iter()
-        .all(|p| p.default().is_none() && !p.is_variadic())
+        .all(|p| p.default().is_none() && !p.is_variadic() && !p.is_pack())
     {
         return std::borrow::Cow::Borrowed(args);
     }
@@ -350,7 +354,7 @@ fn complete_arguments<'a>(params: &[ParamSig], args: &'a [Arg]) -> std::borrow::
             && given
                 .peek()
                 .is_some_and(|a| a.label() == param.label() || (a.is_trailing() && last));
-        if param.is_variadic() {
+        if param.is_variadic() || param.is_pack() {
             let line = given.peek().map_or(0, |a| a.value().line());
             let mut values = Vec::new();
             if matches {
@@ -359,7 +363,17 @@ fn complete_arguments<'a>(params: &[ParamSig], args: &'a [Arg]) -> std::borrow::
                     values.push(more.value().clone());
                 }
             }
-            let collected = Expr::new(line, ExprKind::ArrayLiteral(values));
+            let collected = if param.is_pack() {
+                Expr::new(
+                    line,
+                    ExprKind::Call {
+                        callee: PACK_LITERAL.to_string(),
+                        args: values.into_iter().map(|v| Arg::new(None, v)).collect(),
+                    },
+                )
+            } else {
+                Expr::new(line, ExprKind::ArrayLiteral(values))
+            };
             complete.push(Arg::new(param.label().map(str::to_string), collected));
             continue;
         }
@@ -491,6 +505,8 @@ struct FnCx<'a> {
     handlers: Vec<Handler>,
     rewrites: Vec<(Ty, Ty)>,
     extra_bounds: Vec<(Ty, Vec<String>)>,
+    pack_parameters: Vec<(usize, usize)>,
+    open_packs: Vec<usize>,
     defers: Vec<Vec<Vec<Stmt>>>,
 }
 

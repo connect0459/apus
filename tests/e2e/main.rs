@@ -90,6 +90,7 @@ mod metatypes;
 mod operators;
 mod optionals;
 mod ownership;
+mod packs;
 mod patterns;
 mod printing;
 mod properties;

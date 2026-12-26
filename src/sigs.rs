@@ -84,6 +84,9 @@ pub const META: &str = "$Meta";
 pub const META_DEF: usize = UNOWNED_CELL_DEF + 1;
 pub const STRING_INDEX: &str = "String.Index";
 pub const STRING_INDEX_DEF: usize = META_DEF + 1;
+pub const PACK_DEF: usize = STRING_INDEX_DEF + 1;
+pub const MAX_PACK: usize = 8;
+const LAST_BUILTIN_DEF: usize = PACK_DEF + MAX_PACK;
 pub const DICTIONARY: &str = "Dictionary";
 pub const SET: &str = "Set";
 pub const DICT_COUNT: usize = 4;
@@ -300,6 +303,7 @@ pub struct ParamSig {
     autoclosure: bool,
     default: Option<Expr>,
     variadic: bool,
+    pack: bool,
 }
 
 impl ParamSig {
@@ -311,6 +315,7 @@ impl ParamSig {
             autoclosure: false,
             default: None,
             variadic: false,
+            pack: false,
         }
     }
 
@@ -326,6 +331,10 @@ impl ParamSig {
     pub fn as_variadic(mut self) -> Self {
         self.variadic = true;
         self
+    }
+
+    pub fn is_pack(&self) -> bool {
+        self.pack
     }
 
     pub fn is_variadic(&self) -> bool {
@@ -361,9 +370,24 @@ pub struct FuncSig {
     thrown: Option<Ty>,
     rewrites: Vec<(Ty, Ty)>,
     projected_bounds: Vec<(Ty, Vec<String>)>,
+    packs: Vec<(usize, usize)>,
 }
 
 impl FuncSig {
+    pub fn packs(&self) -> &[(usize, usize)] {
+        &self.packs
+    }
+
+    pub fn caller_bounds(&self) -> Vec<Vec<String>> {
+        let mut bounds = self.bounds.clone();
+        for (_, element) in &self.packs {
+            if let Some(bound) = bounds.get_mut(*element) {
+                bound.clear();
+            }
+        }
+        bounds
+    }
+
     pub fn throws(&self) -> Option<Ty> {
         self.thrown
     }
@@ -393,6 +417,7 @@ impl FuncSig {
             thrown: None,
             rewrites: Vec::new(),
             projected_bounds: Vec::new(),
+            packs: Vec::new(),
         }
     }
 
@@ -404,6 +429,9 @@ impl FuncSig {
         let mut preset = vec![None; self.generics.len()];
         for (index, ty) in &self.fixed {
             preset[*index] = Some(*ty);
+        }
+        for (_, element) in &self.packs {
+            preset[*element] = Some(Ty::Void);
         }
         preset
     }

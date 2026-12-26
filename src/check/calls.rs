@@ -470,6 +470,16 @@ impl<'a> FnCx<'a> {
             }
             return self.meta_value(line, ty);
         }
+        if callee == PACK_LITERAL {
+            let values = args
+                .iter()
+                .map(|arg| self.value(arg.value()))
+                .collect::<CResult<Vec<_>>>()?;
+            let ty = self
+                .sigs
+                .pack_of(values.iter().map(TExpr::ty).collect(), line)?;
+            return Ok(TExpr::StructInit { ty, args: values });
+        }
         if callee == "_combineHash" && self.sigs.func(callee).is_none() {
             let [state, value] = args else {
                 return Err(CheckError::at(

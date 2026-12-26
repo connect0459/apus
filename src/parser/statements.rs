@@ -254,9 +254,18 @@ impl Parser<'_> {
             } else {
                 let var = self.name()?;
                 self.expect_keyword("in")?;
-                let iter = self.header_expr()?;
-                let body = self.filtered_block(line)?;
-                StmtKind::For { var, iter, body }
+                if self.is_keyword("repeat")
+                    && matches!(self.peek_at(1), Some(Token::Ident(w)) if w == "each")
+                {
+                    self.pos += 2;
+                    let pack = self.header_expr()?;
+                    let body = self.filtered_block(line)?;
+                    StmtKind::ForPack { var, pack, body }
+                } else {
+                    let iter = self.header_expr()?;
+                    let body = self.filtered_block(line)?;
+                    StmtKind::For { var, iter, body }
+                }
             }
         } else if self.eat_keyword("break") {
             StmtKind::Break(self.jump_label())

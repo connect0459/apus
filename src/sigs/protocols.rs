@@ -380,6 +380,7 @@ impl Signatures {
                     autoclosure: false,
                     default: None,
                     variadic: false,
+                    pack: false,
                 });
             }
             let ret = if requirement.is_init() {

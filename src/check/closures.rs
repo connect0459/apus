@@ -28,6 +28,8 @@ impl<'a> FnCx<'a> {
             local_params: HashMap::new(),
             hoisted: Vec::new(),
             templates: self.templates.clone(),
+            pack_parameters: self.pack_parameters.clone(),
+            open_packs: self.open_packs.clone(),
             globals: Vec::new(),
             inout_params: Vec::new(),
             inout_after: Vec::new(),

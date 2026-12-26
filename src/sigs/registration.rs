@@ -78,6 +78,9 @@ impl Signatures {
         sigs.register_struct_def(&unowned_cell_decl())?;
         sigs.register_struct_def(&meta_decl())?;
         sigs.register_struct_def(&string_index_decl())?;
+        for count in 0..=MAX_PACK {
+            sigs.register_struct_def(&pack_decl(count))?;
+        }
         for decl in decls {
             match decl {
                 Decl::Struct(s) => sigs.register_struct_def(s)?,
@@ -418,7 +421,7 @@ impl Signatures {
             None => None,
         };
         let mut owner_ty = owner.as_ref().map(|(ty, _)| *ty);
-        let generics = match &owner {
+        let mut generics: Vec<String> = match &owner {
             Some((_, generics)) => {
                 if let Some(name) = func.generics().iter().find(|g| generics.contains(g)) {
                     return Err(CheckError::at(
@@ -443,6 +446,16 @@ impl Signatures {
                 self.implied_bounds(param.ty(), &func.generics()[index], &mut named);
             }
             bounds.push(self.expanded_bound(&named));
+        }
+        let mut packs: Vec<(usize, usize)> = Vec::new();
+        for name in func.packs() {
+            let Some(index) = generics.iter().position(|g| g == name) else {
+                continue;
+            };
+            packs.push((index, generics.len()));
+            generics.push(format!("$each.{name}"));
+            let element_bound = std::mem::take(&mut bounds[index]);
+            bounds.push(element_bound);
         }
         let owner_count = owner
             .as_ref()
@@ -642,6 +655,12 @@ impl Signatures {
             .collect();
         for p in func.params() {
             let element = self.resolve_type(p.ty(), &scope, func.line())?;
+            if p.is_pack() && !packs.iter().any(|(pack, _)| element == Ty::Param(*pack)) {
+                return Err(CheckError::at(
+                    func.line(),
+                    "'repeat each' needs a type parameter pack",
+                ));
+            }
             let ty = if p.is_variadic() {
                 self.array_of(element, func.line())?
             } else {
@@ -654,6 +673,7 @@ impl Signatures {
                 autoclosure: p.is_autoclosure(),
                 default: p.default().cloned(),
                 variadic: p.is_variadic(),
+                pack: p.is_pack(),
             });
         }
         let ret = match (func.ret(), owner_ty) {
@@ -681,6 +701,7 @@ impl Signatures {
             mutating: func.is_mutating() && !receiver.is_some_and(Ty::is_class),
             rewrites,
             projected_bounds,
+            packs,
         };
         if self.funcs.insert(func.name().to_string(), sig).is_some() {
             let kind = if func.is_init() {

@@ -119,6 +119,31 @@ impl LocalHook for Lowering<'_> {
                     value: value.clone(),
                 })
             }
+            TStmt::ForPack {
+                pack,
+                element,
+                local,
+                locals_start,
+                locals_end,
+                body,
+            } => {
+                let value = self.cells.get(local)?.value;
+                let fresh = LocalId::new(self.locals.len());
+                self.locals.push(value);
+                let mut inner = vec![TStmt::Let {
+                    local: *local,
+                    init: TExpr::Local(fresh, value),
+                }];
+                inner.extend(body.iter().cloned());
+                Some(TStmt::ForPack {
+                    pack: pack.clone(),
+                    element: *element,
+                    local: fresh,
+                    locals_start: *locals_start,
+                    locals_end: *locals_end,
+                    body: inner,
+                })
+            }
             TStmt::ForRange {
                 local,
                 lo,

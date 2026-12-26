@@ -188,7 +188,7 @@ impl Signatures {
     }
 
     pub fn is_declared_struct(&self, ty: Ty) -> bool {
-        matches!(self.origin_of(ty), Some((Kind::Struct, def, _)) if def > STRING_INDEX_DEF)
+        matches!(self.origin_of(ty), Some((Kind::Struct, def, _)) if def > LAST_BUILTIN_DEF)
     }
 
     pub fn instance_arguments(&self, ty: Ty, def: usize) -> Option<Vec<Ty>> {
@@ -339,6 +339,27 @@ impl Signatures {
         instances.labels.push(text.to_string());
         instances.label_index.insert(text.to_string(), index);
         Ty::Tag(index)
+    }
+
+    pub fn pack_of(&self, elements: Vec<Ty>, line: u32) -> CResult<Ty> {
+        if elements.len() > MAX_PACK {
+            return Err(CheckError::at(
+                line,
+                format!("a parameter pack holds at most {MAX_PACK} values"),
+            ));
+        }
+        let def = PACK_DEF + elements.len();
+        let id = self.instantiate_struct(def, elements, &[], line)?;
+        Ok(self.struct_ty(def, id))
+    }
+
+    pub fn pack_elements(&self, ty: Ty) -> Option<Vec<Ty>> {
+        match self.origin_of(ty)? {
+            (Kind::Struct, def, args) if (PACK_DEF..=PACK_DEF + MAX_PACK).contains(&def) => {
+                Some(args)
+            }
+            _ => None,
+        }
     }
 
     pub fn tuple_of(&self, elements: Vec<Ty>, line: u32) -> CResult<Ty> {

@@ -140,7 +140,8 @@ impl Parser<'_> {
 
     pub(super) fn func_decl(&mut self, line: u32) -> PResult<FuncDecl> {
         let name = self.name()?;
-        let (generics, bounds) = self.generic_params()?;
+        let (generics, bounds) = self.generic_params_with_packs()?;
+        let packs = std::mem::take(&mut self.packs);
         self.expect_punct("(")?;
         let mut params = Vec::new();
         while !self.is_punct(")") {
@@ -180,7 +181,8 @@ impl Parser<'_> {
         let decl = FuncDecl::new(line, name, params, ret, body)
             .with_generics(generics)
             .with_bounds(bounds)
-            .with_context(context);
+            .with_context(context)
+            .with_packs(packs);
         let decl = if throwing { decl.as_throwing() } else { decl };
         Ok(if setter { decl.as_mutating() } else { decl })
     }
@@ -289,9 +291,17 @@ impl Parser<'_> {
         if autoclosure {
             self.pos += 1;
         }
+        let pack = self.is_keyword("repeat")
+            && matches!(self.peek_at(1), Some(Token::Ident(w)) if w == "each");
+        if pack {
+            self.pos += 2;
+        }
         let ty = self.type_ref()?;
         let variadic = self.eat_punct("...");
         let mut param = Param::new(label, name, ty);
+        if pack {
+            param = param.as_pack();
+        }
         if autoclosure {
             param = param.as_autoclosure();
         }

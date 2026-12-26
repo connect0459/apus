@@ -182,13 +182,29 @@ impl Parser<'_> {
     }
 
     pub(super) fn generic_params(&mut self) -> PResult<(Vec<String>, Vec<Vec<String>>)> {
+        let params = self.generic_params_with_packs()?;
+        if !std::mem::take(&mut self.packs).is_empty() {
+            return self.fail("parameter packs are only supported on functions yet");
+        }
+        Ok(params)
+    }
+
+    pub(super) fn generic_params_with_packs(&mut self) -> PResult<(Vec<String>, Vec<Vec<String>>)> {
+        self.packs.clear();
         if !self.eat_punct("<") {
             return Ok((Vec::new(), Vec::new()));
         }
         let mut names = Vec::new();
         let mut bounds = Vec::new();
         loop {
+            let pack = self.is_keyword("each") && self.peek_at(1).is_some_and(is_name);
+            if pack {
+                self.pos += 1;
+            }
             let name = self.name()?;
+            if pack {
+                self.packs.push(name.clone());
+            }
             if names.contains(&name) {
                 return self.fail("duplicate generic parameter");
             }

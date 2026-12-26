@@ -12,6 +12,7 @@ impl Emitter<'_, '_> {
 
     pub(super) fn stmt(&mut self, stmt: &TStmt) -> GResult<bool> {
         match stmt {
+            TStmt::ForPack { .. } => Err(CodegenError::from("a parameter pack was not expanded"))?,
             TStmt::Let { local, init } => {
                 let value = self.value(init)?;
                 let ty = self.local_types[local.index()];

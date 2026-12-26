@@ -179,6 +179,7 @@ impl Parser<'_> {
                         levels: levels_for(code),
                         function_name: self.function_name.clone(),
                         protocol_aliases: self.protocol_aliases.clone(),
+                        packs: Vec::new(),
                     };
                     let value = inner.expr();
                     self.leave();

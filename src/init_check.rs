@@ -211,7 +211,8 @@ impl Scan<'_> {
             StmtKind::While { body, .. }
             | StmtKind::WhileLet { body, .. }
             | StmtKind::For { body, .. }
-            | StmtKind::ForPair { body, .. } => any(body),
+            | StmtKind::ForPair { body, .. }
+            | StmtKind::ForPack { body, .. } => any(body),
             StmtKind::Guard { else_body, .. } | StmtKind::GuardLet { else_body, .. } => {
                 any(else_body)
             }
@@ -546,6 +547,14 @@ impl Scan<'_> {
                 self.locals.pop();
                 used
             }
+            StmtKind::ForPack { var, pack, body } => {
+                let mut used = self.expr_uses_self(pack);
+                self.locals.push(HashSet::new());
+                self.declare(var);
+                used |= self.stmts_use_self(body);
+                self.locals.pop();
+                used
+            }
             StmtKind::ForPair {
                 key,
                 value,
@@ -754,7 +763,8 @@ fn returns(stmt: &Stmt) -> bool {
         StmtKind::While { body, .. }
         | StmtKind::WhileLet { body, .. }
         | StmtKind::For { body, .. }
-        | StmtKind::ForPair { body, .. } => any_returns(body),
+        | StmtKind::ForPair { body, .. }
+        | StmtKind::ForPack { body, .. } => any_returns(body),
         StmtKind::Switch { cases, .. } => cases.iter().any(|c| any_returns(c.body())),
         StmtKind::Labeled { stmt, .. } => returns(stmt),
         StmtKind::Do { body, catches } => {

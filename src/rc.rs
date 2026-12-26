@@ -343,6 +343,7 @@ impl Pass<'_> {
                     body,
                 });
             }
+            TStmt::ForPack { .. } => out.push(stmt.clone()),
             TStmt::ForRange {
                 local,
                 lo,

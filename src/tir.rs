@@ -151,6 +151,14 @@ pub enum TStmt {
         cond: TExpr,
         body: Vec<TStmt>,
     },
+    ForPack {
+        pack: TExpr,
+        element: usize,
+        local: LocalId,
+        locals_start: usize,
+        locals_end: usize,
+        body: Vec<TStmt>,
+    },
     ForRange {
         local: LocalId,
         lo: TExpr,

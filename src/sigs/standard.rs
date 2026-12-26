@@ -47,6 +47,18 @@ pub(super) fn tuple_decl(count: usize) -> StructDecl {
     StructDecl::new(0, format!("$Tuple{count}"), fields).with_generics(generics)
 }
 
+pub(super) fn pack_decl(count: usize) -> StructDecl {
+    let generics: Vec<String> = (0..count).map(|i| format!("T{i}")).collect();
+    let fields = generics
+        .iter()
+        .enumerate()
+        .map(|(index, generic)| {
+            Field::new(index.to_string(), false, TypeRef::from(generic.as_str()))
+        })
+        .collect();
+    StructDecl::new(0, format!("$Pack{count}"), fields).with_generics(generics)
+}
+
 pub(super) fn weak_cell_decl() -> StructDecl {
     StructDecl::new(
         0,
@@ -159,6 +171,7 @@ pub(super) fn operator_requirement(name: &str) -> Requirement {
         autoclosure: false,
         default: None,
         variadic: false,
+        pack: false,
     };
     Requirement {
         name: name.to_string(),

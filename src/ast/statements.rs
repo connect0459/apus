@@ -102,6 +102,11 @@ pub enum StmtKind {
         iter: Expr,
         body: Vec<Stmt>,
     },
+    ForPack {
+        var: String,
+        pack: Expr,
+        body: Vec<Stmt>,
+    },
     ForPair {
         key: String,
         value: String,

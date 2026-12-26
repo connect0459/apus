@@ -157,6 +157,22 @@ impl Encoder<'_> {
                 self.expr(cond);
                 self.stmts(body);
             }
+            TStmt::ForPack {
+                pack,
+                element,
+                local,
+                locals_start,
+                locals_end,
+                body,
+            } => {
+                self.tag(255);
+                self.tag(u8::try_from(*locals_start).unwrap_or(u8::MAX));
+                self.tag(u8::try_from(*element).unwrap_or(u8::MAX));
+                self.local(*local);
+                self.tag(u8::try_from(*locals_end).unwrap_or(u8::MAX));
+                self.expr(pack);
+                self.stmts(body);
+            }
             TStmt::ForRange {
                 local,
                 lo,

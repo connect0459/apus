@@ -294,6 +294,7 @@ fn parse_with(tokens: &[Spanned], header_only: bool) -> PResult<Decl> {
         levels: levels_for(tokens),
         function_name: None,
         protocol_aliases: Vec::new(),
+        packs: Vec::new(),
     };
     let decl = parser.decl()?;
     match parser.tokens.get(parser.pos) {
@@ -315,6 +316,7 @@ struct Parser<'a> {
     levels: Vec<Level>,
     function_name: Option<String>,
     protocol_aliases: Vec<(String, TypeRef)>,
+    packs: Vec<String>,
 }
 
 #[cfg(test)]
