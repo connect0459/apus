@@ -470,6 +470,24 @@ impl<'a> FnCx<'a> {
             }
             return self.meta_value(line, ty);
         }
+        if callee == "_combineHash" && self.sigs.func(callee).is_none() {
+            let [state, value] = args else {
+                return Err(CheckError::at(
+                    line,
+                    "_combineHash takes a state and a value",
+                ));
+            };
+            let state = self.value(state.value())?;
+            self.expect(line, Ty::Int, state.ty())?;
+            let value = self.value(value.value())?;
+            let ty = value.ty();
+            return Ok(TExpr::Call {
+                callee: COMBINE.to_string(),
+                type_args: vec![ty],
+                args: vec![state, value],
+                ret: Ty::Int,
+            });
+        }
         if matches!(callee, "_doubleExp" | "_doubleParse") && self.sigs.func(callee).is_none() {
             let mut values = Vec::with_capacity(args.len());
             for arg in args {

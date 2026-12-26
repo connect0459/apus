@@ -64,6 +64,27 @@ func expectNotEqual<T: Equatable>(_ unexpected: T, _ actual: T, _ message: Strin
   }
 }
 
+func checkHashable<T: Hashable>(_ instances: [T], equalityOracle: (Int, Int) -> Bool) {
+  var i = 0
+  while i < instances.count {
+    var j = 0
+    while j < instances.count {
+      checkHashable(expectedEqual: equalityOracle(i, j), instances[i], instances[j])
+      j += 1
+    }
+    i += 1
+  }
+}
+
+func checkHashable<T: Hashable>(expectedEqual: Bool, _ first: T, _ second: T) {
+  if (first == second) != expectedEqual {
+    _testFail("expected equality \(expectedEqual)")
+  }
+  if expectedEqual && first.hashValue != second.hashValue {
+    _testFail("equal values have different hash values")
+  }
+}
+
 func expectTrue(_ condition: Bool, _ message: String = "") {
   if !condition { _testFail("expected true \(message)") }
 }

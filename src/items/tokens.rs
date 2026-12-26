@@ -108,9 +108,9 @@ pub(super) fn without_modifiers(tokens: &[Spanned]) -> Vec<Spanned> {
 
 fn type_member_modifiers(tokens: &[Spanned], at: usize) -> Option<usize> {
     let word = |i: usize, words: &[&str]| tokens.get(i).is_some_and(|t| is_word(t.token(), words));
-    let end = if word(at, &["override"]) && word(at + 1, &["class", "static"]) {
-        at + 2
-    } else if word(at, &["class"]) && word(at + 1, &["override"]) {
+    let overridden = (word(at, &["override"]) && word(at + 1, &["class", "static"]))
+        || (word(at, &["class"]) && word(at + 1, &["override"]));
+    let end = if overridden {
         at + 2
     } else if word(at, &["class"]) {
         at + 1

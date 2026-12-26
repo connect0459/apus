@@ -92,6 +92,7 @@ pub const DICT_CAPACITY: usize = 6;
 pub const DICT_ENTRIES: usize = 7;
 pub const DICT_TABLE: usize = 8;
 pub const HASH: &str = "$hash";
+pub const COMBINE: &str = "$combine";
 pub const KEYS: &str = "$keys";
 pub const ZIP: &str = "$zip";
 pub const ENTRIES: &str = "$entries";

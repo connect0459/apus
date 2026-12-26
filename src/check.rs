@@ -12,12 +12,12 @@ use crate::init_check::{
 };
 use crate::items::{operator_call_name, operator_of_call};
 use crate::sigs::{
-    ANY, ARRAY, ARRAY_COUNT, ARRAY_TEXT, CHARACTERS, COMPARABLE, CONTAINS, CResult, DICT_COUNT,
-    DICT_USED, DICTIONARY, ENTRIES, ENUMERATED, EQUAL, EQUATABLE, ERROR, EnumSig, FATAL_ERROR,
-    FROM_PAIRS, FieldSig, FuncSig, HASH, JOINED, KEYS, MethodCandidate, NONE_CASE, NUMERIC,
-    PRECONDITION_FAILURE, PRINT, ParamSig, RANGE, REPEATING, Requirement, SELF_TYPE, SEQUENCE, SET,
-    SHOW, SHOW_ELEMENT, SOME_CASE, SPLIT, TABLE_TEXT, TO_SET, VALUES, ZIP, bound_includes,
-    scope_of,
+    ANY, ARRAY, ARRAY_COUNT, ARRAY_TEXT, CHARACTERS, COMBINE, COMPARABLE, CONTAINS, CResult,
+    DICT_COUNT, DICT_USED, DICTIONARY, ENTRIES, ENUMERATED, EQUAL, EQUATABLE, ERROR, EnumSig,
+    FATAL_ERROR, FROM_PAIRS, FieldSig, FuncSig, HASH, JOINED, KEYS, MethodCandidate, NONE_CASE,
+    NUMERIC, PRECONDITION_FAILURE, PRINT, ParamSig, RANGE, REPEATING, Requirement, SELF_TYPE,
+    SEQUENCE, SET, SHOW, SHOW_ELEMENT, SOME_CASE, SPLIT, TABLE_TEXT, TO_SET, VALUES, ZIP,
+    bound_includes, scope_of,
 };
 use crate::tir::{ArrayOp, DESC_SLOT, DictOp, LocalId, StrOp, TExpr, TFunc, TStmt};
 use crate::types::{StructId, Ty};
@@ -34,7 +34,7 @@ mod conversions;
 mod dictionaries;
 mod enums;
 mod equality;
-pub use equality::{equality_function, hash_function};
+pub use equality::{combine_function, equality_function, hash_function};
 mod errors;
 mod expr;
 mod flow;

@@ -583,6 +583,13 @@ impl<'a> FnCx<'a> {
                 return self.library_call(line, callee, name, vec![base], &[]);
             }
         }
+        if name == "hashValue"
+            && self.sigs.hashable(base.ty())
+            && self.member_of(line, base.ty(), name).is_err()
+        {
+            let ty = base.ty();
+            return Ok(hash_value(ty, base));
+        }
         if base.ty() == Ty::Int && name == "bitWidth" {
             return Ok(TExpr::Then {
                 value: Box::new(TExpr::Int(64)),

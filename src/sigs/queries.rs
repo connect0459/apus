@@ -143,7 +143,23 @@ impl Signatures {
         }
     }
 
+    pub fn custom_hash(&self, ty: Ty) -> Option<String> {
+        let function = self.resolve_method(ty, "hash")?;
+        let takes_hasher = self
+            .func(&function)
+            .is_some_and(|sig| sig.params().len() == 2 && sig.params()[1].label() == Some("into"));
+        takes_hasher.then_some(function)
+    }
+
+    pub fn has_own_equality(&self, ty: Ty) -> bool {
+        (matches!(ty, Ty::Struct(_)) || ty.is_class())
+            && self.operator_function("==", &[ty, ty]).is_some()
+    }
+
     pub fn hashable(&self, ty: Ty) -> bool {
+        if self.custom_hash(ty).is_some() && self.has_own_equality(ty) {
+            return true;
+        }
         match ty {
             Ty::Int | Ty::Bool | Ty::Str | Ty::Char | Ty::Enum(_) | Ty::Param(_) => true,
             Ty::Class(_) => self

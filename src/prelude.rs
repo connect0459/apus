@@ -8,6 +8,7 @@ const DOUBLE: &str = include_str!("double_prelude.swift");
 const UNITTEST: &str = include_str!("unittest_prelude.swift");
 const RADIX: &str = include_str!("radix_prelude.swift");
 const MANAGED: &str = include_str!("managed_prelude.swift");
+const HASHER: &str = include_str!("hasher_prelude.swift");
 
 const ARRAY_WORDS: [&str; 6] = [
     "prefix",
@@ -27,6 +28,7 @@ pub fn extras(tokens: &[Spanned]) -> String {
     let mut radix = false;
     let mut unittest = false;
     let mut double = false;
+    let mut hasher = false;
     for spanned in tokens {
         double |= matches!(spanned.token(), Token::Double(_));
         if let Token::Ident(word) = spanned.token() {
@@ -40,6 +42,7 @@ pub fn extras(tokens: &[Spanned]) -> String {
             radix |= word == "radix";
             unittest |= word == "StdlibUnittest";
             double |= word == "Double";
+            hasher |= word == "Hasher";
             managed |= matches!(word.as_str(), "ManagedBuffer" | "ManagedBufferPointer");
         }
     }
@@ -55,6 +58,9 @@ pub fn extras(tokens: &[Spanned]) -> String {
     }
     if sequence {
         text.push_str(SEQUENCE);
+    }
+    if hasher {
+        text.push_str(HASHER);
     }
     if managed {
         text.push_str(MANAGED);

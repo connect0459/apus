@@ -60,6 +60,7 @@ simple.swift
 slices.swift
 statements.swift
 strong_retain_unowned_mispairing.swift
+struct_equatable_hashable_correctness.swift
 subscripting.swift
 super_constructor.swift
 switch_where_clause.swift

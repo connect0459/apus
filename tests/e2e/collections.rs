@@ -423,3 +423,71 @@ fn an_empty_literal_takes_its_type_through_an_optional() {
         "[\"a\": 1]\n[2]\n[3]\n0\n0\n0\n"
     );
 }
+
+const KEY_BY_ID: &str = "struct Key: Hashable {\n  var id: Int\n  var note: Int\n  static func == (a: Key, b: Key) -> Bool { return a.id == b.id }\n  func hash(into hasher: inout Hasher) { hasher.combine(id) }\n}\n";
+
+#[test]
+fn a_table_key_is_identified_by_its_own_equality_and_hash() {
+    assert_eq!(
+        run(&format!(
+            "{KEY_BY_ID}var d: [Key: Int] = [:]\nd[Key(id: 1, note: 1)] = 10\nd[Key(id: 1, note: 2)] = 20\nprint(d.count, d[Key(id: 1, note: 3)]!)\nvar s: Set<Key> = []\ns.insert(Key(id: 2, note: 1))\nprint(s.contains(Key(id: 2, note: 9)), s.count)"
+        )),
+        "1 20\ntrue 1\n"
+    );
+}
+
+#[test]
+fn a_struct_member_and_an_array_element_use_their_own_equality_and_hash() {
+    assert_eq!(
+        run(&format!(
+            "{KEY_BY_ID}struct Pair: Hashable {{ var k: Key; var n: Int }}\nvar s: Set<Pair> = []\ns.insert(Pair(k: Key(id: 1, note: 1), n: 0))\ns.insert(Pair(k: Key(id: 1, note: 2), n: 0))\nprint(s.count)\nprint([Key(id: 1, note: 1)] == [Key(id: 1, note: 2)])"
+        )),
+        "1\ntrue\n"
+    );
+}
+
+#[test]
+fn a_class_with_its_own_equality_and_hash_can_be_a_table_key() {
+    assert_eq!(
+        run(
+            "class C: Hashable {\n  let id: Int\n  init(_ id: Int) { self.id = id }\n  static func == (a: C, b: C) -> Bool { return a.id == b.id }\n  func hash(into hasher: inout Hasher) { hasher.combine(id) }\n}\nvar d: [C: String] = [C(1): \"a\"]\nd[C(1)] = \"b\"\nprint(d.count, d[C(1)]!)"
+        ),
+        "1 b\n"
+    );
+}
+
+#[test]
+fn equal_values_have_equal_hash_values() {
+    assert_eq!(
+        run(&format!(
+            "{KEY_BY_ID}print(Key(id: 1, note: 1).hashValue == Key(id: 1, note: 2).hashValue)\nprint(\"a\".hashValue == \"a\".hashValue, 3.hashValue == 4.hashValue)\nfunc digest<T: Hashable>(_ v: T) -> Int {{\n  var h = Hasher()\n  h.combine(v)\n  return h.finalize()\n}}\nprint(digest(1) == digest(2), digest(\"x\") == digest(\"x\"))"
+        )),
+        "true\ntrue false\nfalse true\n"
+    );
+}
+
+#[test]
+fn a_generic_struct_whose_parameters_are_hashable_can_be_hashable() {
+    assert_eq!(
+        run(
+            "struct Pair<T: Hashable, U: Hashable>: Hashable {\n  let a: T\n  let b: U\n}\nlet p = Pair(a: \"x\", b: 1)\nprint(p == Pair(a: \"x\", b: 1), p != Pair(a: \"x\", b: 2))\nvar s: Set<Pair<String, Int>> = []\ns.insert(p)\ns.insert(p)\nprint(s.count, p.hashValue == Pair(a: \"x\", b: 1).hashValue)"
+        ),
+        "true true\n1 true\n"
+    );
+}
+
+#[test]
+fn a_generic_struct_needs_bounded_parameters_to_be_equatable() {
+    let message = build_error("struct Box<T>: Equatable { let v: T }\nprint(1)");
+    assert!(message.contains("'T' is not Equatable"), "{message}");
+}
+
+#[test]
+fn combining_a_value_with_its_own_hash_feeds_the_same_hasher() {
+    assert_eq!(
+        run(&format!(
+            "{KEY_BY_ID}var a = Hasher()\na.combine(Key(id: 7, note: 1))\nvar b = Hasher()\nb.combine(7)\nprint(a.finalize() == b.finalize())"
+        )),
+        "true\n"
+    );
+}

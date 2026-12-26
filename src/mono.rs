@@ -5,14 +5,14 @@ use std::rc::Rc;
 use crate::ast::BinOp;
 use crate::check::{
     EntryOp, HofOp, Listing, SetOp, array_text_function, boxed_requirement, characters_function,
-    contains_function, entry_function, env_drop_function, equality_function, hash_function,
-    higher_order_function, joined_function, pairs_function, property_function, range_function,
-    repeating_function, set_from_array_function, set_function, show_function, split_function,
-    table_listing_function, table_text_function,
+    combine_function, contains_function, entry_function, env_drop_function, equality_function,
+    hash_function, higher_order_function, joined_function, pairs_function, property_function,
+    range_function, repeating_function, set_from_array_function, set_function, show_function,
+    split_function, table_listing_function, table_text_function,
 };
 use crate::sigs::{
-    ANY, ARRAY_TEXT, CHARACTERS, COMPARABLE, CONTAINS, Conformer, EQUAL, EQUATABLE, HASH, JOINED,
-    NONE_CASE, NUMERIC, RANGE, REPEATING, SHOW, SHOW_ELEMENT, SOME_CASE, SPLIT, Signatures,
+    ANY, ARRAY_TEXT, CHARACTERS, COMBINE, COMPARABLE, CONTAINS, Conformer, EQUAL, EQUATABLE, HASH,
+    JOINED, NONE_CASE, NUMERIC, RANGE, REPEATING, SHOW, SHOW_ELEMENT, SOME_CASE, SPLIT, Signatures,
     TABLE_TEXT, TO_SET,
 };
 use crate::tir::{
@@ -610,6 +610,13 @@ impl<'a> Instantiator<'a> {
                 args.first()
                     .map(|ty| set_function(sigs, *ty, mangled.clone(), op))
                     .ok_or_else(|| "internal error: no type for a set operation".to_string())?
+                    .map_err(|e| e.message().to_string())?,
+            )
+        } else if callee == COMBINE {
+            Rc::new(
+                args.first()
+                    .map(|ty| combine_function(sigs, *ty, mangled.clone()))
+                    .ok_or_else(|| "internal error: no type to combine".to_string())?
                     .map_err(|e| e.message().to_string())?,
             )
         } else if callee == HASH {

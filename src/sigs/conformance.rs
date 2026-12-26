@@ -278,6 +278,10 @@ impl Signatures {
             let member = field.ty();
             path.push((index, member));
             match member {
+                Ty::Param(_) => leaves.push(path.clone()),
+                _ if self.has_own_equality(member) || self.custom_hash(member).is_some() => {
+                    leaves.push(path.clone());
+                }
                 Ty::Int | Ty::Bool | Ty::Str | Ty::Char | Ty::Enum(_) => leaves.push(path.clone()),
                 Ty::Struct(_) if self.enum_of(member).is_none() => {
                     self.collect_equality_leaves(line, member, path, leaves)?;
@@ -322,6 +326,7 @@ impl Signatures {
                 decl.line(),
             )?;
             let ty = self.struct_ty(def, id);
+            self.require_comparable_parameters(decl)?;
             self.check_type_conformances(
                 ty,
                 decl.name(),
@@ -370,6 +375,36 @@ impl Signatures {
             };
             let ty = self.owner_instance(name, identity(&generics), &generics, line)?;
             self.check_type_conformances(ty, name, &conditional.conformances, true, line)?;
+        }
+        Ok(())
+    }
+
+    fn require_comparable_parameters(&self, decl: &StructDecl) -> CResult<()> {
+        let comparable = self
+            .protocol_closure(decl.conformances())
+            .into_iter()
+            .any(|protocol| protocol == EQUATABLE);
+        if !comparable || decl.is_class() {
+            return Ok(());
+        }
+        for (index, generic) in decl.generics().iter().enumerate() {
+            let stored = decl
+                .fields()
+                .iter()
+                .any(|field| field.ty().name() == generic);
+            let bounded = self
+                .protocol_closure(decl.bound(index))
+                .into_iter()
+                .any(|protocol| protocol == EQUATABLE);
+            if stored && !bounded {
+                return Err(CheckError::at(
+                    decl.line(),
+                    format!(
+                        "'{}' cannot conform to 'Equatable': '{generic}' is not Equatable",
+                        decl.name()
+                    ),
+                ));
+            }
         }
         Ok(())
     }
@@ -427,13 +462,13 @@ impl Signatures {
         generic: bool,
         line: u32,
     ) -> CResult<()> {
-        if generic {
+        if generic && !matches!(ty, Ty::Struct(_)) {
             return Err(CheckError::at(
                 line,
                 format!("the generic type '{name}' cannot conform to 'Equatable' yet"),
             ));
         }
-        if ty.is_class() {
+        if ty.is_class() || self.has_own_equality(ty) {
             return Ok(());
         }
         if matches!(ty, Ty::Enum(_)) {

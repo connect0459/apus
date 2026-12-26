@@ -153,7 +153,11 @@ pub fn equality_function(sigs: &Signatures, ty: Ty, name: String) -> CResult<TFu
 pub fn hash_function(sigs: &Signatures, ty: Ty, name: String) -> CResult<TFunc> {
     let mut cx = synthetic_cx(sigs, &name, Ty::Int);
     let subject = cx.declare(0, "subject", ty, false)?;
-    let body = if let Some(elem) = sigs.array_element(ty) {
+    let body = if sigs.custom_hash(ty).is_some() {
+        cx.hash_through_hasher(None)?
+    } else if matches!(ty, Ty::Int | Ty::Bool | Ty::Str | Ty::Char | Ty::Enum(_)) {
+        vec![TStmt::Return(Some(hash_value(ty, local(subject, ty))))]
+    } else if let Some(elem) = sigs.array_element(ty) {
         let position = cx.temp(Ty::Int);
         let acc = cx.temp(Ty::Int);
         let mut body = vec![TStmt::Let {
@@ -256,7 +260,77 @@ pub fn hash_function(sigs: &Signatures, ty: Ty, name: String) -> CResult<TFunc> 
     Ok(TFunc::new(name, 1, Ty::Int, cx.locals, body))
 }
 
+pub fn combine_function(sigs: &Signatures, ty: Ty, name: String) -> CResult<TFunc> {
+    let mut cx = synthetic_cx(sigs, &name, Ty::Int);
+    let state = cx.declare(0, "state", Ty::Int, false)?;
+    let subject = cx.declare(0, "subject", ty, false)?;
+    let body = if sigs.custom_hash(ty).is_some() {
+        cx.hash_through_hasher(Some("state"))?
+    } else {
+        vec![TStmt::Return(Some(mix(
+            local(state, Ty::Int),
+            hash_value(ty, local(subject, ty)),
+        )))]
+    };
+    Ok(TFunc::new(name, 2, Ty::Int, cx.locals, body))
+}
+
 impl<'a> FnCx<'a> {
+    fn hash_through_hasher(&mut self, seed: Option<&str>) -> CResult<Vec<TStmt>> {
+        let ident = |name: &str| Expr::new(0, ExprKind::Ident(name.to_string()));
+        let call = |base: &str, name: &str, args: Vec<Arg>| {
+            Expr::new(
+                0,
+                ExprKind::MemberCall {
+                    base: Box::new(ident(base)),
+                    name: name.to_string(),
+                    args,
+                },
+            )
+        };
+        let hasher = Expr::new(
+            0,
+            ExprKind::Call {
+                callee: "Hasher".to_string(),
+                args: Vec::new(),
+            },
+        );
+        let into = Arg::new(
+            Some("into".to_string()),
+            Expr::new(0, ExprKind::InOut(Box::new(ident("$hasher")))),
+        );
+        let mut statements = vec![StmtKind::Let {
+            name: "$hasher".to_string(),
+            mutable: true,
+            ty: None,
+            init: Some(hasher),
+        }];
+        if let Some(seed) = seed {
+            statements.push(StmtKind::Assign {
+                target: Expr::new(
+                    0,
+                    ExprKind::Member {
+                        base: Box::new(ident("$hasher")),
+                        name: "state".to_string(),
+                    },
+                ),
+                op: None,
+                value: ident(seed),
+            });
+        }
+        statements.push(StmtKind::Expr(call("subject", "hash", vec![into])));
+        statements.push(StmtKind::Return(Some(call(
+            "$hasher",
+            "finalize",
+            Vec::new(),
+        ))));
+        let mut body = Vec::new();
+        for kind in statements {
+            self.lower_stmt_inner(&Stmt::new(0, kind), &mut body)?;
+        }
+        Ok(body)
+    }
+
     pub(super) fn struct_equality(
         &mut self,
         line: u32,
@@ -331,6 +405,12 @@ impl<'a> FnCx<'a> {
         lhs: TExpr,
         rhs: TExpr,
     ) -> CResult<TExpr> {
+        if self.sigs.has_own_equality(ty)
+            && let Some(function) = self.sigs.operator_function("==", &[ty, ty])
+        {
+            let function = function.to_string();
+            return self.operator_call(line, &function, vec![lhs, rhs], None);
+        }
         match ty {
             Ty::Int | Ty::Double | Ty::Bool | Ty::Str | Ty::Char | Ty::Enum(_) => {
                 Ok(TExpr::Binary {
@@ -356,12 +436,6 @@ impl<'a> FnCx<'a> {
             }
             Ty::Struct(_) if self.sigs.enum_of(ty).is_none() => {
                 self.struct_equality(line, BinOp::Eq, lhs, rhs)
-            }
-            _ if ty.is_class()
-                && let Some(function) = self.sigs.operator_function("==", &[ty, ty]) =>
-            {
-                let function = function.to_string();
-                self.operator_call(line, &function, vec![lhs, rhs], None)
             }
             other => Err(CheckError::at(
                 line,

@@ -1246,3 +1246,11 @@ fn a_closure_that_throws_a_class_from_a_generic_helper_is_typed_before_it_is_low
     let source = "enum E: Error { case x }\nclass K { var n = 1 }\nfunc mk() throws -> K { throw E.x }\nfunc mustThrow<T>(_ f: () throws -> T) {\n  do {\n    _ = try f()\n    preconditionFailure(\"Didn't throw\")\n  } catch {}\n}\nfunc main() {\n  mustThrow { try mk() }\n  mustThrow { try mk() }\n  print(\"done\")\n}";
     assert_eq!(run(source), "done\n");
 }
+
+#[test]
+fn the_hashable_checker_of_the_test_library_reports_a_wrong_expectation() {
+    let output = run(
+        "import StdlibUnittest\nstruct V: Hashable { let n: Int }\nvar suite = TestSuite(\"H\")\nsuite.test(\"ok\") {\n  checkHashable([V(n: 1), V(n: 2)], equalityOracle: { $0 == $1 })\n  checkHashable(expectedEqual: false, V(n: 1), V(n: 2))\n}\nrunAllTests()",
+    );
+    assert_eq!(output, "[ RUN      ] H.ok\n[       OK ] H.ok\n");
+}
