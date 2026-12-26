@@ -126,15 +126,12 @@ impl LocalHook for Lowering<'_> {
                 inclusive,
                 body,
             } => {
-                let cell = self.cells.get(local)?;
-                let (cell_ty, value) = (cell.cell, cell.value);
+                let value = self.cells.get(local)?.value;
                 let fresh = LocalId::new(self.locals.len());
                 self.locals.push(Ty::Int);
                 let mut inner = vec![TStmt::Let {
                     local: *local,
-                    init: self
-                        .sigs
-                        .construct(cell_ty, vec![TExpr::Local(fresh, value)]),
+                    init: TExpr::Local(fresh, value),
                 }];
                 inner.extend(body.iter().cloned());
                 Some(TStmt::ForRange {

@@ -946,3 +946,11 @@ fn a_collection_bound_names_the_element_of_a_struct_member() {
     let source = "struct Box<B> where B: Collection {\n  var base: B\n  var read: (B.Element) -> Int\n}\nfunc main() {\n  let b = Box(base: 1...3, read: { $0 * 2 })\n  print(b.read(4))\n}";
     assert_eq!(run(source), "8\n");
 }
+
+#[test]
+fn a_closure_reads_the_value_of_the_range_loop_variable_it_captures() {
+    assert_eq!(
+        run("for i in 0..<3 {\n  let f = { print(i) }\n  f()\n}"),
+        "0\n1\n2\n"
+    );
+}
