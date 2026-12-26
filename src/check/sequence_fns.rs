@@ -292,6 +292,32 @@ pub fn show_function(sigs: &Signatures, ty: Ty, name: String, quoted: bool) -> C
     ))
 }
 
+/// The text of a value that was of a type parameter. Only an instance of a class
+/// can be of another type at run time than the type argument, so only it is shown
+/// by its descriptor.
+pub fn generic_text_function(
+    sigs: &Signatures,
+    ty: Ty,
+    name: String,
+    quoted: bool,
+) -> CResult<TFunc> {
+    if !(ty.is_class() && sigs.is_declared_struct(ty)) {
+        return show_function(sigs, ty, name, quoted);
+    }
+    let mut cx = synthetic_cx(sigs, &name, Ty::Str);
+    let value = cx.declare(0, "value", ty, false)?;
+    let any = sigs.existential(ANY, 0)?;
+    let held = TExpr::Retag(Box::new(TExpr::Local(value, ty)), any);
+    let text = cx.dynamic_text(held, if quoted { SHOW_ELEMENT } else { SHOW });
+    Ok(TFunc::new(
+        name,
+        1,
+        Ty::Str,
+        cx.locals,
+        vec![TStmt::Return(Some(text))],
+    ))
+}
+
 pub fn contains_function(sigs: &Signatures, ty: Ty, name: String) -> CResult<TFunc> {
     let elem = sigs
         .array_element(ty)

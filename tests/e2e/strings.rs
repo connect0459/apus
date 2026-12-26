@@ -544,3 +544,33 @@ fn a_string_from_an_integer_with_a_radix_writes_the_digits_of_that_base() {
 fn the_bit_width_of_an_integer_is_64() {
     assert_eq!(run("func main() {\n  print(3.bitWidth)\n}"), "64\n");
 }
+
+#[test]
+fn a_collection_or_a_tuple_of_a_generic_type_reads_as_it_does_with_its_concrete_type() {
+    assert_eq!(
+        run(
+            "func f<T>(_ x: T) {\n  print(\"\\(x)\")\n  print(String(x))\n  print(x)\n}\nf([2])\nf((3, \"a\"))\nf([1: \"b\"])\nf(Set([4]))\nf(Optional(5))"
+        ),
+        "[2]\n[2]\n[2]\n(3, \"a\")\n(3, \"a\")\n(3, \"a\")\n[1: \"b\"]\n[1: \"b\"]\n[1: \"b\"]\n[4]\n[4]\n[4]\nOptional(5)\nOptional(5)\nOptional(5)\n"
+    );
+}
+
+#[test]
+fn a_generic_value_keeps_quotes_only_where_it_is_inside_another_value() {
+    assert_eq!(
+        run(
+            "func alone<T>(_ x: T) { print(x) }\nfunc wrapped<T>(_ x: T) {\n  print([x])\n  print(Optional(x))\n}\nalone(\"a\")\nwrapped(\"a\")"
+        ),
+        "a\n[\"a\"]\nOptional(\"a\")\n"
+    );
+}
+
+#[test]
+fn a_generic_class_instance_is_named_by_the_class_it_was_created_as() {
+    assert_eq!(
+        run(
+            "class Base {}\nclass Derived: Base, CustomStringConvertible { var description: String { return \"derived\" } }\nfunc f<T>(_ x: T) { print(x) }\nlet b: Base = Derived()\nf(b)\nf(Base())"
+        ),
+        "derived\nmain.Base\n"
+    );
+}

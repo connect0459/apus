@@ -399,10 +399,7 @@ impl<'a> FnCx<'a> {
                 after: vec![TStmt::Eval(value)],
             }),
             Ty::Enum(_) if !self.is_describable(value.ty()) => Ok(self.enum_name(value)),
-            other if other.is_param_like() => {
-                let any = self.sigs.existential(ANY, line)?;
-                Ok(self.dynamic_text(TExpr::ToExistential(Box::new(value), any), SHOW))
-            }
+            other if other.is_param_like() => Ok(generic_text(GENERIC_TEXT, value)),
             other if self.sigs.meta_target(other).is_some() => Ok(self.meta_text(value)),
             other if self.sigs.tuple_elements(other).is_some() => self.tuple_text(line, value),
             other if self.sigs.array_element(other).is_some() => Ok(self.array_text(value)),
@@ -429,7 +426,7 @@ impl<'a> FnCx<'a> {
         self.sigs.existential_protocol(ty).is_some()
     }
 
-    fn dynamic_text(&self, value: TExpr, method: &str) -> TExpr {
+    pub(super) fn dynamic_text(&self, value: TExpr, method: &str) -> TExpr {
         let protocol = self
             .sigs
             .existential_protocol(value.ty())
@@ -630,6 +627,7 @@ impl<'a> FnCx<'a> {
         match value.ty() {
             Ty::Str => Ok(quote(value)),
             Ty::Char => Ok(quote(text_op(StrOp::FromChar, vec![value]))),
+            other if other.is_param_like() => Ok(generic_text(GENERIC_ELEMENT_TEXT, value)),
             other if self.shows_dynamically(other) && !self.is_describable(other) => {
                 Ok(self.dynamic_text(value, SHOW_ELEMENT))
             }
@@ -1153,5 +1151,14 @@ fn short_name(name: &str) -> String {
         base.to_string()
     } else {
         format!("{base}<{rest}")
+    }
+}
+
+fn generic_text(callee: &str, value: TExpr) -> TExpr {
+    TExpr::Call {
+        callee: callee.to_string(),
+        type_args: vec![value.ty()],
+        args: vec![value],
+        ret: Ty::Str,
     }
 }

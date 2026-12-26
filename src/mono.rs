@@ -6,14 +6,14 @@ use crate::ast::BinOp;
 use crate::check::{
     EntryOp, HofOp, Listing, SetOp, array_text_function, boxed_requirement, characters_function,
     combine_function, contains_function, entry_function, env_drop_function, equality_function,
-    hash_function, higher_order_function, joined_function, pairs_function, property_function,
-    range_function, repeating_function, set_from_array_function, set_function, show_function,
-    split_function, table_listing_function, table_text_function,
+    generic_text_function, hash_function, higher_order_function, joined_function, pairs_function,
+    property_function, range_function, repeating_function, set_from_array_function, set_function,
+    show_function, split_function, table_listing_function, table_text_function,
 };
 use crate::sigs::{
-    ANY, ARRAY_TEXT, CHARACTERS, COMBINE, COMPARABLE, CONTAINS, Conformer, EQUAL, EQUATABLE, HASH,
-    JOINED, NONE_CASE, NUMERIC, RANGE, REPEATING, SHOW, SHOW_ELEMENT, SOME_CASE, SPLIT, Signatures,
-    TABLE_TEXT, TO_SET,
+    ANY, ARRAY_TEXT, CHARACTERS, COMBINE, COMPARABLE, CONTAINS, Conformer, EQUAL, EQUATABLE,
+    GENERIC_ELEMENT_TEXT, GENERIC_TEXT, HASH, JOINED, NONE_CASE, NUMERIC, RANGE, REPEATING, SHOW,
+    SHOW_ELEMENT, SOME_CASE, SPLIT, Signatures, TABLE_TEXT, TO_SET,
 };
 use crate::tir::{
     CONFORMS_METHOD, CONFORMS_NONCLASS, Conversion, Descriptor, Dispatched, TExpr, TFunc, TStmt,
@@ -655,6 +655,14 @@ impl<'a> Instantiator<'a> {
                 args.first()
                     .map(|ty| show_function(sigs, *ty, mangled.clone(), callee == SHOW_ELEMENT))
                     .ok_or_else(|| "internal error: no type for show".to_string())?
+                    .map_err(|e| e.message().to_string())?,
+            )
+        } else if callee == GENERIC_TEXT || callee == GENERIC_ELEMENT_TEXT {
+            let quoted = callee == GENERIC_ELEMENT_TEXT;
+            Rc::new(
+                args.first()
+                    .map(|ty| generic_text_function(sigs, *ty, mangled.clone(), quoted))
+                    .ok_or_else(|| "internal error: no type for text".to_string())?
                     .map_err(|e| e.message().to_string())?,
             )
         } else if callee == TABLE_TEXT {
