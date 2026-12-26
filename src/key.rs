@@ -330,6 +330,10 @@ impl Encoder<'_> {
                     for method in link.methods() {
                         self.str(method);
                     }
+                    self.usize(link.shows().len());
+                    for show in link.shows() {
+                        self.str(show);
+                    }
                     self.usize(link.witnesses().len());
                     for witness in link.witnesses() {
                         self.str(witness);

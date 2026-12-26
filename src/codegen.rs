@@ -28,9 +28,9 @@ use crate::sigs::{
     DICT_USED,
 };
 use crate::tir::{
-    ArrayOp, DESC_METHODS, DESC_NAME, DESC_PARENT, DESC_SLOT, DESC_WITNESS, Descriptor, DictOp,
-    HEADER_SLOTS, RC_SLOT, StrOp, TAG_SLOT, TExpr, TFunc, TStmt, TStruct, UNOWNED_SLOT,
-    WITNESS_CALL,
+    ArrayOp, DESC_METHODS, DESC_NAME, DESC_PARENT, DESC_SHOW, DESC_SLOT, DESC_WITNESS, Descriptor,
+    DictOp, HEADER_SLOTS, RC_SLOT, SHOW_CALL, StrOp, TAG_SLOT, TExpr, TFunc, TStmt, TStruct,
+    UNOWNED_SLOT, WITNESS_CALL,
 };
 use crate::types::{StructId, Ty};
 

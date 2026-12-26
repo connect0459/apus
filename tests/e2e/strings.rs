@@ -574,3 +574,31 @@ fn a_generic_class_instance_is_named_by_the_class_it_was_created_as() {
         "derived\nmain.Base\n"
     );
 }
+
+#[test]
+fn a_collection_or_a_tuple_held_in_any_reads_as_it_does_with_its_own_type() {
+    assert_eq!(
+        run(
+            "let o: Int? = 5\nfunc show(_ a: Any) {\n  print(a)\n  print(\"\\(a)\")\n}\nshow([1, 2])\nshow((1, \"a\"))\nshow([1: \"b\"])\nshow(Set([4]))\nshow([[\"c\"]])\nshow(o)"
+        ),
+        "[1, 2]\n[1, 2]\n(1, \"a\")\n(1, \"a\")\n[1: \"b\"]\n[1: \"b\"]\n[4]\n[4]\n[[\"c\"]]\n[[\"c\"]]\nOptional(5)\nOptional(5)\n"
+    );
+}
+
+#[test]
+fn an_array_of_any_shows_each_value_by_what_it_holds() {
+    assert_eq!(
+        run("let all: [Any] = [1, \"a\", [2], (3, 4)]\nprint(all)"),
+        "[1, \"a\", [2], (3, 4)]\n"
+    );
+}
+
+#[test]
+fn a_collection_of_values_without_a_text_can_be_built_and_held_in_any() {
+    assert_eq!(
+        run(
+            "let text = \"ab\"\nlet starts = [text.startIndex]\nlet held: Any = starts\nprint(starts.count)"
+        ),
+        "1\n"
+    );
+}

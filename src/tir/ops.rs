@@ -9,6 +9,7 @@ pub struct Descriptor {
     methods: Vec<String>,
     type_name: String,
     witnesses: Vec<String>,
+    shows: Vec<String>,
 }
 
 impl Descriptor {
@@ -27,6 +28,7 @@ impl Descriptor {
             methods,
             type_name: String::new(),
             witnesses: Vec::new(),
+            shows: Vec::new(),
         }
     }
 
@@ -37,6 +39,17 @@ impl Descriptor {
 
     pub fn witnesses(&self) -> &[String] {
         &self.witnesses
+    }
+
+    /// The functions that give the text of an instance: on its own, then inside
+    /// another value.
+    pub fn with_shows(mut self, shows: Vec<String>) -> Self {
+        self.shows = shows;
+        self
+    }
+
+    pub fn shows(&self) -> &[String] {
+        &self.shows
     }
 
     pub fn with_type_name(mut self, type_name: String) -> Self {

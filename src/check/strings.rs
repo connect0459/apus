@@ -383,6 +383,9 @@ impl<'a> FnCx<'a> {
                 op: StrOp::FromInt,
                 args: vec![value],
             }),
+            Ty::Double if self.lenient_text && self.sigs.func("_doubleText").is_none() => {
+                Ok(self.type_name_text(value))
+            }
             Ty::Double => self.library_call(line, "_doubleText", "String", vec![value], &[]),
             Ty::Bool => Ok(TExpr::Select {
                 cond: Box::new(value),
@@ -412,6 +415,7 @@ impl<'a> FnCx<'a> {
                 Ok(self.class_text(value))
             }
             other if self.sigs.is_declared_struct(other) => self.struct_text(line, value),
+            _ if self.lenient_text => Ok(self.type_name_text(value)),
             other => Err(CheckError::at(
                 line,
                 format!(
@@ -419,6 +423,15 @@ impl<'a> FnCx<'a> {
                     self.name_of(other)
                 ),
             )),
+        }
+    }
+
+    /// What a value of a type without a text of its own is shown as, where no
+    /// error can be reported to the user.
+    fn type_name_text(&self, value: TExpr) -> TExpr {
+        TExpr::Then {
+            value: Box::new(TExpr::Str(self.sigs.runtime_name(value.ty()))),
+            after: vec![TStmt::Eval(value)],
         }
     }
 
@@ -704,7 +717,9 @@ impl<'a> FnCx<'a> {
                 other if self.sigs.array_element(other).is_some() => self.array_text(field),
                 other if self.is_describable(other) => self.description_of(line, field)?,
                 other if self.shows_dynamically(other) => self.element_text(line, field)?,
-                other if self.shows_by_default(other) => self.text_of(line, field)?,
+                other if self.shows_by_default(other) || self.lenient_text => {
+                    self.text_of(line, field)?
+                }
                 other => {
                     return Err(CheckError::at(
                         line,

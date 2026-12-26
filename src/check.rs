@@ -127,6 +127,7 @@ pub fn check_func(func: &FuncDecl, sigs: &Signatures) -> CResult<TFunc> {
         extra_bounds: sig.projected_bounds().to_vec(),
         pack_parameters: sig.packs().to_vec(),
         open_packs: Vec::new(),
+        lenient_text: false,
         defers: Vec::new(),
     };
     if func.is_top_level() {
@@ -508,6 +509,7 @@ struct FnCx<'a> {
     extra_bounds: Vec<(Ty, Vec<String>)>,
     pack_parameters: Vec<(usize, usize)>,
     open_packs: Vec<usize>,
+    lenient_text: bool,
     defers: Vec<Vec<Vec<Stmt>>>,
 }
 

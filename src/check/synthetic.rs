@@ -33,6 +33,7 @@ pub(super) fn synthetic_cx<'a>(sigs: &'a Signatures, name: &str, ret: Ty) -> FnC
         thrown: None,
         pack_parameters: Vec::new(),
         open_packs: Vec::new(),
+        lenient_text: true,
         try_depth: 0,
         prelude: Vec::new(),
         handlers: Vec::new(),

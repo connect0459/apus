@@ -77,6 +77,10 @@ impl Emitter<'_, '_> {
                 let offset = u32::try_from((DESC_METHODS + index) * 8).unwrap_or(0);
                 relocs.push((offset, SymbolRef::Func(symbol(method))));
             }
+            for (index, show) in link.shows().iter().enumerate() {
+                let offset = u32::try_from((DESC_SHOW + index) * 8).unwrap_or(0);
+                relocs.push((offset, SymbolRef::Func(symbol(show))));
+            }
             let text = self.string_literal(link.type_name());
             relocs.push((
                 u32::try_from(DESC_NAME * 8).unwrap_or(0),
@@ -137,7 +141,14 @@ impl Emitter<'_, '_> {
             self.builder
                 .ins()
                 .load(types::I64, flags, receiver, field_offset(DESC_SLOT));
-        let entry = if slot >= WITNESS_CALL {
+        let entry = if slot >= SHOW_CALL {
+            self.builder.ins().load(
+                types::I64,
+                flags,
+                descriptor,
+                field_offset(DESC_SHOW + slot - SHOW_CALL),
+            )
+        } else if slot >= WITNESS_CALL {
             let table =
                 self.builder
                     .ins()

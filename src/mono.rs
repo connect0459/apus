@@ -11,7 +11,7 @@ use crate::check::{
     show_function, split_function, table_listing_function, table_text_function,
 };
 use crate::sigs::{
-    ANY, ARRAY_TEXT, CHARACTERS, COMBINE, COMPARABLE, CONTAINS, Conformer, EQUAL, EQUATABLE,
+    ARRAY_TEXT, CHARACTERS, COMBINE, COMPARABLE, CONTAINS, Conformer, EQUAL, EQUATABLE,
     GENERIC_ELEMENT_TEXT, GENERIC_TEXT, HASH, JOINED, NONE_CASE, NUMERIC, RANGE, REPEATING, SHOW,
     SHOW_ELEMENT, SOME_CASE, SPLIT, Signatures, TABLE_TEXT, TO_SET,
 };
@@ -347,13 +347,52 @@ impl<'a> Instantiator<'a> {
                 methods.push(self.funcs[instance].name().to_string());
             }
         }
+        let shows = self.shows(class, direct)?;
         let drop = sigs.drop_name(id);
         let witnesses = self.witness_table(class, &drop, direct)?;
         Ok(Some(Box::new(
             Descriptor::new(sigs.descriptor_name(class), id, drop, parent, methods)
                 .with_type_name(sigs.runtime_name(shown))
+                .with_shows(shows)
                 .with_witnesses(witnesses),
         )))
+    }
+
+    /// The text functions of a class whose instances can be held by a protocol
+    /// value; the compiler's own classes cannot.
+    fn shows(&mut self, class: Ty, direct: &RefCell<Vec<usize>>) -> Result<Vec<String>, String> {
+        let sigs = self.sigs;
+        let boxed = sigs.box_target(class);
+        let printable = boxed.is_some()
+            || sigs.is_declared_struct(class)
+            || sigs.array_element(class).is_some()
+            || sigs.table_parts(class).is_some();
+        if !printable {
+            return Ok(Vec::new());
+        }
+        let text = self.show_instance(boxed, class, SHOW, direct)?;
+        let quoted = matches!(boxed, Some(Ty::Str | Ty::Char));
+        let element = if quoted {
+            self.show_instance(boxed, class, SHOW_ELEMENT, direct)?
+        } else {
+            text.clone()
+        };
+        Ok(vec![text, element])
+    }
+
+    fn show_instance(
+        &mut self,
+        boxed: Option<Ty>,
+        class: Ty,
+        method: &str,
+        direct: &RefCell<Vec<usize>>,
+    ) -> Result<String, String> {
+        let id = match boxed {
+            Some(value) => self.boxed_instance(value, class, method)?,
+            None => self.instance_for(method, &[class])?,
+        };
+        note_dependency(direct, id);
+        Ok(self.funcs[id].name().to_string())
     }
 
     fn dispatch_cases(
@@ -387,44 +426,16 @@ impl<'a> Instantiator<'a> {
                 .collect();
             return Ok(Dispatched::Chain(tags));
         }
+        if method == SHOW || method == SHOW_ELEMENT {
+            let element = usize::from(method == SHOW_ELEMENT);
+            return Ok(Dispatched::Show(element));
+        }
         if let Some(slot) = sigs.witness_slot(protocol, Some(method)) {
             return Ok(Dispatched::Witness(slot));
         }
-        let mut conformers = sigs
+        let conformers = sigs
             .existential_conformers(protocol)
             .map_err(|e| e.message().to_string())?;
-        if (method == SHOW || method == SHOW_ELEMENT) && sigs.func("_doubleText").is_none() {
-            conformers.retain(|conformer| {
-                !matches!(
-                    conformer,
-                    Conformer::Boxed {
-                        value: Ty::Double,
-                        ..
-                    }
-                )
-            });
-        }
-        if protocol == ANY && (method == SHOW || method == SHOW_ELEMENT) {
-            conformers.retain(|conformer| {
-                let held = match conformer {
-                    Conformer::Class(ty) => *ty,
-                    Conformer::Boxed { value, .. } => *value,
-                };
-                matches!(held, Ty::Int | Ty::Bool | Ty::Str | Ty::Char | Ty::Enum(_))
-                    || (held == Ty::Double && sigs.func("_doubleText").is_some())
-                    || sigs.is_declared_struct(held)
-                    || sigs.unwrapped(held).is_some()
-                    || sigs.payload_enum(held).is_some()
-            });
-        }
-        if conformers.is_empty() && (method == SHOW || method == SHOW_ELEMENT) {
-            let id = self.instance_for(method, &[Ty::Int])?;
-            note_dependency(direct, id);
-            return Ok(Dispatched::Chain(vec![(
-                -1,
-                self.funcs[id].name().to_string(),
-            )]));
-        }
         if conformers.is_empty() {
             return Ok(Dispatched::Chain(Vec::new()));
         }
@@ -452,11 +463,6 @@ impl<'a> Instantiator<'a> {
     ) -> Result<String, String> {
         let sigs = self.sigs;
         match conformer {
-            Conformer::Class(ty) if method == SHOW || method == SHOW_ELEMENT => {
-                let id = self.instance_for(method, &[ty])?;
-                note_dependency(direct, id);
-                Ok(self.funcs[id].name().to_string())
-            }
             Conformer::Class(ty) => {
                 let arguments = sigs.type_arguments(ty);
                 match sigs.resolve_method(ty, method) {

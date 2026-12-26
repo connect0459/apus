@@ -682,3 +682,17 @@ fn editing_a_method_of_an_extension_compiles_only_that_method() {
     assert_eq!(project.run(), "8\n");
     assert_eq!(report.compiled(), 1);
 }
+
+#[test]
+fn a_type_that_first_appears_after_an_edit_is_shown_by_code_that_was_not_recompiled() {
+    let program = |made: &str| {
+        format!(
+            "struct B<T> {{ let v: T }}\nfunc show(_ a: Any) {{ print(a) }}\nfunc make() -> Any {{ return {made} }}\nfunc main() {{ show(make()) }}\n"
+        )
+    };
+    let project = Project::new();
+    project.build(&program("1"));
+    assert_eq!(project.run(), "1\n");
+    project.build(&program("B(v: 7)"));
+    assert_eq!(project.run(), "B<Int>(v: 7)\n");
+}

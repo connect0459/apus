@@ -4,6 +4,7 @@ use super::*;
 pub enum Dispatched {
     Chain(Vec<(i64, String)>),
     Witness(usize),
+    Show(usize),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -301,6 +302,11 @@ impl<E> Rewriter<'_, E> {
         };
         Ok(match (self.dispatch)(protocol, method)? {
             None => keep(args),
+            Some(Dispatched::Show(element)) => TExpr::VCall {
+                slot: SHOW_CALL + element,
+                args,
+                ret,
+            },
             Some(Dispatched::Witness(slot)) => TExpr::VCall {
                 slot: WITNESS_CALL + slot,
                 args,
@@ -339,7 +345,7 @@ impl<E> Rewriter<'_, E> {
             CONFORMS_NONCLASS
         };
         Ok(match (self.dispatch)(protocol, method)? {
-            None => TExpr::Conforms {
+            None | Some(Dispatched::Show(_)) => TExpr::Conforms {
                 object: Box::new(object),
                 protocol: protocol.to_string(),
             },
