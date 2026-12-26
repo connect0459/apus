@@ -206,6 +206,32 @@ A rough count with these rules on the pinned commit is 53 of 435 files. About 50
 - Known gaps in the M2 language: `String` has no `split(maxSplits:)`, no `omittingEmptySubsequences:` and no open-ended range subscript, `append`, `insert` and `removeAll` are statements of their own and produce no value, an array has no slicing, a struct with an array member cannot be `Equatable`, a closure that captures strongly the variable that holds it is a reference cycle that leaks, an operator is not a function, its `count` is the number of UTF-8 bytes while its character operations count scalars, a `Character` is a Unicode scalar and not a grapheme cluster, its tests and case changes know only ASCII, a value of a struct, a class or an optional cannot be converted to `String`, an enum with payloads cannot be printed, `switch` works only on enums, `Int`, `Bool` and `String` and a case value must be a literal, generic arguments cannot be structs or enums with payloads where they end up as a struct field or a payload, a value of a type parameter without a constraint can only be copied, passed, returned and stored, an expected type reaches only the top expression of a `let` initializer or a `return`, payloads at the same position of different cases must have one type when it is a class or a struct, an initializer cannot be overridden or inherited so a subclass of a class with an `init` must declare its own, `super.init` builds a separate superclass instance and copies its members so a method called from a superclass initializer dispatches on the superclass, `super` is accepted only as `super.method(...)` and `super.init(...)`, implicit `self` applies to a name only inside a method or an initializer and not to a member of another value, an initializer cannot have type parameters, a mutating method of an enum without payloads must be called as a statement of its own, once per statement, on a variable, an initializer counts only top-level `self.member = value` statements whose value does not mention `self`, a member path that crosses an `unowned` or `weak` member cannot be assigned through, `unowned` applies only to a class member and not to a local, a parameter or a struct member, `weak` applies only to a `var` class member of an optional class type, a cycle of strong references leaks, a variable is released at the end of its scope and not after its last use, an argument is borrowed for the call so a callee that drops the last other reference to it is undefined behavior, and a `case` may repeat a pattern without a warning.
 
 ## Decisions
+### A struct initializer may delegate or replace self more than once (2026-12-26)
+
+**Problem.** `structs.swift` calls `self.init(...)` twice, and after `self = InitStruct(...)`, in one initializer of a struct. The check that a delegation happens exactly once applied to every type.
+
+**Decision.** An initializer of a struct that delegates more than once is checked as one that assigns the whole value: every path must assign `self`, as for an enum. A class keeps the single delegation, as in Swift.
+
+**Consequences.** `structs.swift` passes (72 of 102). A repeated delegation does not check that `self` is unused before the first one, which an initializer that delegates once does.
+
+### Hasher, hash(into:) and the user's == identify the keys of a table (2026-12-26)
+
+**Problem.** A `Set` and a `Dictionary` hashed and compared a key member by member, so a type with its own `==` and `hash(into:)` behaved differently from Swift, and `Hasher` and `hashValue` did not exist.
+
+**Options.** Offer `Hasher` only as a library type and keep the member-wise identity of keys; or make the synthesized `$hash<T>` and `$equal<T>` call what the type declares. The second was chosen with the user.
+
+**Decision.** `Hasher` is prelude source added when a program names it. `combine` lowers to the synthesized `$combine<T>(state, value)`: a type with `hash(into:)` receives a hasher that continues from the same state, and any other value is mixed with `$hash<T>`. `$hash<T>` calls `hash(into:)` when the type declares it, `equality_of` calls a user `==` first, and the leaves of a member-wise hash or comparison stop at a member that has either. A struct or a class with both `==` and `hash(into:)` is hashable, and `hashValue` is the hash of a hashable value unless the type declares one. A generic struct may conform to `Equatable` and `Hashable` when every parameter that a stored property uses is bounded by `Equatable`.
+
+**Consequences.** `struct_equatable_hashable_correctness` passes. An enum without payloads is still hashed and compared inline in a table, so its own `==` or `hash(into:)` is not called there. A generic enum and a generic class still cannot conform to `Equatable`. `AnyHashable` does not exist.
+
+### Class members are inherited, and override may precede or follow class (2026-12-26)
+
+**Problem.** `class override var` was "expected '{'", `override class func` was "expected 'func' after a modifier", `D.name()` did not find a `class func` of the superclass, and `@_marker` was an error.
+
+**Decision.** `without_modifiers` turns `class`, `override class`, `class override` and `override static` before a member into `static`, a static method is looked up through the superclasses, and `@_marker` is one of the attributes without a meaning here.
+
+**Consequences.** A call names the class that the program writes, so an override is used when the subclass is named. A call through a metatype value (`b.name()` with `b: B.Type`) is still not provided, which `typeof` and `dynamic_self` need.
+
 ### A case or a catch may list several patterns that bind names (2026-12-20)
 
 **Problem.** `case let .left(a, b), let .right(a, b)`, `case (.a(let xml), _), (_, .a(let xml)) where ok(xml)` and `catch Foo.a(let obj) where c(obj), Foo.b(let obj) where c(obj)` were errors, and `switch.swift`, `switch_where_clause.swift` and `errors.swift` use them.
