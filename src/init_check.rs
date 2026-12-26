@@ -130,6 +130,13 @@ pub fn assigns_whole_self(body: &[Stmt]) -> bool {
     })
 }
 
+pub fn delegates_repeatedly(body: &[Stmt]) -> bool {
+    body.iter()
+        .filter(|stmt| Scan::is_self_init_call(stmt))
+        .count()
+        > 1
+}
+
 pub fn check_enum_initialization(
     body: &[Stmt],
     scope: InitScope<'_>,

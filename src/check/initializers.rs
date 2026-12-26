@@ -10,7 +10,8 @@ pub(super) fn init_prelude(
     let methods: Vec<&str> = methods.iter().map(String::as_str).collect();
     let params: Vec<&str> = func.params().iter().map(|p| p.name()).collect();
     let whole_value = cx.sigs.is_enum_ty(ty)
-        || (matches!(ty, Ty::Struct(_)) && assigns_whole_self(body))
+        || (matches!(ty, Ty::Struct(_))
+            && (assigns_whole_self(body) || delegates_repeatedly(body)))
         || cx.sigs.array_element(ty).is_some()
         || cx.sigs.table_parts(ty).is_some()
         || ty.is_param_like()

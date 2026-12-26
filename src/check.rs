@@ -9,6 +9,7 @@ use crate::ast::{
 use crate::capture::EnvKind;
 use crate::init_check::{
     InitScope, assigns_whole_self, check_enum_initialization, check_initialization,
+    delegates_repeatedly,
 };
 use crate::items::{operator_call_name, operator_of_call};
 use crate::sigs::{

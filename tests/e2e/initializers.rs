@@ -222,11 +222,9 @@ fn a_delegating_initializer_cannot_use_self_before_it_delegates() {
 }
 
 #[test]
-fn delegation_must_be_a_top_level_statement_called_once() {
+fn delegation_must_be_a_top_level_statement() {
     let nested = "struct P {\n  var x: Int\n  init(x: Int) { self.x = x }\n  init(flag: Bool) {\n    if flag { self.init(x: 1) } else { self.x = 2 }\n  }\n}\nfunc main() { }";
     assert!(build_error(nested).contains("top-level"));
-    let twice = "struct P {\n  var x: Int\n  init(x: Int) { self.x = x }\n  init() {\n    self.init(x: 1)\n    self.init(x: 2)\n  }\n}\nfunc main() { }";
-    assert!(build_error(twice).contains("twice"));
 }
 
 #[test]
@@ -364,4 +362,22 @@ fn a_failable_initializer_requirement_is_called_through_a_type_parameter() {
 fn a_plain_initializer_cannot_delegate_to_a_failable_one() {
     let source = "class A {\n  var n: Int\n  init?(n: Int) {\n    if n < 0 { return nil }\n    self.n = n\n  }\n  convenience init(plain: Int) {\n    self.init(n: plain)\n  }\n}\nfunc main() { }";
     assert!(build_error(source).contains("can fail"));
+}
+
+#[test]
+fn a_struct_initializer_may_replace_self_more_than_once() {
+    assert_eq!(
+        run(
+            "struct P {\n  var x: Int\n  init(x: Int) { self.x = x }\n  init(twice: Int) {\n    self.init(x: 1)\n    self.init(x: twice)\n  }\n  init(mixed: Int) {\n    self = P(x: 1)\n    self.init(x: mixed)\n  }\n  init(either: Bool) {\n    if either { self = P(x: 3) } else { self.init(x: 4) }\n  }\n}\nprint(P(twice: 5).x, P(mixed: 6).x, P(either: true).x, P(either: false).x)"
+        ),
+        "5 6 3 4\n"
+    );
+}
+
+#[test]
+fn a_class_initializer_delegates_only_once() {
+    let message = build_error(
+        "class C {\n  var x: Int\n  init(x: Int) { self.x = x }\n  init() {\n    self.init(x: 1)\n    self.init(x: 2)\n  }\n}\nprint(1)",
+    );
+    assert!(message.contains("twice"), "{message}");
 }
