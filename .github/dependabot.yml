@@ -1,5 +1,5 @@
 # Dependabot configuration for automated dependency updates
-# Groups development and production deps of each ecosystem into a single PR
+# Groups minor and patch updates of each ecosystem into a single PR
 # https://docs.github.com/github/administering-a-repository/configuration-options-for-dependency-updates
 
 version: 2
@@ -7,8 +7,7 @@ updates:
   - package-ecosystem: "cargo"
     directory: "/"
     schedule:
-      interval: "weekly"
-      day: "saturday"
+      interval: "monthly"
       time: "09:00"
       timezone: "Asia/Tokyo"
     open-pull-requests-limit: 3
@@ -19,6 +18,13 @@ updates:
       deps:
         patterns:
           - "*"
+        update-types:
+          - "minor"
+          - "patch"
+      security-deps:
+        applies-to: "security-updates"
+        patterns:
+          - "*"
     commit-message:
       prefix: "chore"
       include: "scope"
@@ -26,8 +32,7 @@ updates:
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
-      interval: "weekly"
-      day: "saturday"
+      interval: "monthly"
       time: "09:00"
       timezone: "Asia/Tokyo"
     open-pull-requests-limit: 3
@@ -37,6 +42,13 @@ updates:
       - "github_actions"
     groups:
       actions:
+        patterns:
+          - "*"
+        update-types:
+          - "minor"
+          - "patch"
+      security-actions:
+        applies-to: "security-updates"
         patterns:
           - "*"
     commit-message:
