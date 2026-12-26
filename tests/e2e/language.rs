@@ -381,3 +381,11 @@ fn an_initializer_must_still_set_an_optional_let_member() {
     );
     assert!(message.contains("next"), "{message}");
 }
+
+#[test]
+fn a_marker_attribute_on_a_protocol_has_no_effect() {
+    assert_eq!(
+        run("@_marker protocol Tag {}\nstruct S: Tag {}\nlet s = S()\nprint(1)"),
+        "1\n"
+    );
+}

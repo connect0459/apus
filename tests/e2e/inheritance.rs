@@ -503,3 +503,13 @@ fn a_generic_subclass_of_a_concrete_base_uses_the_inherited_defaults() {
         "reached me \nfoo\n"
     );
 }
+
+#[test]
+fn a_class_method_is_inherited_and_may_be_overridden_in_either_modifier_order() {
+    assert_eq!(
+        run(
+            "class B {\n  class func name() -> String { return \"B\" }\n  class var rank: Int { return 1 }\n}\nclass C: B {}\nclass D: B {\n  override class func name() -> String { return \"D\" }\n  class override var rank: Int { return 2 }\n}\nprint(B.name(), C.name(), D.name())\nprint(B.rank, C.rank, D.rank)"
+        ),
+        "B B D\n1 1 2\n"
+    );
+}

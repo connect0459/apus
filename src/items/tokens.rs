@@ -92,12 +92,12 @@ pub(super) fn without_modifiers(tokens: &[Spanned]) -> Vec<Spanned> {
                 continue;
             }
         }
-        if is_class_member_modifier(tokens, at) {
+        if let Some(end) = type_member_modifiers(tokens, at) {
             kept.push(Spanned::new(
                 Token::Ident("static".to_string()),
                 tokens[at].line(),
             ));
-            at += 1;
+            at = end;
             continue;
         }
         kept.push(tokens[at].clone());
@@ -106,11 +106,18 @@ pub(super) fn without_modifiers(tokens: &[Spanned]) -> Vec<Spanned> {
     kept
 }
 
-fn is_class_member_modifier(tokens: &[Spanned], at: usize) -> bool {
-    matches!(tokens[at].token(), Token::Ident(k) if k == "class")
-        && tokens
-            .get(at + 1)
-            .is_some_and(|next| is_word(next.token(), &["var", "let", "func", "subscript"]))
+fn type_member_modifiers(tokens: &[Spanned], at: usize) -> Option<usize> {
+    let word = |i: usize, words: &[&str]| tokens.get(i).is_some_and(|t| is_word(t.token(), words));
+    let end = if word(at, &["override"]) && word(at + 1, &["class", "static"]) {
+        at + 2
+    } else if word(at, &["class"]) && word(at + 1, &["override"]) {
+        at + 2
+    } else if word(at, &["class"]) {
+        at + 1
+    } else {
+        return None;
+    };
+    word(end, &["var", "let", "func", "subscript"]).then_some(end)
 }
 
 pub(super) fn is_punct(token: &Token, text: &str) -> bool {

@@ -134,7 +134,7 @@ const ACCESS_MODIFIERS: [&str; 11] = [
     "__owned",
 ];
 
-const IGNORED_ATTRIBUTES: [&str; 14] = [
+const IGNORED_ATTRIBUTES: [&str; 15] = [
     "inline",
     "inlinable",
     "usableFromInline",
@@ -149,6 +149,7 @@ const IGNORED_ATTRIBUTES: [&str; 14] = [
     "_effects",
     "_noAllocation",
     "_silgen_name",
+    "_marker",
 ];
 
 const ATTRIBUTES_WITH_ARGUMENTS: [&str; 5] = [

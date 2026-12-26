@@ -13,9 +13,15 @@ impl<'a> FnCx<'a> {
             } => (written.clone(), Some(type_args.clone())),
             _ => (self.type_path(base)?, None),
         };
-        let owner = self.sigs.qualify(&path, &self.scope).unwrap_or(path);
-        let qualified = format!("{owner}.$sfn_{name}");
-        self.sigs.func(&qualified).map(|_| (qualified, args))
+        let mut owner = self.sigs.qualify(&path, &self.scope).unwrap_or(path);
+        for _ in 0..64 {
+            let qualified = format!("{owner}.$sfn_{name}");
+            if self.sigs.func(&qualified).is_some() {
+                return Some((qualified, args));
+            }
+            owner = self.sigs.superclass_name(&owner)?.to_string();
+        }
+        None
     }
 
     pub(super) fn method_call(
