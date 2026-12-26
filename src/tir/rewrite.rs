@@ -5,6 +5,8 @@ pub enum Dispatched {
     Chain(Vec<(i64, String)>),
     Witness(usize),
     Show(usize),
+    Instance(Box<Descriptor>),
+    All(Vec<Dispatched>),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -312,6 +314,7 @@ impl<E> Rewriter<'_, E> {
                 args,
                 ret,
             },
+            Some(Dispatched::Instance(_) | Dispatched::All(_)) => keep(args),
             Some(Dispatched::Chain(mut cases)) => {
                 let Some((_, last)) = cases.pop() else {
                     return Ok(TExpr::Then {
@@ -345,42 +348,11 @@ impl<E> Rewriter<'_, E> {
             CONFORMS_NONCLASS
         };
         Ok(match (self.dispatch)(protocol, method)? {
-            None | Some(Dispatched::Show(_)) => TExpr::Conforms {
+            None => TExpr::Conforms {
                 object: Box::new(object),
                 protocol: protocol.to_string(),
             },
-            Some(Dispatched::Witness(slot)) => TExpr::InstanceOf {
-                object: Box::new(object),
-                class: Box::new(TExpr::Int(-1 - i64::try_from(slot).unwrap_or(0))),
-            },
-            Some(Dispatched::Chain(cases)) => {
-                let (first, held) = match object {
-                    TExpr::Bind { local, init } => {
-                        let ty = init.ty();
-                        (TExpr::Bind { local, init }, (local, ty))
-                    }
-                    other => return Ok(other),
-                };
-                let tag = |object: TExpr, tag: i64| TExpr::Binary {
-                    op: BinOp::Eq,
-                    lhs: Box::new(TExpr::Field {
-                        base: Box::new(object),
-                        index: TAG_SLOT,
-                        ty: Ty::Int,
-                    }),
-                    rhs: Box::new(TExpr::Int(tag)),
-                };
-                let mut tags = cases.into_iter().map(|(tag, _)| tag);
-                let mut test = tag(first, tags.next().unwrap_or(-2));
-                for next in tags {
-                    test = TExpr::Binary {
-                        op: BinOp::Or,
-                        lhs: Box::new(test),
-                        rhs: Box::new(tag(TExpr::Local(held.0, held.1), next)),
-                    };
-                }
-                test
-            }
+            Some(test) => conformance_test(object, test),
         })
     }
 
@@ -848,5 +820,62 @@ impl TFunc {
                 expanded.body,
             )),
         }
+    }
+}
+
+/// Whether `object`, which every test after the first reads again from the local
+/// it was bound to, passes the test.
+fn conformance_test(object: TExpr, test: Dispatched) -> TExpr {
+    let held = match &object {
+        TExpr::Bind { local, init } => Some((*local, init.ty())),
+        TExpr::Local(local, ty) => Some((*local, *ty)),
+        _ => None,
+    };
+    let again = |fallback: &TExpr| match held {
+        Some((local, ty)) => TExpr::Local(local, ty),
+        None => fallback.clone(),
+    };
+    let both = |op: BinOp, lhs: TExpr, rhs: TExpr| TExpr::Binary {
+        op,
+        lhs: Box::new(lhs),
+        rhs: Box::new(rhs),
+    };
+    match test {
+        Dispatched::Witness(slot) => TExpr::InstanceOf {
+            object: Box::new(object),
+            class: Box::new(TExpr::Int(-1 - i64::try_from(slot).unwrap_or(0))),
+        },
+        Dispatched::Instance(descriptor) => TExpr::InstanceOf {
+            object: Box::new(object),
+            class: Box::new(TExpr::Descriptor(descriptor)),
+        },
+        Dispatched::Chain(cases) => {
+            let tag = |object: TExpr, tag: i64| {
+                let read = TExpr::Field {
+                    base: Box::new(object),
+                    index: TAG_SLOT,
+                    ty: Ty::Int,
+                };
+                both(BinOp::Eq, read, TExpr::Int(tag))
+            };
+            let rest = again(&object);
+            let mut tags = cases.into_iter().map(|(tag, _)| tag);
+            let first = tag(object, tags.next().unwrap_or(-2));
+            tags.fold(first, |test, next| {
+                both(BinOp::Or, test, tag(rest.clone(), next))
+            })
+        }
+        Dispatched::All(tests) => {
+            let rest = again(&object);
+            let mut tests = tests.into_iter();
+            let Some(first) = tests.next() else {
+                return TExpr::Bool(true);
+            };
+            let first = conformance_test(object, first);
+            tests.fold(first, |all, next| {
+                both(BinOp::And, all, conformance_test(rest.clone(), next))
+            })
+        }
+        Dispatched::Show(_) => TExpr::Bool(false),
     }
 }

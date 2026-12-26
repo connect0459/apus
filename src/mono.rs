@@ -3,6 +3,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use crate::ast::BinOp;
+use crate::ast::composition_members;
 use crate::check::{
     EntryOp, HofOp, Listing, SetOp, array_text_function, boxed_requirement, characters_function,
     combine_function, contains_function, entry_function, env_drop_function, equality_function,
@@ -395,6 +396,27 @@ impl<'a> Instantiator<'a> {
         Ok(self.funcs[id].name().to_string())
     }
 
+    fn conformance(&mut self, protocol: &str) -> Result<Dispatched, String> {
+        let sigs = self.sigs;
+        if let Some(slot) = sigs.witness_slot(protocol, None) {
+            return Ok(Dispatched::Witness(slot));
+        }
+        let tags = sigs
+            .existential_conformers(protocol)
+            .map_err(|e| e.message().to_string())?
+            .into_iter()
+            .map(|conformer| match conformer {
+                Conformer::Class(Ty::Class(id))
+                | Conformer::Boxed {
+                    boxed: Ty::Class(id),
+                    ..
+                } => (i64::try_from(id.index()).unwrap_or(i64::MAX), String::new()),
+                _ => (-1, String::new()),
+            })
+            .collect();
+        Ok(Dispatched::Chain(tags))
+    }
+
     fn dispatch_cases(
         &mut self,
         protocol: &str,
@@ -408,23 +430,20 @@ impl<'a> Instantiator<'a> {
             ));
         }
         if method == CONFORMS_METHOD {
-            if let Some(slot) = sigs.witness_slot(protocol, None) {
-                return Ok(Dispatched::Witness(slot));
-            }
-            let tags = sigs
-                .existential_conformers(protocol)
-                .map_err(|e| e.message().to_string())?
+            let Some(members) = composition_members(protocol) else {
+                return self.conformance(protocol);
+            };
+            let tests = members
                 .into_iter()
-                .map(|conformer| match conformer {
-                    Conformer::Class(Ty::Class(id))
-                    | Conformer::Boxed {
-                        boxed: Ty::Class(id),
-                        ..
-                    } => (i64::try_from(id.index()).unwrap_or(i64::MAX), String::new()),
-                    _ => (-1, String::new()),
+                .map(|member| match sigs.class_named(member) {
+                    Some(class) => self
+                        .describe(class, direct)?
+                        .map(Dispatched::Instance)
+                        .ok_or_else(|| format!("cannot cast to '{member}'")),
+                    None => self.conformance(member),
                 })
-                .collect();
-            return Ok(Dispatched::Chain(tags));
+                .collect::<Result<Vec<_>, _>>()?;
+            return Ok(Dispatched::All(tests));
         }
         if method == SHOW || method == SHOW_ELEMENT {
             let element = usize::from(method == SHOW_ELEMENT);

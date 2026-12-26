@@ -696,3 +696,31 @@ fn a_type_that_first_appears_after_an_edit_is_shown_by_code_that_was_not_recompi
     project.build(&program("B(v: 7)"));
     assert_eq!(project.run(), "B<Int>(v: 7)\n");
 }
+
+#[test]
+fn a_generic_conformer_passes_a_cast_in_code_that_was_not_recompiled() {
+    let program = |made: &str| {
+        format!(
+            "struct E<T>: Error {{ let v: T }}\nfunc use(_ x: Any) {{ print(x is Error) }}\nfunc make() -> Any {{ return {made} }}\nfunc main() {{ use(make()) }}\n"
+        )
+    };
+    let project = Project::new();
+    project.build(&program("1"));
+    project.build(&program("E(v: 7)"));
+    assert_eq!(project.run(), "true\n");
+}
+
+#[test]
+fn a_cast_still_matches_a_value_made_by_code_that_was_not_recompiled() {
+    let program = |body: &str| {
+        format!(
+            "struct E<T>: Error {{ let v: T }}\nstruct W<T> {{ let v: T }}\nfunc make() -> Any {{ return E(v: 1) }}\nfunc use(_ x: Any) {{\n{body}\n}}\nfunc main() {{ use(make()) }}\n"
+        )
+    };
+    let project = Project::new();
+    project.build(&program("let k: [E<Int>] = []\nprint(x is Error, k.count)"));
+    project.build(&program(
+        "let a: [W<Int>] = [W(v: 1)]\nlet b: [W<String>] = [W(v: \"s\")]\nlet k: [E<Int>] = []\nprint(x is Error, k.count + a.count + b.count - 2)",
+    ));
+    assert_eq!(project.run(), "true 0\n");
+}

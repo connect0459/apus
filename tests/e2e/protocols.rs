@@ -1254,3 +1254,45 @@ fn the_hashable_checker_of_the_test_library_reports_a_wrong_expectation() {
     );
     assert_eq!(output, "[ RUN      ] H.ok\n[       OK ] H.ok\n");
 }
+
+const MADE_GENERICALLY: &str = "protocol P { func p() -> Int }\nprotocol Q {}\ntypealias PQ = P & Q\nstruct E<T>: Error, P, Q {\n  let v: T\n  func p() -> Int { return 1 }\n}\nfunc wrap<T>(_ v: T) -> Any { return E(v: v) }\n";
+
+#[test]
+fn a_generic_type_made_inside_a_generic_function_passes_casts_to_error_and_compositions() {
+    assert_eq!(
+        run(&format!(
+            "{MADE_GENERICALLY}func use(_ x: Any) {{\n  print(x is Error, x is PQ)\n  if let e = x as? Error {{ print(e) }}\n  if let y = x as? PQ {{ print(y.p()) }}\n}}\nuse(wrap(7))\nuse(1)"
+        )),
+        "true true\nE<Int>(v: 7)\n1\nfalse false\n"
+    );
+}
+
+#[test]
+fn a_composition_cast_needs_every_member_of_the_composition() {
+    assert_eq!(
+        run(
+            "protocol P {}\nprotocol Q {}\ntypealias PQ = P & Q\nstruct OnlyP<T>: P { let v: T }\nstruct Both<T>: P, Q { let v: T }\nfunc use(_ x: Any) { print(x is PQ) }\nuse(OnlyP(v: 1))\nuse(Both(v: 1))"
+        ),
+        "false\ntrue\n"
+    );
+}
+
+#[test]
+fn a_generic_subclass_inherits_the_conformances_a_cast_tests() {
+    assert_eq!(
+        run(
+            "protocol P {}\nclass Base: P {}\nclass K<T>: Base {}\nfunc wrap<T>(_ v: T) -> Any { return K<T>() }\nfunc use(_ x: Any) { print(x is P) }\nuse(wrap(1))"
+        ),
+        "true\n"
+    );
+}
+
+#[test]
+fn a_composition_with_any_object_or_a_class_finds_a_generic_class() {
+    assert_eq!(
+        run(
+            "protocol P {}\nclass Base {}\ntypealias AP = AnyObject & P\ntypealias BP = Base & P\nclass K<T>: Base, P {}\nstruct S<T>: P {}\nfunc wrap<T>(_ v: T) -> Any { return K<T>() }\nfunc value<T>(_ v: T) -> Any { return S<T>() }\nfunc use(_ x: Any) { print(x is AnyObject, x is AP, x is BP) }\nuse(wrap(1))\nuse(value(1))"
+        ),
+        "true true true\nfalse false false\n"
+    );
+}

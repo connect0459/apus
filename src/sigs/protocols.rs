@@ -171,21 +171,30 @@ impl Signatures {
         found
     }
 
+    /// The protocols that a class descriptor answers for itself: those that a
+    /// generic type conforms to, whose instances no list built while compiling
+    /// one function can be sure to hold.
     pub fn witness_layout(&self) -> Vec<(String, Vec<String>)> {
         let mut names: Vec<String> = Vec::new();
-        let generic_types = self
+        let generic_structs = self
             .struct_defs
             .iter()
-            .filter(|decl| !decl.generics().is_empty())
+            .filter(|decl| !decl.generics().is_empty());
+        let generic_enums = self
+            .enum_defs
+            .iter()
+            .filter(|decl| !decl.generics().is_empty());
+        let mut declared: Vec<(&str, &[String])> = generic_enums
             .map(|decl| (decl.name(), decl.conformances()))
-            .chain(
-                self.enum_defs
-                    .iter()
-                    .filter(|decl| !decl.generics().is_empty())
-                    .map(|decl| (decl.name(), decl.conformances())),
-            );
-        for (type_name, declared) in generic_types {
-            let mut found: Vec<&str> = self.protocol_closure(declared);
+            .collect();
+        for decl in generic_structs {
+            declared.extend(self.with_superclasses(decl));
+            if decl.is_class() && !names.iter().any(|n| n == ANY_OBJECT) {
+                names.push(ANY_OBJECT.to_string());
+            }
+        }
+        for (type_name, conformances) in declared {
+            let mut found: Vec<&str> = self.protocol_closure(conformances);
             for conditional in &self.conditional {
                 if conditional.type_name == type_name {
                     found.extend(self.protocol_closure(&conditional.conformances));
@@ -216,13 +225,28 @@ impl Signatures {
             .collect()
     }
 
+    fn with_superclasses<'a>(&'a self, decl: &'a StructDecl) -> Vec<(&'a str, &'a [String])> {
+        let mut found = vec![(decl.name(), decl.conformances())];
+        let mut current = decl.superclass();
+        while let Some(parent) = current
+            .and_then(|parent| self.struct_def_ids.get(parent.name()))
+            .map(|def| &self.struct_defs[*def])
+        {
+            if found.len() > self.struct_defs.len() {
+                break;
+            }
+            found.push((parent.name(), parent.conformances()));
+            current = parent.superclass();
+        }
+        found
+    }
+
     pub(super) fn is_witness_capable(&self, name: &str) -> bool {
         let Some(sig) = self.protocols.get(name) else {
             return false;
         };
         name != EQUATABLE
             && name != COMPARABLE
-            && name != ERROR
             && !sig.requirements().iter().any(|r| {
                 !r.name().starts_with("init(")
                     && (self.has_param(r.ret())
